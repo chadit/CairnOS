@@ -31,7 +31,7 @@ jobs:
     steps:
       # Publishing goes through gh with GH_TOKEN, so the checkout keeps no
       # token in .git/config where the build steps could read it.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # cmd/go stamps the commit it built from into every binary, and
@@ -41,7 +41,7 @@ jobs:
           fetch-depth: 0
       # go.mod decides the toolchain, so a release is built with the same Go
       # that `make` resolves locally instead of whatever the runner image ships.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           # A release build that publishes binaries must not restore a cache

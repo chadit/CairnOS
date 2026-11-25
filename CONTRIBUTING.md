@@ -32,11 +32,11 @@ what a pull request needs before it can merge. Report security problems through
 | `test-integration` | Runs `proto`, then `scripts/integration.sh ./tests/integration/...`, which runs `go test -tags integration -race` against a Postgres container that testcontainers starts. |
 | `test-scripts` | Runs `scripts/update-deps_test.sh` and `scripts/model-update-issues_test.sh` against stub tools. Needs jq, touches no network. |
 | `lint` | Runs `gosec` and `golangci-lint`, then `golangci-lint run` with `.golangci.yml`. |
-| `gosec` | Installs the newest `gosec` into `bin/tools` and runs it over the tree, skipping the generated code in `internal/api/gen`. |
-| `golangci-lint` | Installs the newest `golangci-lint` into `bin/tools`. It does not run it; `lint` does. |
+| `gosec` | Installs `gosec` at the version the Makefile pins into `bin/tools` and runs it over the tree, skipping the generated code in `internal/api/gen`. |
+| `golangci-lint` | Installs `golangci-lint` at the version the Makefile pins into `bin/tools`. It does not run it; `lint` does. |
 | `proto` | Runs `go tool buf generate`, which regenerates the gRPC, gateway, and OpenAPI code in `internal/api/gen` from `proto/`. |
 | `tidy` | Runs `go mod tidy` to sync `go.mod` and `go.sum` with the source. |
-| `update-deps` | Runs `scripts/update-deps.sh`, which upgrades every dependency and pins each to its newest release, except the holds that script explains. Send the result as its own pull request, not mixed into a feature. |
+| `update-deps` | Runs `scripts/update-deps.sh`, which moves every dependency and pin to its newest release that has been public for at least three days, except the holds that script explains. Besides the Go modules, npm packages, workflow actions, and linters, that covers the Node version CI installs, the Dockerfile's golang builder and alpine runtime images, and the npm-check-updates release the script runs. `./scripts/update-deps.sh --dry-run` lists those moves and changes nothing. Send the result as its own pull request, not mixed into a feature. |
 
 ## Running tests
 
@@ -73,9 +73,10 @@ The `.proto` files live in `proto/`. After you change one:
 ## Lint gate
 
 `make lint` runs `gosec` and `golangci-lint` against the whole tree. It must pass
-before a pull request merges, and CI runs both. Neither linter is pinned: the
-Makefile and CI both install the newest release, so a new upstream check can
-flag code that passed before. Fix what it reports instead of adding exclusions.
+before a pull request merges, and CI runs both. The Makefile pins both linters,
+CI runs the same `golangci-lint` version, and `make update-deps` moves the pins
+to a release at least three days old. A moved pin can bring a new check that
+flags code that passed before. Fix what it reports instead of adding exclusions.
 
 ## Commits and pull requests
 

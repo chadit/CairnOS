@@ -102,17 +102,19 @@ func (e *Engine) workflowCallAttempt(ctx context.Context, runID string, action *
 		return attemptOutcome{attempts: 1, cerr: asRunRejection(err)}
 	}
 
-	return e.workflowCallOutcome(ctx, childRun)
+	return e.workflowCallOutcome(ctx, action, childRun)
 }
 
 // workflowCallOutcome turns a finished child run into the parent action's
-// outcome: a succeeded child yields the {run_id, status, outputs} output shape,
-// where outputs is the child's per-action output map; a non-succeeded child
-// fails the parent action with the child's canonical error code and the child
-// run ID in Details.
-func (e *Engine) workflowCallOutcome(ctx context.Context, child *store.Run) attemptOutcome {
+// outcome: a succeeded child yields {run_id, status, outputs}, where outputs is
+// the child's per-action output map. Any other child fails the parent action
+// with the child run ID in Details. The parent run's own cancel or deadline
+// names that failure first, and otherwise the child's code carries over.
+func (e *Engine) workflowCallOutcome(ctx context.Context, action *workflow.Action, child *store.Run) attemptOutcome {
 	if child.Status != store.RunSucceeded {
-		return attemptOutcome{attempts: 1, cerr: childFailure(child).WithDetail(detailChildRunID, child.ID)}
+		cerr := classifyFailure(ctx, ctx, action, childFailure(child))
+
+		return attemptOutcome{attempts: 1, cerr: cerr.WithDetail(detailChildRunID, child.ID)}
 	}
 
 	outputs, err := e.childOutputs(ctx, child.ID)

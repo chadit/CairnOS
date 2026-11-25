@@ -31,7 +31,8 @@ const (
 	// CodeRunTimeout marks a run that exceeded its workflow timeout. Timeouts
 	// are failures, not cancellations, so history can tell them apart.
 	CodeRunTimeout = "engine.run_timeout"
-	// CodeCanceled marks an operator- or caller-initiated stop.
+	// CodeCanceled marks an operator- or caller-initiated stop, including a
+	// workflow-call child stopped when its caller's deadline passed.
 	CodeCanceled = "engine.canceled"
 	// CodeAgentNotAvailable marks an agent action executed with no
 	// AgentExecutor wired.

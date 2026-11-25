@@ -64,7 +64,17 @@ type Breaker struct {
 	config   BreakerConfig
 	state    State
 	mu       sync.Mutex
-	probing  bool
+
+	// probe numbers the HALF_OPEN probes, so Release can tell the call that
+	// holds the slot now from any other call, an older probe's included.
+	probe   uint64
+	probing bool
+}
+
+// Admission is what Allow hands a call it lets through. Only the admission of
+// the probe in flight can give the HALF_OPEN slot back through Release.
+type Admission struct {
+	probe uint64 // the probe's number, or 0 for a call admitted as no probe
 }
 
 // NewBreaker builds a CLOSED breaker for one runner key.
@@ -75,19 +85,19 @@ func NewBreaker(key string, config BreakerConfig) *Breaker {
 // Allow reports whether a call may proceed. While the breaker is OPEN it
 // fails fast with ErrCircuitOpen until Cooldown elapses, after which exactly
 // one caller is admitted as the HALF_OPEN probe; everyone else keeps failing
-// fast until Record settles the probe.
-func (b *Breaker) Allow() error {
-	allowed, transitioned := b.admit(time.Now())
+// fast until Record settles the probe. The admission marks which call that is.
+func (b *Breaker) Allow() (Admission, error) {
+	admission, allowed, transitioned := b.admit(time.Now())
 
 	if transitioned != nil {
 		b.notify(*transitioned)
 	}
 
 	if !allowed {
-		return fmt.Errorf("%w: runner %q", ErrCircuitOpen, b.key)
+		return Admission{}, fmt.Errorf("%w: runner %q", ErrCircuitOpen, b.key)
 	}
 
-	return nil
+	return admission, nil
 }
 
 // OnTransition registers a callback fired after every state change, for
@@ -103,6 +113,20 @@ func (b *Breaker) Record(success bool) {
 
 	if transitioned != nil {
 		b.notify(*transitioned)
+	}
+}
+
+// Release gives back a call's admission without recording an outcome, for a
+// call that ended because its run was canceled, which says nothing about the
+// runner. When admission is the probe in flight, it frees the HALF_OPEN slot,
+// so the next call becomes the probe instead of the breaker failing fast until
+// an admin reset. Any other admission changes nothing.
+func (b *Breaker) Release(admission Admission) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.state == StateHalfOpen && b.probing && admission.probe != 0 && admission.probe == b.probe {
+		b.probing = false
 	}
 }
 
@@ -128,36 +152,42 @@ func (b *Breaker) State() State {
 }
 
 // admit applies the state machine for one incoming call and reports whether
-// it may proceed, plus any transition that happened so the caller can notify
-// outside the lock.
-func (b *Breaker) admit(now time.Time) (bool, *State) {
+// it may proceed and as what, plus any transition that happened so the caller
+// can notify outside the lock.
+func (b *Breaker) admit(now time.Time) (Admission, bool, *State) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	switch b.state {
 	case StateOpen:
 		if now.Sub(b.openedAt) < b.config.Cooldown {
-			return false, nil
+			return Admission{}, false, nil
 		}
 
 		b.state = StateHalfOpen
-		b.probing = true
 		halfOpen := StateHalfOpen
 
-		return true, &halfOpen
+		return b.admitProbe(), true, &halfOpen
 	case StateHalfOpen:
 		if b.probing {
-			return false, nil
+			return Admission{}, false, nil
 		}
 
-		b.probing = true
-
-		return true, nil
+		return b.admitProbe(), true, nil
 	case StateClosed:
-		return true, nil
+		return Admission{}, true, nil
 	default:
-		return true, nil
+		return Admission{}, true, nil
 	}
+}
+
+// admitProbe hands out the HALF_OPEN slot under a fresh probe number. The
+// caller holds the lock.
+func (b *Breaker) admitProbe() Admission {
+	b.probe++
+	b.probing = true
+
+	return Admission{probe: b.probe}
 }
 
 // applyOutcome folds one outcome into the state machine under the lock,

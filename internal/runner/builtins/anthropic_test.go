@@ -1,6 +1,7 @@
 package builtins_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -416,4 +417,64 @@ func TestAnthropicValidate(t *testing.T) {
 // anthropicKey answers the anthropic runner's key variable and nothing else.
 func anthropicKey(value string) environ.Lookup {
 	return keyEnv(builtins.AnthropicKeyEnv, value)
+}
+
+// TestAnthropicSaysWhetherACallWasCanceledOrTimedOut covers an API that never
+// answers. The shared HTTP classification the API runners use gives a cancel
+// and a deadline a code and a message of their own, and only the timeout stays
+// retryable.
+func TestAnthropicSaysWhetherACallWasCanceledOrTimedOut(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases(builtins.AnthropicName) {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			arrived := make(chan struct{}, oneShotBufferSize)
+			server := nettest.New(stallUntilStopped(arrived))
+
+			llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+			if err != nil {
+				t.Fatalf("new anthropic: %v", err)
+			}
+
+			err = stopStalledCall(t, tt.token, arrived, func(ctx context.Context) error {
+				_, execErr := llm.Execute(ctx, llmTask(map[string]any{promptKey: testPrompt}))
+
+				return execErr
+			})
+
+			requireStopError(t, err, tt.wantCode, tt.wantClass)
+		})
+	}
+}
+
+// TestAnthropicSaysWhetherAReadWasCanceledOrTimedOut covers an API that sends
+// its headers and then stalls partway through a non-streaming body. A cancel or
+// a deadline that lands during the read gets the same codes as one that lands
+// earlier.
+func TestAnthropicSaysWhetherAReadWasCanceledOrTimedOut(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases(builtins.AnthropicName) {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			arrived := make(chan struct{}, oneShotBufferSize)
+			client, url := stallBodyClient(t, arrived)
+
+			llm, err := builtins.NewAnthropic(pricedConfig(url), client, anthropicKey(testAPIKey))
+			if err != nil {
+				t.Fatalf("new anthropic: %v", err)
+			}
+
+			err = stopStalledCall(t, tt.token, arrived, func(ctx context.Context) error {
+				_, execErr := llm.Execute(ctx, llmTask(map[string]any{promptKey: testPrompt}))
+
+				return execErr
+			})
+
+			requireStopError(t, err, tt.wantCode, tt.wantClass)
+		})
+	}
 }

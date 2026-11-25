@@ -70,8 +70,16 @@ func (a *App) cmdSecretsPull(ctx context.Context, args []string) int {
 		return a.reportNoVault(label, configPath)
 	}
 
+	restricted, err := a.homeRestricted(dir)
+	if err != nil {
+		a.printErrf("%s: %v\n", label, err)
+
+		return ExitFailure
+	}
+
 	opts := pullOptions{
-		dir: dir, dirFlag: *dirFlag, cfg: &cfg, lookup: a.envLookup(), system: *system, dryRun: *dryRun,
+		dir: dir, dirFlag: *dirFlag, cfg: &cfg, lookup: a.envLookup(),
+		system: *system, dryRun: *dryRun, restricted: restricted,
 	}
 
 	return a.pullBitwarden(ctx, label, cfg.Secrets.Bitwarden, opts)
@@ -106,12 +114,15 @@ func lookBitwardenBinary(lookup environ.Lookup) (string, error) {
 // pullOptions carries where the pull writes and whether it writes at all, so
 // the resolution rule lives in one place rather than in two signatures.
 type pullOptions struct {
-	// cfg is the loaded configuration, carried so the pull can warn about
-	// credentials this host will want that the vault did not supply.
+	// cfg is the loaded configuration. Both commands plan the rendered values
+	// from it. The pull also warns from it about credentials the vault did not
+	// supply, auth reads the item name and field mappings from it, and the bw
+	// lookup reads cli_path from it.
 	cfg *config.Config
 
-	// lookup is the injected environment, asked for the operator's home only
-	// when a configured path starts with ~/.
+	// lookup is the injected environment. It supplies the operator's home for
+	// a configured path that starts with ~/, and the PATHEXT a Windows host
+	// checks cli_path against.
 	lookup environ.Lookup
 
 	// dirFlag is the --dir the operator typed, empty when none, carried so a
@@ -121,6 +132,10 @@ type pullOptions struct {
 	dir    string
 	system bool
 	dryRun bool
+
+	// restricted marks a root run against a home another account controls,
+	// which takes no paths from that home's config. homeRestricted decides it.
+	restricted bool
 }
 
 // commandFlags renders the --dir and --system this run was given, for a
@@ -144,14 +159,14 @@ func (o pullOptions) commandFlags() string {
 func (a *App) pullBitwarden(
 	ctx context.Context, label string, block *config.Bitwarden, opts pullOptions,
 ) int {
-	credsPath, err := opts.resolve(block.CredentialsFile, config.DefaultBitwardenCredentialsFile)
+	credsPath, err := a.blockPath(opts, credentialsSetting(block.CredentialsFile))
 	if err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
 		return ExitFailure
 	}
 
-	creds, err := bitwarden.LoadCredentials(credsPath, a.envLookup().Get)
+	creds, err := bitwarden.LoadCredentials(credsPath, a.envLookup().Get, opts.restricted)
 	if err != nil {
 		a.printErrf("%s: %v%s\n", label, err, authHint(err, credsPath, opts))
 
@@ -165,7 +180,7 @@ func (a *App) pullBitwarden(
 		return ExitFailure
 	}
 
-	item, err := a.readVaultItem(ctx, opts.dir, creds, itemName)
+	item, err := a.readVaultItem(ctx, opts, creds, itemName)
 	if err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
@@ -181,7 +196,9 @@ func (a *App) pullBitwarden(
 
 	a.warnMissingImplied(label, opts.cfg, values)
 
-	target, err := opts.resolve(block.EnvFile, config.DefaultBitwardenEnvFile)
+	target, err := a.blockPath(opts, pathSetting{
+		key: "env_file", value: block.EnvFile, fallback: config.DefaultBitwardenEnvFile,
+	})
 	if err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
@@ -367,15 +384,9 @@ func (a *App) writeFileAtomic(path string, content []byte, perm os.FileMode) err
 
 	dir := filepath.Dir(path)
 
-	tempPath, err := stageTemp(dir, filepath.Base(path), content, perm)
+	tempPath, err := stageTemp(path, content, tempMode{perm: perm, uid: uid, gid: gid, chown: chown})
 	if err != nil {
 		return err
-	}
-
-	if chown {
-		if err := os.Chown(tempPath, uid, gid); err != nil {
-			return errors.Join(fmt.Errorf("keep the owner of %s: %w", path, err), removeLeftover(tempPath))
-		}
 	}
 
 	if err := os.Rename(tempPath, path); err != nil {
@@ -397,7 +408,7 @@ func (a *App) writeFileAtomic(path string, content []byte, perm os.FileMode) err
 func (a *App) createFileAtomic(path string, content []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 
-	tempPath, err := stageTemp(dir, filepath.Base(path), content, perm)
+	tempPath, err := stageTemp(path, content, tempMode{perm: perm})
 	if err != nil {
 		return err
 	}
@@ -419,15 +430,28 @@ func (a *App) createFileAtomic(path string, content []byte, perm os.FileMode) er
 	return nil
 }
 
-// stageTemp writes content to a fresh temp file in dir at perm and returns its
-// path, removing it again when the write fails.
-func stageTemp(dir, base string, content []byte, perm os.FileMode) (string, error) {
-	temp, err := os.CreateTemp(dir, base+".*")
+// tempMode is how stageTemp leaves its file: the mode, and the owner to set
+// when chown is true. The owner is set on the open file, so a link another
+// account plants at the temp name in a folder it owns is never followed.
+type tempMode struct {
+	uid   int
+	gid   int
+	perm  os.FileMode
+	chown bool
+}
+
+// stageTemp writes content to a fresh temp file beside path, named after it,
+// leaves it as mode says, and returns its path, removing it again when the
+// write fails.
+func stageTemp(path string, content []byte, mode tempMode) (string, error) {
+	dir := filepath.Dir(path)
+
+	temp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
 	if err != nil {
 		return "", fmt.Errorf("create a temp file in %s: %w", dir, err)
 	}
 
-	if err := finishTempFile(temp, content, perm); err != nil {
+	if err := finishTempFile(temp, content, mode); err != nil {
 		return "", errors.Join(err, removeLeftover(temp.Name()))
 	}
 
@@ -476,12 +500,12 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// finishTempFile writes the body, sets the mode, and closes, so writeFileAtomic
-// has one error path to clean up after. The close error is returned rather than
-// discarded: this is a file the function wrote through, so a close can still
+// finishTempFile writes the body, sets the mode and any owner to keep, and
+// closes, so writeFileAtomic has one error path to clean up after. The close
+// error is returned, because a close on a file written through can still
 // report a failed flush. The chmod states the mode the unit depends on rather
 // than inheriting os.CreateTemp's.
-func finishTempFile(temp *os.File, content []byte, perm os.FileMode) (err error) {
+func finishTempFile(temp *os.File, content []byte, mode tempMode) (err error) {
 	defer func() {
 		if closeErr := temp.Close(); closeErr != nil && err == nil {
 			err = fmt.Errorf("close %s: %w", temp.Name(), closeErr)
@@ -492,8 +516,14 @@ func finishTempFile(temp *os.File, content []byte, perm os.FileMode) (err error)
 		return fmt.Errorf("write %s: %w", temp.Name(), err)
 	}
 
-	if err := temp.Chmod(perm); err != nil {
+	if err := temp.Chmod(mode.perm); err != nil {
 		return fmt.Errorf("set the mode of %s: %w", temp.Name(), err)
+	}
+
+	if mode.chown {
+		if err := temp.Chown(mode.uid, mode.gid); err != nil {
+			return fmt.Errorf("keep the owner on %s: %w", temp.Name(), err)
+		}
 	}
 
 	if err := temp.Sync(); err != nil {

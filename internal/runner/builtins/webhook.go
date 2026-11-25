@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -136,10 +137,7 @@ func (w *Webhook) Execute(ctx context.Context, task *runner.Task) (runner.Result
 	// bounded so a misbehaving endpoint cannot balloon run storage.
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxCapturedOutput))
 	if err != nil {
-		return runner.Result{}, &runner.Error{
-			Class: runner.ClassTransient, Code: WebhookName + ".read",
-			Message: "read response: " + err.Error(), Cause: err,
-		}
+		return runner.Result{}, classifyBodyRead(ctx, WebhookName, err)
 	}
 
 	if err := classifyStatus(response); err != nil {
@@ -172,13 +170,18 @@ func encodeBody(value any) ([]byte, string, error) {
 	return encoded, contentTypeJSON, nil
 }
 
-// classifyTransport maps a failed round trip. Cancellation and deadline both
-// surface as the timeout code; every other transport failure stays transient
-// because connection problems are the retryable case notifications care
-// about.
+// classifyTransport maps a failed round trip. A call its context ended gets the
+// stop error that says whether it was canceled or timed out, and a client
+// timeout under a live context is a timeout too. Every other transport failure
+// stays transient because connection problems are the retryable case
+// notifications care about.
 func classifyTransport(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return stopcause.Wrap(ctx, err, WebhookName, "post webhook")
+	}
+
 	code := WebhookName + ".network"
-	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) {
 		code = WebhookName + ".timeout"
 	}
 

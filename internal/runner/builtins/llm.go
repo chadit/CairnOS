@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -414,18 +415,38 @@ func sendJSON(ctx context.Context, client *http.Client, name, endpoint string, h
 	return response, nil
 }
 
-// classifyAPITransport maps a failed HTTP round trip. Cancellation and
-// deadline both surface as the timeout code; every other transport failure
-// stays transient because connection problems are the retryable case.
+// classifyAPITransport maps a failed HTTP round trip. A call its context ended
+// gets the stop error that says whether it was canceled or timed out, and a
+// client timeout under a live context is a timeout too. Every other transport
+// failure stays transient because connection problems are the retryable case.
 func classifyAPITransport(ctx context.Context, name string, err error) error {
+	if ctx.Err() != nil {
+		return stopcause.Wrap(ctx, err, name, "call "+name)
+	}
+
 	code := name + ".network"
-	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) {
 		code = name + ".timeout"
 	}
 
 	return &runner.Error{
 		Class: runner.ClassTransient, Code: code,
 		Message: "call " + name + ": " + err.Error(), Cause: err,
+	}
+}
+
+// classifyBodyRead maps a failed read of a response body. A read its context
+// ended gets the stop error that says whether it was canceled or timed out,
+// like a round trip the context ended. Any other failure is a transient
+// <name>.read.
+func classifyBodyRead(ctx context.Context, name string, err error) error {
+	if ctx.Err() != nil {
+		return stopcause.Wrap(ctx, err, name, "read "+name+" response")
+	}
+
+	return &runner.Error{
+		Class: runner.ClassTransient, Code: name + codeSuffixRead,
+		Message: "read response: " + err.Error(), Cause: err,
 	}
 }
 

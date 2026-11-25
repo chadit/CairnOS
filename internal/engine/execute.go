@@ -192,13 +192,17 @@ func (e *Engine) runProvider(actCtx context.Context, action *workflow.Action, pr
 	}
 
 	breaker := e.breakers.Get(provider)
-	if err := breaker.Allow(); err != nil {
+
+	admission, err := breaker.Allow()
+	if err != nil {
 		return runner.Result{}, 0, fmt.Errorf("runner %q: %w", provider, err)
 	}
 
-	// Retry invokes the closure sequentially, so the bare counter is safe;
-	// it starts at -1 because the trace numbers attempts from zero.
+	// Retry invokes the closure sequentially, so the bare variables are safe;
+	// attemptIndex starts at -1 because the trace numbers attempts from zero.
 	attemptIndex := -1
+
+	var canceledByRun bool
 
 	result, attempts, execErr := reliability.Retry(actCtx, e.retryPolicy(action), action.Idempotent,
 		func(callCtx context.Context) (runner.Result, error) {
@@ -213,6 +217,10 @@ func (e *Engine) runProvider(actCtx context.Context, action *workflow.Action, pr
 
 			callResult, callErr := rnr.Execute(callCtx, task)
 
+			// The last attempt decides what the breaker hears, so a real failure
+			// that a cancel during the retry wait follows still counts.
+			canceledByRun = callErr != nil && errors.Is(callCtx.Err(), context.Canceled)
+
 			finishCall(callResult.Usage, callErr)
 
 			if callErr != nil {
@@ -222,7 +230,15 @@ func (e *Engine) runProvider(actCtx context.Context, action *workflow.Action, pr
 			return callResult, nil
 		})
 
-	breaker.Record(execErr == nil)
+	// A call the run's cancel ended says nothing about the runner, so it gives
+	// back its admission instead of counting as a failure. Otherwise canceling
+	// jobs could open the breaker and turn other jobs away.
+	switch {
+	case canceledByRun:
+		breaker.Release(admission)
+	default:
+		breaker.Record(execErr == nil)
+	}
 
 	result.Usage.Retries = attempts - 1
 
@@ -348,9 +364,9 @@ func classifyFailure(runCtx, actCtx context.Context, action *workflow.Action, er
 	switch {
 	case errors.Is(runCtx.Err(), context.Canceled):
 		return errf(CodeCanceled, "action %q stopped: the run was canceled", action.Name)
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+	case deadlinePassed(runCtx):
 		return errf(CodeRunTimeout, "action %q stopped: the run timed out", action.Name)
-	case errors.Is(actCtx.Err(), context.DeadlineExceeded):
+	case deadlinePassed(actCtx):
 		return errf(CodeActionTimeout, "action %q exceeded its timeout", action.Name)
 	}
 
@@ -377,6 +393,20 @@ func classifyFailure(runCtx, actCtx context.Context, action *workflow.Action, er
 	}
 
 	return errf(CodeRunnerPermanent, "action %q failed: %v", action.Name, err)
+}
+
+// deadlinePassed reports whether ctx has reached its deadline, even before its
+// timer has marked it done. A runner that takes Task.Deadline as its own runs
+// a second timer for the same instant, and when that one fires first the
+// runner fails with ctx still reporting no error.
+func deadlinePassed(ctx context.Context) bool {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return true
+	}
+
+	deadline, hasDeadline := ctx.Deadline()
+
+	return hasDeadline && !time.Now().Before(deadline)
 }
 
 // classCode maps a runner error class to its canonical runner.* code.

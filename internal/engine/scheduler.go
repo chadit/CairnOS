@@ -203,8 +203,9 @@ func (x *runExec) anyWaiting() bool {
 }
 
 // finalize settles the run's terminal state: canceled when the caller's
-// context was canceled, failed on a run timeout or any failed action, and
-// succeeded when every action ended succeeded or skipped.
+// context was canceled or, for a workflow-call child, when a deadline it
+// inherited from its caller passed; failed on its own run timeout or any failed
+// action; and succeeded when every action ended succeeded or skipped.
 func (x *runExec) finalize(parent, runCtx context.Context) {
 	status, runErr := x.outcome(parent, runCtx)
 
@@ -220,7 +221,25 @@ func (x *runExec) finalize(parent, runCtx context.Context) {
 		x.run.FinishedAt = time.Now()
 	}
 
-	x.eng.emit(&Event{RunID: x.run.ID, Type: EventRunFinished, Status: string(status), Err: runErr})
+	x.eng.emit(&Event{
+		RunID:       x.run.ID,
+		ParentRunID: x.enclosingRunID(),
+		Type:        EventRunFinished,
+		Status:      string(status),
+		Err:         runErr,
+	})
+}
+
+// enclosingRunID names the run this one runs inside, which only a
+// workflow-call child has. A replay's ParentRunID names the run it reruns, and
+// an error run's the failed run behind it. Both of those ended before this run
+// started, so neither reports one.
+func (x *runExec) enclosingRunID() string {
+	if x.run.Trigger != triggerWorkflow {
+		return ""
+	}
+
+	return x.run.ParentRunID
 }
 
 // outcome picks the terminal run state. Operator cancellation wins over
@@ -230,7 +249,7 @@ func (x *runExec) outcome(parent, runCtx context.Context) (store.RunStatus, *cai
 	case errors.Is(parent.Err(), context.Canceled):
 		return store.RunCanceled, errf(CodeCanceled, "the run was canceled")
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-		return store.RunFailed, errf(CodeRunTimeout, "the run exceeded its %s timeout", x.flow.Timeout)
+		return x.deadlineOutcome(parent, runCtx)
 	case x.firstErr != nil:
 		return store.RunFailed, x.firstErr
 	case x.anyWaiting():
@@ -239,6 +258,25 @@ func (x *runExec) outcome(parent, runCtx context.Context) (store.RunStatus, *cai
 		return store.RunHeld, nil
 	default:
 		return store.RunSucceeded, nil
+	}
+}
+
+// deadlineOutcome settles a run a deadline ended. The run's own timeout makes
+// it a failed run timeout. A deadline it inherited, which parent carries, makes
+// a workflow-call child canceled by the run that called it, whose own line
+// then speaks for both. A run with no caller run fails on that deadline.
+func (x *runExec) deadlineOutcome(parent, runCtx context.Context) (store.RunStatus, *cairnerr.Error) {
+	inherited, hasInherited := parent.Deadline()
+	effective, _ := runCtx.Deadline()
+
+	switch {
+	case !hasInherited || effective.Before(inherited):
+		return store.RunFailed, errf(CodeRunTimeout, "the run exceeded its %s timeout", x.flow.Timeout)
+	case x.run.Trigger == triggerWorkflow:
+		return store.RunCanceled, errf(CodeCanceled,
+			"run %s, which called this one, reached its deadline and stopped it", x.run.ParentRunID)
+	default:
+		return store.RunFailed, errf(CodeRunTimeout, "the run reached a deadline its caller set")
 	}
 }
 

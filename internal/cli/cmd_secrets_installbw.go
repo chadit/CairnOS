@@ -11,14 +11,11 @@ import (
 	"github.com/chadit/CairnOS/internal/environ"
 )
 
-// bwReleaseT is the release tag the version in bwpin_gen.go belongs to, and
-// bwReleaseBase where its assets live. The version and the four digests are
-// generated together by `go run ./tools/bwpin`, because a digest belonging to
-// another release fails the install rather than being accepted quietly.
-const (
-	bwReleaseT    = "cli-v" + bwVersion
-	bwReleaseBase = "https://github.com/bitwarden/clients/releases/download"
-)
+// bwReleaseTag is the release the version in bwpin_gen.go belongs to. The
+// version, the archive names, and the four digests are generated together by
+// `go run ./tools/bwpin`, because a digest belonging to another archive fails
+// the install rather than being accepted quietly.
+const bwReleaseTag = "cli-v" + bwVersion
 
 // cmdSecretsInstallBW installs the pinned Bitwarden CLI. The alternative is a
 // README block that fetches a zip, checks a hash, and unpacks it, which is
@@ -64,14 +61,16 @@ func (a *App) cmdSecretsInstallBW(ctx context.Context, args []string) int {
 }
 
 // installBitwarden runs one install against the pinned release for this
-// platform.
+// platform. The install runs inside the App's environment, so the version
+// probe it starts gets the App's HOME and PATH, never the process's own.
 func (a *App) installBitwarden(ctx context.Context, dir string, force bool) (bwinstall.Result, error) {
 	asset, err := a.bwPin(runtime.GOOS)
 	if err != nil {
 		return bwinstall.Result{}, err
 	}
 
-	result, err := bwinstall.Install(ctx, &bwinstall.Options{
+	result, err := a.bwInstall(ctx, &bwinstall.Options{
+		Env:           a.envLookup(),
 		URL:           asset.url,
 		ArchiveSHA256: asset.archiveSum,
 		BinarySHA256:  asset.binarySum,
@@ -100,12 +99,12 @@ type bwAssetPin struct {
 // because there would be no digest to check the download against.
 func bwAsset(goos string) (bwAssetPin, error) {
 	pins := map[string]struct {
-		platform   string
+		archive    string
 		archiveSum string
 		binarySum  string
 	}{
-		goosLinux:  {platform: "linux", archiveSum: bwLinuxArchiveSHA256, binarySum: bwLinuxBinarySHA256},
-		goosDarwin: {platform: "macos", archiveSum: bwMacOSArchiveSHA256, binarySum: bwMacOSBinarySHA256},
+		goosLinux:  {archive: bwLinuxArchive, archiveSum: bwLinuxArchiveSHA256, binarySum: bwLinuxBinarySHA256},
+		goosDarwin: {archive: bwMacOSArchive, archiveSum: bwMacOSArchiveSHA256, binarySum: bwMacOSBinarySHA256},
 	}
 
 	pin, pinned := pins[goos]
@@ -114,7 +113,7 @@ func bwAsset(goos string) (bwAssetPin, error) {
 	}
 
 	return bwAssetPin{
-		url:        fmt.Sprintf("%s/%s/bw-%s-%s.zip", bwReleaseBase, bwReleaseT, pin.platform, bwVersion),
+		url:        bwinstall.ReleaseBase + "/" + bwReleaseTag + "/" + pin.archive,
 		archiveSum: pin.archiveSum,
 		binarySum:  pin.binarySum,
 	}, nil

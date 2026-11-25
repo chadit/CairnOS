@@ -27,6 +27,11 @@ var (
 	// producing digests that describe a file the install never writes.
 	ErrArchiveLayout = errors.New("the archive is not a single bw entry")
 
+	// ErrArchiveChanged reports an archive whose ID or upload time differs
+	// between the release listing and the record read after hashing it, so the
+	// bytes hashed may not be the ones the cutoff was checked against.
+	ErrArchiveChanged = errors.New("a release archive changed while it was being pinned")
+
 	// ErrNoVersionLine reports a generated file with no bwVersion constant to
 	// read the current pin from.
 	ErrNoVersionLine = errors.New("no bwVersion line was found in")

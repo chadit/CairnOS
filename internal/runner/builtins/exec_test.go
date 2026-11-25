@@ -23,6 +23,9 @@ const (
 	actionReconcile = "reconcile"
 	binTrue         = "/bin/true"
 
+	// pwdName is the variable the workdir cases read back with printenv.
+	pwdName = "PWD"
+
 	// wantPositiveTimeout pins the start of the exec runner's complaint about a
 	// zero or negative timeout.
 	wantPositiveTimeout = "timeout must be a positive"
@@ -35,6 +38,7 @@ const (
 	codeExecDenied   = builtins.ExecName + ".denied"
 	codeExecExit     = builtins.ExecName + ".exit"
 	codeExecTimeout  = builtins.ExecName + ".timeout"
+	codeExecCanceled = builtins.ExecName + ".canceled"
 	codeExecNotFound = builtins.ExecName + ".not_found"
 	codeExecBadArgs  = builtins.ExecName + ".bad_args"
 )
@@ -408,10 +412,7 @@ func TestExecTimeoutKillsTheProcess(t *testing.T) {
 	_, err := newExec(t, execConfig(map[string]any{cfgTimeout: int64(1)})).
 		Execute(t.Context(), execTask(map[string]any{cmdKey: sleeper}))
 
-	classified := classifiedError(t, err)
-	if classified.Class != runner.ClassTransient || classified.Code != codeExecTimeout {
-		t.Fatalf("class/code = %v/%q, want transient/%q", classified.Class, classified.Code, codeExecTimeout)
-	}
+	requireStopError(t, err, codeExecTimeout, runner.ClassTransient)
 
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("errors.Is(%v, context.DeadlineExceeded) = false", err)
@@ -466,10 +467,7 @@ func TestExecCancelKillsAForkedChild(t *testing.T) {
 	err := <-runErr
 	elapsed := time.Since(canceledAt)
 
-	classified := classifiedError(t, err)
-	if classified.Class != runner.ClassTransient || classified.Code != codeExecTimeout {
-		t.Fatalf("class/code = %v/%q, want transient/%q", classified.Class, classified.Code, codeExecTimeout)
-	}
+	requireStopError(t, err, codeExecCanceled, runner.ClassPermanent)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("errors.Is(%v, context.Canceled) = false", err)
@@ -598,7 +596,7 @@ func TestExecWithoutStdinClosesIt(t *testing.T) {
 }
 
 func TestExecRunsInTheConfiguredWorkdir(t *testing.T) {
-	shim := writeShim(t, t.TempDir(), "wherearewe", "pwd")
+	shim := writeShim(t, t.TempDir(), "wherearewe", "pwd -P")
 
 	t.Parallel()
 
@@ -610,8 +608,8 @@ func TestExecRunsInTheConfiguredWorkdir(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 
-	// pwd reports the physical path and a temp dir is a symlink on some
-	// platforms, so the expectation is resolved the same way.
+	// A bare pwd prints PWD when PWD names the current directory, and a temp
+	// dir is a symlink on macOS, so the physical path is what both sides compare.
 	want, err := filepath.EvalSymlinks(workdir)
 	if err != nil {
 		t.Fatalf("resolve workdir: %v", err)
@@ -619,6 +617,70 @@ func TestExecRunsInTheConfiguredWorkdir(t *testing.T) {
 
 	if result.Output != want {
 		t.Fatalf("output = %#v, want %q", result.Output, want)
+	}
+}
+
+// TestExecSetsPWDToTheConfiguredWorkdir covers both environments a child can
+// start from. printenv runs without a shell, so it shows the PWD the runner
+// handed over instead of one a shell repaired at startup.
+func TestExecSetsPWDToTheConfiguredWorkdir(t *testing.T) {
+	t.Parallel()
+
+	printenv, err := exec.LookPath("printenv")
+	if err != nil {
+		t.Skip("printenv is not installed")
+	}
+
+	withInherited, err := builtins.ExecFactoryWithHostEnv(nil, []string{pwdName + "=/"}, builtins.ExecTrust{})(execConfig(nil))
+	if err != nil {
+		t.Fatalf("build exec: %v", err)
+	}
+
+	for _, tt := range []struct {
+		runner runner.Runner
+		name   string
+	}{
+		{name: "this process's environment", runner: newExec(t, execConfig(nil))},
+		{name: "a given environment naming another PWD", runner: withInherited},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			workdir := t.TempDir()
+
+			result, err := tt.runner.Execute(t.Context(),
+				execTask(map[string]any{cmdKey: printenv, argsKey: []any{pwdName}, wdKey: workdir}))
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+
+			if result.Output != workdir {
+				t.Fatalf("PWD = %#v, want the workdir %q", result.Output, workdir)
+			}
+		})
+	}
+}
+
+// TestExecKeepsAPWDTheConfigSets covers an operator who sets PWD in the env
+// table on purpose. The runner must not replace it with the workdir.
+func TestExecKeepsAPWDTheConfigSets(t *testing.T) {
+	t.Parallel()
+
+	printenv, err := exec.LookPath("printenv")
+	if err != nil {
+		t.Skip("printenv is not installed")
+	}
+
+	const configured = "/configured/on/purpose"
+
+	result, err := newExec(t, execConfig(map[string]any{envKey: map[string]any{pwdName: configured}})).
+		Execute(t.Context(), execTask(map[string]any{cmdKey: printenv, argsKey: []any{pwdName}, wdKey: t.TempDir()}))
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	if result.Output != configured {
+		t.Fatalf("PWD = %#v, want the configured %q", result.Output, configured)
 	}
 }
 
@@ -692,4 +754,19 @@ done`)
 	if len(output) < cap1MiB/2 {
 		t.Fatalf("output length %d suggests the shim under-produced", len(output))
 	}
+}
+
+// TestExecCancelBeforeStartSaysCanceled covers a cancel that lands before the
+// command launches. The start path builds its own error, apart from the wait
+// path the other cancel cases reach, and a cancel there is permanent too, so no
+// retry starts the command the caller stopped.
+func TestExecCancelBeforeStartSaysCanceled(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := newExec(t, execConfig(nil)).Execute(ctx, execTask(map[string]any{cmdKey: binTrue}))
+
+	requireStopError(t, err, codeExecCanceled, runner.ClassPermanent)
 }

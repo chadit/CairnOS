@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/procgroup"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -431,7 +432,7 @@ func runUsageCommand(ctx context.Context, path string, argv []string) (string, e
 
 	stdout, scanErr := collectStdout(ctx, piped.stdout, nil)
 
-	if err := piped.cmd.Wait(); err != nil {
+	if err := procgroup.Wait(ctx, piped.cmd); err != nil {
 		return "", fmt.Errorf("%s: %w: %s", path, err, piped.stderr.Text())
 	}
 

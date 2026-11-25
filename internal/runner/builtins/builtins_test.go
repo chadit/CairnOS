@@ -3,9 +3,13 @@ package builtins_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/nettest"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -36,7 +40,180 @@ const (
 	// streamChunkBufferSize holds every chunk a streamed fixture reply emits,
 	// since the test drains the channel only after ExecuteStream returns.
 	streamChunkBufferSize = 16
+
+	// wordCanceled and wordTimedOut are the tokens a stopped run's message carries,
+	// so a reader can tell a cancel from a timeout.
+	wordCanceled = "canceled"
+	wordTimedOut = "timed out"
+
+	// caseCanceled and caseTimedOut name the two rows the cancel and timeout
+	// tables share.
+	caseCanceled = "after a cancel"
+	caseTimedOut = "past its deadline"
 )
+
+// requireStopError fails unless err is the runner error for a call that a
+// cancel or a deadline ended: the wanted code and class, and a message naming
+// the same ending as the code, wordCanceled for a .canceled code and
+// wordTimedOut for a .timeout one, and not the other.
+func requireStopError(t *testing.T, err error, wantCode string, wantClass runner.ErrorClass) {
+	t.Helper()
+
+	classified, isClassified := errors.AsType[*runner.Error](err)
+	if !isClassified {
+		t.Fatalf("error %v is not a runner.Error", err)
+	}
+
+	if classified.Code != wantCode || classified.Class != wantClass {
+		t.Fatalf("code/class = %q/%v, want %q/%v", classified.Code, classified.Class, wantCode, wantClass)
+	}
+
+	token, other := wordTimedOut, wordCanceled
+	if strings.HasSuffix(wantCode, ".canceled") {
+		token, other = wordCanceled, wordTimedOut
+	}
+
+	if !strings.Contains(classified.Message, token) || strings.Contains(classified.Message, other) {
+		t.Fatalf("message = %q, want it to say %q and not %q", classified.Message, token, other)
+	}
+}
+
+// stopCase is one way a call can end before it finishes, with the code and
+// class the runner has to report for it.
+type stopCase struct {
+	name      string
+	token     string
+	wantCode  string
+	wantClass runner.ErrorClass
+}
+
+// stopCases lists a cancel and a passed deadline for the runner named name.
+func stopCases(name string) []stopCase {
+	return []stopCase{
+		{name: caseCanceled, token: wordCanceled, wantCode: name + ".canceled", wantClass: runner.ClassPermanent},
+		{name: caseTimedOut, token: wordTimedOut, wantCode: name + ".timeout", wantClass: runner.ClassTransient},
+	}
+}
+
+// handEnded is a context a case ends by hand, at the point it picks, with err
+// as the reason: context.Canceled for a cancel or context.DeadlineExceeded for
+// a passed deadline. A real deadline could pass before the call reaches the
+// point under test.
+type handEnded struct {
+	done chan struct{}
+	err  error
+}
+
+func (*handEnded) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (c *handEnded) Done() <-chan struct{} { return c.done }
+
+func (c *handEnded) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
+func (*handEnded) Value(any) any { return nil }
+
+// stallUntilStopped answers no request. It reports each arrival on arrived and
+// holds until the caller's context ends, the way a receiver that never replies
+// leaves a client waiting.
+func stallUntilStopped(arrived chan<- struct{}) http.Handler {
+	return http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		signalArrival(arrived)
+
+		<-request.Context().Done()
+	})
+}
+
+// stallBodyClient serves a response's headers and the start of its body, then
+// holds until the caller's context or the test ends. The returned client
+// reports on arrived once the headers are in, so the call is reading the body
+// by then.
+func stallBodyClient(t *testing.T, arrived chan<- struct{}) (*http.Client, string) {
+	t.Helper()
+
+	testDone := make(chan struct{})
+
+	server := nettest.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		writeBody(t, w, `{"partial":`)
+
+		if flusher, canFlush := w.(http.Flusher); canFlush {
+			flusher.Flush()
+		}
+
+		select {
+		case <-request.Context().Done():
+		case <-testDone:
+		}
+	}))
+
+	// Registered after the server, so it runs first and the handler returns
+	// before the server shuts down.
+	t.Cleanup(func() { close(testDone) })
+
+	return &http.Client{Transport: headersArrived{inner: server.Transport(), arrived: arrived}}, server.URL
+}
+
+// headersArrived reports on arrived each time a response's headers come back.
+type headersArrived struct {
+	inner   http.RoundTripper
+	arrived chan<- struct{}
+}
+
+func (h headersArrived) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := h.inner.RoundTrip(request)
+	if err == nil {
+		signalArrival(h.arrived)
+	}
+
+	return response, err
+}
+
+// signalArrival reports one arrival without blocking a fixture whose case has
+// stopped reading.
+func signalArrival(arrived chan<- struct{}) {
+	select {
+	case arrived <- struct{}{}:
+	default:
+	}
+}
+
+// stopStalledCall runs execute and, once arrived reports, ends its context the
+// way token names: as canceled for wordCanceled and as past its deadline for
+// wordTimedOut. It returns the call's error.
+func stopStalledCall(t *testing.T, token string, arrived <-chan struct{}, execute func(context.Context) error) error {
+	t.Helper()
+
+	ended := &handEnded{done: make(chan struct{}), err: context.Canceled}
+	if token == wordTimedOut {
+		ended.err = context.DeadlineExceeded
+	}
+
+	var once sync.Once
+
+	end := func() { once.Do(func() { close(ended.done) }) }
+	t.Cleanup(end)
+
+	done := make(chan error, oneShotBufferSize)
+
+	go func() { done <- execute(ended) }()
+
+	select {
+	case <-arrived:
+	case err := <-done:
+		t.Fatalf("call ended before it reached the stall: %v", err)
+	}
+
+	end()
+
+	return <-done
+}
 
 func TestMockReturnsConfiguredOutputAndCost(t *testing.T) {
 	t.Parallel()

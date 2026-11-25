@@ -29,12 +29,12 @@ jobs:
     steps:
       # No step talks to the remote with git, so no checkout in this file
       # leaves the token in .git/config for later steps to read.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # go.mod decides the toolchain, so CI builds with the same Go that `make`
       # resolves locally instead of whatever the runner image ships.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: go build ./...
@@ -62,10 +62,10 @@ jobs:
   windows-plugin:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       # internal/runner/plugin holds the host-side lifetime tests, which is
@@ -86,15 +86,14 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          # Node floats at the newest LTS on purpose, the same way golangci-lint
-          # floats at latest: the web build runs on the newest LTS line instead
-          # of a major somebody has to bump.
-          node-version: lts/*
+          # One exact LTS release. scripts/update-deps.sh moves it to the newest
+          # LTS release, three days after GitHub publishes it.
+          node-version: 26.13.1
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
@@ -106,21 +105,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Same toolchain rule as build: go.mod decides, not the runner image.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # The action is pinned to a commit, but golangci-lint itself is
-      # deliberately unpinned. `latest` here matches the Makefile's
-      # `go install ...@latest`, so CI and a developer machine both run the
-      # newest release instead of a version somebody has to bump.
+      # The action is pinned to a commit, and golangci-lint to the Makefile's
+      # GOLANGCI_LINT_VERSION, so CI and a developer machine run the same
+      # release. scripts/update-deps.sh moves the two together.
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: latest
+          version: v2.15.0
       # gosec runs standalone because its golangci integration deadlocks on
       # multi-package runs; the make target holds the exclude list.
       - name: gosec

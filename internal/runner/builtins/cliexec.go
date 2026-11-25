@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/execretry"
+	"github.com/chadit/CairnOS/internal/procgroup"
+	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -192,7 +194,7 @@ func (c *CLI) ExecuteStream(ctx context.Context, task *runner.Task, stream chan<
 
 	stdoutText, scanErr := collectStdout(runCtx, io.TeeReader(piped.stdout, stdoutTail), stream)
 
-	waitErr := dropCleanExitWaitDelay(runCtx, cmd.Wait())
+	waitErr := dropCleanExitWaitDelay(runCtx, procgroup.Wait(runCtx, cmd))
 	latency := time.Since(start)
 
 	if waitErr != nil {
@@ -284,18 +286,13 @@ func (c *CLI) code(suffix string) string {
 }
 
 // classifyStart maps a launch failure. A missing binary is permanent because no
-// retry installs it, and so is anything else at start (bad path, bad mode). An
-// expired deadline is the exception: it is the transient timeout classifyWait
-// reports once the process runs, and calling it permanent would deny a retry a
-// fresh deadline could clear.
+// retry installs it, and so is anything else at start. A
+// context already ended at launch gets the same stop error classifyWait reports
+// once the process runs. An expired deadline stays transient there, because
+// calling it permanent would deny a retry a fresh deadline could clear.
 func (c *CLI) classifyStart(runCtx context.Context, err error) error {
 	if runCtx.Err() != nil {
-		return &runner.Error{
-			Class:   runner.ClassTransient,
-			Code:    c.code("timeout"),
-			Message: c.binary + " canceled or timed out",
-			Cause:   err,
-		}
+		return stopcause.Wrap(runCtx, err, c.name, c.binary)
 	}
 
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
@@ -315,15 +312,11 @@ func (c *CLI) classifyStart(runCtx context.Context, err error) error {
 
 // classifyWait maps a finished-but-failed process. A done context wins over
 // the exit status because CommandContext kills the child on cancellation, so
-// the non-zero exit is an effect of the timeout, not the tool's verdict.
+// the non-zero exit is an effect of the cancel or the timeout, not the tool's
+// verdict.
 func (c *CLI) classifyWait(runCtx context.Context, waitErr error, stderrTail, stdoutTail string) error {
 	if runCtx.Err() != nil {
-		return &runner.Error{
-			Class:   runner.ClassTransient,
-			Code:    c.code("timeout"),
-			Message: c.binary + " canceled or timed out",
-			Cause:   waitErr,
-		}
+		return stopcause.Wrap(runCtx, waitErr, c.name, c.binary)
 	}
 
 	if exitErr, isExit := errors.AsType[*exec.ExitError](waitErr); isExit {

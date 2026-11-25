@@ -2,6 +2,7 @@ package plugin_test
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +48,15 @@ const (
 	classPermanent = "permanent"
 
 	pluginDownCode = "echo.plugin_down"
+
+	// timeoutCode is the code an expired call carries, and canceledCode the one
+	// a canceled call carries.
+	timeoutCode  = "echo.timeout"
+	canceledCode = "echo.canceled"
+
+	// wordCanceled and wordTimedOut are the tokens the two messages carry.
+	wordCanceled = "canceled"
+	wordTimedOut = "timed out"
 
 	// oneShotBufferSize gives a goroutine a slot for its one result, so it exits
 	// even after the test stopped reading on a timeout.
@@ -638,4 +648,65 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 	if !isMap || output[messageKey] != pingMessage {
 		t.Fatalf("stored output = %#v, want the echoed params", results[0].Output)
 	}
+}
+
+// TestPluginSaysWhetherACallWasCanceledOrTimedOut covers a call whose context
+// is already done when it reaches the plugin. The code and the message name the
+// same ending, and only a timeout stays transient, so no retry starts a call
+// the caller canceled.
+func TestPluginSaysWhetherACallWasCanceledOrTimedOut(t *testing.T) {
+	t.Parallel()
+
+	plug := newEchoPlugin(t)
+
+	for _, tt := range []struct {
+		name      string
+		wantCode  string
+		want      string
+		other     string
+		wantClass runner.ErrorClass
+		timedOut  bool
+	}{
+		{
+			name: "after a cancel", wantCode: canceledCode,
+			want: wordCanceled, other: wordTimedOut, wantClass: runner.ClassPermanent,
+		},
+		{
+			name: "past its deadline", timedOut: true, wantCode: timeoutCode,
+			want: wordTimedOut, other: wordCanceled, wantClass: runner.ClassTransient,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := plug.Execute(endedContext(t, tt.timedOut), echoTask(map[string]any{messageKey: greeting}))
+
+			classified, isClassified := errors.AsType[*runner.Error](err)
+			if !isClassified || classified.Code != tt.wantCode || classified.Class != tt.wantClass {
+				t.Fatalf("error = %v, want %s with class %v", err, tt.wantCode, tt.wantClass)
+			}
+
+			if !strings.Contains(classified.Message, tt.want) || strings.Contains(classified.Message, tt.other) {
+				t.Fatalf("message = %q, want it to say %q and not %q", classified.Message, tt.want, tt.other)
+			}
+		})
+	}
+}
+
+// endedContext returns a context that has already ended: past its deadline
+// when timedOut is true, and canceled otherwise.
+func endedContext(t *testing.T, timedOut bool) context.Context {
+	t.Helper()
+
+	if timedOut {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		t.Cleanup(cancel)
+
+		return ctx
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	return ctx
 }

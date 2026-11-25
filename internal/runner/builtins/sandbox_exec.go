@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -94,12 +95,13 @@ const (
 
 // Classified error codes this runner returns. The param codes
 // (missing_command, bad_command, bad_workdir) come from requireStringParam /
-// optionalStringParam with the SandboxExecName prefix.
+// optionalStringParam with the SandboxExecName prefix. sandbox_exec.timeout and
+// sandbox_exec.canceled, for a run its deadline or a cancel ended, come from
+// stopcause.Wrap.
 const (
 	codeSandboxDenied        = SandboxExecName + ".denied"
 	codeSandboxNotConfigured = SandboxExecName + ".not_configured"
 	codeSandboxNoRuntime     = SandboxExecName + ".no_runtime"
-	codeSandboxTimeout       = SandboxExecName + ".timeout"
 	codeSandboxExit          = SandboxExecName + ".exit"
 	codeSandboxStart         = SandboxExecName + ".start"
 	codeSandboxOutput        = SandboxExecName + ".output"
@@ -655,20 +657,26 @@ func (s *SandboxExec) launch(parent, runCtx context.Context,
 	}, nil
 }
 
-// killContainer best-effort stops a container the client-process SIGKILL left
-// running, under its own short context detached from the dead run. A failure
-// logs at debug only: --rm handles removal and an already-gone container is not
-// a failure. The binary comes from detection and the container name is
-// sanitized, so a hostile RunID cannot steer the kill argv.
+// killContainer best-effort stops and removes the container the client-process
+// SIGKILL left behind, under its own short context detached from the dead run.
+// A failure logs at debug only, since an already-gone container is not a
+// failure. The binary comes from detection and the container name is
+// sanitized, so a hostile RunID cannot steer the argv.
 func (*SandboxExec) killContainer(parent context.Context, target *launchArgs) {
 	killCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), sandboxKillTimeout)
 	defer cancel()
 
-	// #nosec G204 -- the binary is the path detection resolved and the container
-	// name is this package's sanitized one; both are single argv elements, so no
-	// shell parsing occurs.
-	if err := exec.CommandContext(killCtx, target.binary, "kill", target.container).Run(); err != nil {
-		slog.DebugContext(parent, "kill sandbox container", "container", target.container, "error", err)
+	// kill ends a running container at once, where rm -f would wait out a stop
+	// timeout. rm -f then removes a container the deadline caught before it
+	// started: kill refuses that one, and --rm never fires because it never ran.
+	for _, step := range [][]string{{"kill", target.container}, {"rm", "-f", target.container}} {
+		// #nosec G204 -- the binary is the path detection resolved and the
+		// container name is this package's sanitized one; each is a single argv
+		// element, so no shell parsing occurs.
+		if err := exec.CommandContext(killCtx, target.binary, step...).Run(); err != nil {
+			slog.DebugContext(parent, "clean up sandbox container",
+				"step", step[0], "container", target.container, "error", err)
+		}
 	}
 }
 
@@ -682,13 +690,13 @@ type launchArgs struct {
 
 // classifyStart maps a launch failure. A missing runtime binary is permanent
 // no_runtime (the class BuildAll must never hit); anything else at start is
-// permanent start. A deadline expiring mid-launch is the exception: it is the
-// transient timeout classifyWait reports once the container runs, and calling it
-// permanent would deny a retry a fresh deadline could clear.
+// permanent start. A context ending mid-launch gets the same stop error
+// classifyWait reports once the container runs. An expired deadline stays
+// transient there, because calling it permanent would deny a retry a fresh
+// deadline could clear.
 func (*SandboxExec) classifyStart(runCtx context.Context, err error) error {
 	if runCtx.Err() != nil {
-		return runner.Wrapf(runCtx.Err(), runner.ClassTransient, codeSandboxTimeout,
-			"container run canceled or timed out")
+		return stopcause.Wrap(runCtx, runCtx.Err(), SandboxExecName, "container run")
 	}
 
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
@@ -700,15 +708,14 @@ func (*SandboxExec) classifyStart(runCtx context.Context, err error) error {
 		"start container runtime: %v", err)
 }
 
-// classifyWait maps a finished-but-failed run. A dead run context wins as a
-// transient timeout, since CommandContext kills the client on cancellation and
-// the kill path already ran. A non-zero exit is permanent, carrying the stderr
+// classifyWait maps a finished-but-failed run. A dead run context wins as the
+// stop error, since CommandContext kills the client on cancellation and the
+// kill path already ran. A non-zero exit is permanent, carrying the stderr
 // tail. First-run image pulls ride the deadline, so a pull failure lands here as
 // a permanent exit (accepted for v1; the docs advise pre-pulling images).
 func (*SandboxExec) classifyWait(runCtx context.Context, waitErr error, stderrTail string) error {
 	if runCtx.Err() != nil {
-		return runner.Wrapf(runCtx.Err(), runner.ClassTransient, codeSandboxTimeout,
-			"container run canceled or timed out")
+		return stopcause.Wrap(runCtx, runCtx.Err(), SandboxExecName, "container run")
 	}
 
 	if exitErr, isExit := errors.AsType[*exec.ExitError](waitErr); isExit {

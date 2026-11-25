@@ -38,8 +38,9 @@ func (a *App) cmdSecrets(ctx context.Context, args []string) int {
                it at ~/.local/bin/bw, on your PATH. --bin-dir installs somewhere
                else, --force replaces a binary that is already there. The vault
                commands do not need this: they use the bw the host has when it
-               is not older than the pin, and otherwise install the pinned
-               release into a directory of their own, off PATH.
+               is not older than the pin, then the one [secrets.bitwarden]
+               cli_path names under the same rule, and otherwise install the
+               pinned release into a directory of their own, off PATH.
   auth         Set up the Bitwarden credentials that pull reads. When the
                credentials file exists, open the vault once, report the item
                and how many variables a pull would write, and lock it again.
@@ -59,6 +60,13 @@ func (a *App) cmdSecrets(ctx context.Context, args []string) int {
                loses the whole store.
 
 Only set, get, rm, ls, and rotate need [secrets] backend = "store".
+
+When root runs auth or pull against a CairnOS home another account controls,
+as in system mode, it takes no paths from that home's config: cli_path,
+env_file and credentials_file are ignored with a warning and the defaults are
+used, the pinned bw copy lives under /etc/cairnos, a credentials file has to
+belong to root, and auth does not edit that config. Against a home root
+controls, nothing is restricted.
 `
 
 	if len(args) == 0 {

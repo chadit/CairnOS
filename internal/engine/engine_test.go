@@ -209,6 +209,16 @@ runner = "mock"
 params = { delay_ms = 5000 }
 `
 
+const actionTimeoutTOML = `
+[workflow]
+name = "slow_action"
+
+[action.nap]
+runner = "mock"
+timeout = "50ms"
+params = { delay_ms = 5000 }
+`
+
 const cancelTOML = `
 [workflow]
 name = "cancel_me"
@@ -761,6 +771,83 @@ func TestRunTimeoutFailsRunWithRunTimeout(t *testing.T) {
 	assertAllTerminal(t, db, run.ID, 1)
 }
 
+// TestActionTimeoutFailsRunWithActionTimeout covers an action that outlives its
+// own timeout inside a run with no timeout of its own. The run fails with
+// action.timeout, a code apart from engine.run_timeout and engine.canceled, so
+// history says which limit ended it.
+func TestActionTimeoutFailsRunWithActionTimeout(t *testing.T) {
+	t.Parallel()
+
+	eng, db := newTestEngine(t, baseConfig(), nil)
+
+	run := mustRun(t, eng, parseFlow(t, actionTimeoutTOML), nil)
+
+	wantRunStatus(t, run, store.RunFailed)
+	wantErrCode(t, run.Error, engine.CodeActionTimeout)
+
+	nap := wantActionStatus(t, db, run.ID, "nap", store.ActionFailed)
+	wantErrCode(t, nap.Error, engine.CodeActionTimeout)
+}
+
+// TestRunPastItsDeadlineTimesOutBeforeItsTimerFires covers the moment after a
+// run's deadline and before its timer marks the context done. A runner whose
+// own timer fired first fails in that moment, and the run must still say it
+// timed out instead of blaming the runner. The context holds that moment for
+// as long as the run takes, so the case cannot pass by luck.
+func TestRunPastItsDeadlineTimesOutBeforeItsTimerFires(t *testing.T) {
+	t.Parallel()
+
+	boom := func(context.Context, *runner.Task) (any, error) {
+		return nil, errors.New("the runner's own deadline passed")
+	}
+
+	eng, db := newTestEngine(t, baseConfig(), map[string]builtins.Func{fnBoom: boom})
+
+	const lateTOML = `
+[workflow]
+name = "late"
+
+[action.work]
+runner = "local_fn"
+params = { fn = "boom" }
+`
+
+	ctx := pastDeadline{deadline: time.Now().Add(-time.Second), done: t.Context().Done()}
+
+	run, err := eng.RunWorkflow(ctx, parseFlow(t, lateTOML), nil, triggerCLI)
+	if err != nil {
+		t.Fatalf("RunWorkflow: %v", err)
+	}
+
+	wantRunStatus(t, run, store.RunFailed)
+	wantErrCode(t, run.Error, engine.CodeRunTimeout)
+
+	work := wantActionStatus(t, db, run.ID, "work", store.ActionFailed)
+	wantErrCode(t, work.Error, engine.CodeRunTimeout)
+}
+
+// pastDeadline is a context whose deadline has passed while nothing has marked
+// it done yet. done is the test's own, so the context still ends with the test.
+type pastDeadline struct {
+	deadline time.Time
+	done     <-chan struct{}
+}
+
+func (c pastDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func (c pastDeadline) Done() <-chan struct{} { return c.done }
+
+func (c pastDeadline) Err() error {
+	select {
+	case <-c.done:
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func (pastDeadline) Value(any) any { return nil }
+
 func TestOperatorCancelEndsRunCanceled(t *testing.T) {
 	t.Parallel()
 
@@ -1185,6 +1272,14 @@ func newTestEngine(t *testing.T, cfg *engine.Config, funcs map[string]builtins.F
 		builtins.MockName:    builtins.MockFactory(),
 		builtins.LocalFnName: builtins.LocalFnFactory(funcs),
 	})
+}
+
+// execFactory builds the exec runner with action as its one allowed action and
+// a generous timeout, whatever config the registry hands it.
+func execFactory(action string) runner.Factory {
+	return func(map[string]any) (runner.Runner, error) {
+		return builtins.NewExec(map[string]any{"allow_actions": []any{action}, "timeout": int64(30)})
+	}
 }
 
 // newEngineWithRunners wires an engine over the given runner factories and the

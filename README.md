@@ -160,7 +160,9 @@ docker run -d --name cairnos \
 ```
 
 The image's default command is `serve --dir /data`. Ports: gRPC on 7777, the
-JSON/HTTP gateway on 8080, Prometheus metrics on 9090.
+JSON/HTTP gateway on 8080, Prometheus metrics on 9090. The runtime stage is one
+alpine release pinned by digest, and the binary runs as the nonroot account,
+uid and gid 65532, with its home at /home/nonroot.
 
 Serve binds `127.0.0.1` when an address has no host, and a loopback bind inside
 the container cannot be reached through a published port, so the recipe binds
@@ -495,6 +497,21 @@ wins. `credentials_file` and `env_file` default to `bitwarden.env` and
 `secrets.env` under the CairnOS home. Both take an absolute path or one starting
 with `~/` instead, and `~/` expands to your own home directory.
 
+`cli_path` is optional and has no default. It names a `bw` binary for the vault
+commands to use when the one on PATH is missing or cannot be used, as the lookup
+order below describes. It takes the same path forms, and any other relative path
+is read against the CairnOS home:
+
+```toml
+[secrets.bitwarden]
+cli_path = "~/tools/bw"
+```
+
+A `cli_path` this account cannot run is a setup mistake, so it stops the
+command instead of being passed over. The lookup order below lists those cases.
+A root run against a home another account controls never uses `cli_path`, as the
+root rule below explains.
+
 The credentials file holds the vault's API key and master password, and can name
 the item as well. Set it up with:
 
@@ -543,7 +560,10 @@ bw_master_key    = "<your master password>"
 ```
 
 Either file has to be mode 0600 or stricter, because CairnOS refuses a
-credentials file that anyone but its owner can read. A value the file leaves out
+credentials file that anyone but its owner can read. A restricted root run, as
+the root rule below defines it, also reads it only when root owns it: a file
+another account owns stops that run with a `bitwarden.credentials` error that
+names the path, before anything in the file is read. A value the file leaves out
 is read from the environment under its `BW_` name, which is what a host that
 injects one of these elsewhere should do. Nothing you put in the file ever
 reaches a command line: the API key goes to the login child's environment and the
@@ -563,6 +583,30 @@ sudo cairnos secrets pull --system
 In system mode, auth never points at a chezmoi config, because the one it would
 find belongs to whoever ran sudo, not to the service user.
 
+When root runs against a CairnOS home that another account controls, it takes no
+paths from that home's config. Another account controls the home when it owns
+the home folder, its `config.toml` or its `tools` folder, a link at any of them
+counting by its own owner and by what it leads to, or when group or others may
+write one. In system mode that is always the case, because the service account
+owns `/var/lib/cairnos`. The rule looks only at those three. Every folder above
+the home must also belong to root and be closed to other accounts, or another
+account could swap the home itself. Such a run:
+
+- ignores `cli_path`, `env_file` and `credentials_file`, logs one warning that
+  names each one set to anything but its default, and uses the defaults for its
+  mode, such as `/etc/cairnos/secrets.env` with `--system`;
+- keeps and runs its pinned `bw` copy under `/etc/cairnos`, as described below;
+- in `secrets auth`, never points `credentials_file` at a chezmoi config and
+  never edits `config.toml`;
+- reads a credentials file only when root owns it.
+
+With `--dir` in place of `--system`, a restricted run's default files sit inside
+that home, which the other account controls, so use `--system` for a system
+install.
+
+When root runs against a home only root controls, such as `/root/.cairnos`,
+nothing is restricted.
+
 `--system` reads the system install's config on its own, so there is no `--dir`
 to remember.
 
@@ -573,10 +617,27 @@ that checks an existing file, looks for one in this order:
 1. The `bw` on the host's PATH, when `bw --version` reports a version that is
    not behind the release CairnOS pins. That binary is yours. CairnOS runs it
    and never moves, replaces or rewrites it.
-2. The copy CairnOS keeps for itself, when there is no `bw` on PATH, when the
-   host's is older than the pin, when it prints a version nothing can compare
-   against (a suffix like `2026.8.0-beta`, or no answer at all), or when a call
-   through it fails in a way that means the binary cannot do the job.
+2. The `bw` that `cli_path` names, when step 1 found nothing it can use and
+   that binary passes the same version check. It is yours too, and CairnOS
+   leaves it as it found it. A root run against a home another account
+   controls skips this step, as the root rule above says, with one warning
+   that names the key, and goes on to step 3. A `cli_path` with nothing there, or a `bw` there
+   that gives no readable version or is older than the pin, is not an error:
+   the run logs one warning that names the path and the reason, and moves on
+   to step 3. A `cli_path` that names something this account cannot run is an
+   error. That covers a directory, a file without execute permission for this
+   account, and a path under a folder this account may not enter. It also
+   covers a file the system will not start, either for lack of permission or
+   because it is not a program this machine runs (an exec format error). The
+   command stops with a `cli.bitwarden_cli_path` error that names the path,
+   and it tries no other `bw` and installs nothing. A script whose `#!`
+   interpreter is missing fails to start with the same error as a file that
+   has gone, so it gets the warning and step 3 instead.
+3. The copy CairnOS keeps for itself, when neither step found a `bw` it can
+   use: none on PATH, one older than the pin, or one that prints a version
+   nothing can compare against (a suffix like `2026.8.0-beta`, or no answer at
+   all). It is also used when a call through the `bw` from step 1 or 2 fails in
+   a way that means the binary cannot do the job.
 
 That copy lives at `~/.cairnos/tools/bw/<version>/bw`, in a `0700` directory
 CairnOS owns. It never goes on PATH, nothing links to it from a PATH directory,
@@ -584,6 +645,11 @@ and it is called by its full path. CairnOS downloads it the first time it needs
 it, checks the archive and the binary inside it against two digests compiled
 into the build, and reuses that file afterwards. A file there that does not hash
 to the pin is downloaded again rather than run.
+
+A root run against a home another account controls keeps its copy at
+`/etc/cairnos/tools/bw/<version>/bw` instead, in folders only root can enter. The
+account that controls the home could swap a copy kept there between the digest
+check and the run, so such a run never hashes or runs a copy under the home.
 
 Versions compare number by number across the dots, so `2026.9.0` is newer than
 `2026.8.0`, and `2025.12.1` is older than both. A version carrying anything but
@@ -594,6 +660,7 @@ Every run says which binary it used and why:
 ```text
 level=INFO msg="using the Bitwarden CLI" path=/usr/bin/bw version=2026.9.1 reason="the host CLI is at or past the pinned version"
 level=INFO msg="using the Bitwarden CLI" path=/home/ops/.cairnos/tools/bw/2026.8.0/bw version=2026.8.0 reason="the host CLI is older than the pinned version"
+level=INFO msg="using the Bitwarden CLI" path=/home/ops/tools/bw version=2026.9.1 reason="the CLI cli_path names is at or past the pinned version"
 ```
 
 `cairnos secrets pull --dry-run` resolves the same way and prints the same line,
@@ -612,8 +679,11 @@ there for you:
 cairnos secrets install-bw
 ```
 
-It downloads the pinned release, checks its sha256 against a digest compiled
-into CairnOS, unpacks the one file the archive holds, checks that file against a
+It downloads the pinned release archive, the file name the pin recorded from
+`bitwarden/clients`, and refuses any URL that is not a zip in one of that
+repository's `cli-v` releases before it fetches anything. It checks the
+archive's sha256 against a digest compiled into CairnOS, unpacks the one file
+the archive holds, checks that file against a
 second compiled-in digest, and installs it at `~/.local/bin/bw`. A download that
 does not match is discarded and nothing is written. `--bin-dir` installs
 somewhere else, and `--force` replaces a file already sitting at that path.
@@ -689,26 +759,95 @@ needs nothing beyond the Go toolchain; the first run downloads them.
 ### Upgrading dependencies
 
 ```sh
-make update-deps
+make update-deps                    # move every pin the three-day rule allows
+./scripts/update-deps.sh --dry-run  # list those moves and change nothing
 ```
 
 It moves the Go modules, the `go.mod` tool directives, the Go toolchain line,
-the buf registry dependency, the npm packages under `web/`, the major of every
-action the GitHub workflows use, the postgres image the integration tests
-start, and the Bitwarden CLI pin, then regenerates the protobuf code. It leaves
-`gosec` alone: `make lint` installs it at `@latest` on every run, the same as
-`golangci-lint`, so neither linter has a version to move. It writes files and
-stops there: no commit, no
-push, no tests. At the end it prints `git status --short`. The builder `FROM`
-line in the Dockerfile and the Node version CI installs float on purpose, so
-they need no bump. The runtime `FROM` floats only within its Debian major: the
-`static-debian12` tag pins that major, so moving to the next Debian release
-means editing the tag by hand.
+the buf registry commit `buf.yaml` pins, the npm packages under `web/`, the
+commit each GitHub workflow action is pinned to, the `golangci-lint` and
+`gosec` versions, the npm-check-updates release the script itself runs, the
+Node version CI installs, the postgres image the integration tests start, the
+Dockerfile's builder and runtime images, and the Bitwarden CLI pin, then
+regenerates the protobuf code. A few Go modules and
+npm packages are held where the script's comments say why. It writes files and
+stops there: no commit, no push, no tests. At the end it prints
+`git status --short`. A step that fails stops the run with the steps before it
+applied, so `git status` shows what moved. The Go step is the exception: when
+any part of it fails before the module check below passes, the script puts
+`go.mod` and `go.sum` back as they were before the run.
+
+Every version it takes has been public for at least three days, because a
+hijacked release is usually found and pulled within that time. The run fixes
+one cutoff, three days before it started by the system clock, in UTC, and
+judges every pin against it. A
+version released after the cutoff is skipped for the newest one before it, so
+a release published on a Monday arrives with a run on Thursday or later. A
+version with no trustworthy release date is held, and the log names it. The
+dates come from sources the publisher does not control:
+
+| Pin | Release date |
+| --- | --- |
+| Go modules, tool directives, linters, toolchain | the commit time proxy.golang.org's `.info` gives, which the dry run prints, and as a second gate when proxy.golang.org first cached the version, read from index.golang.org; both have to be before the cutoff |
+| npm packages, and the npm-check-updates release the script runs | the registry's publish time |
+| Node version CI installs | the publish time of the GitHub release for its tag, for a release nodejs.org names an LTS codename for |
+| GitHub Actions | the GitHub release's publish time, for a release GitHub marks immutable |
+| Bitwarden CLI | the GitHub release's publish time and the upload time of both archives the pin hashes |
+| buf registry dependency | when the registry created the commit |
+| postgres test image | when Docker Hub last pushed the tag, which dates the digest the pin takes |
+| Dockerfile builder image | when Docker Hub last pushed `golang:<go line>-alpine`, which dates the digest the pin takes |
+| Dockerfile runtime image | when Docker Hub last pushed the alpine release's tag, which dates the digest the pin takes |
+
+The Go check fails rather than guess when index.golang.org has not caught up
+with the versions the run just fetched. A mutable action release is held,
+since its tag can move to a new commit while its publish time stays put.
+
+Module resolution can raise a module past what the plan chose, so after the
+Go step the script checks every changed version in the final module graph and
+stops the run when one is younger than the cutoff.
+
+Workflow actions are pinned as `owner/repo@<commit> # vX.Y.Z`. A tag such as
+`@v7` moves whenever the action's maintainers release, so CI would run
+whatever it points at that day, and the script stops on an action pinned that
+way. The postgres image the integration tests start is pinned as
+`<major>-alpine@sha256:<digest>`. The tag is rebuilt in place, so the pin moves
+to the digest a tag carries now only once that tag was last pushed before the
+cutoff, and never to a lower major. The Dockerfile's builder is pinned as
+`golang:<go line>-alpine@sha256:<digest>` and follows the go line the run
+leaves in `go.mod`, so the image builds with the Go release the module asks
+for. The official golang images set `GOTOOLCHAIN=local`, so a builder older
+than the go line fails the build, and the go line moves only when the builder
+can follow it. When `golang:<new line>-alpine` was last pushed within the three
+days, or Docker Hub does not list it or gives it a malformed digest, the go
+line and the builder both stay, and the log says so. When a module makes
+`go mod tidy` raise the go line past the plan, which a dry run cannot see, the
+live run checks the builder for that line and stops with `go.mod` and `go.sum`
+put back if it cannot follow. The runtime image is pinned as
+`alpine:<X.Y.Z>@sha256:<digest>` and moves to the newest alpine X.Y.Z release
+Docker Hub last pushed before the cutoff, never to a lower one. A rebuild of
+the pinned release moves the digest alone. CI installs one
+exact Node release, which moves to the newest LTS release and never
+backwards.
+
+The dry run prints one sorted line per pending move with five tab-separated
+fields: kind, name, from, to, and the UTC release time. kind is `go`,
+`go-toolchain`, `linter`, `npm`, `node`, `action`, `buf`, `image`, or `bitwarden`. It
+prints nothing when every pin is current, and its progress goes to stderr. It
+reads metadata and runs no fetched tool, so a scheduled job can run it and act
+on any output. Every line is checked against those fields before any is
+printed, and a malformed line stops the run. Its npm lines cover the versions `web/package.json` pins
+and leave out the packages the script holds, but not every peer limit the real
+run applies, so a package a new peer range holds back can still appear.
+
+Set `GH_TOKEN` to authenticate the GitHub API calls. Without it they share an
+unauthenticated limit of sixty an hour, which a shared CI runner's address has
+often spent already. The script takes the token out of the environment before
+it runs anything, and hands it only to `curl` on stdin and to `tools/bwpin`, so
+npm, buf, and the `protoc` plugins never see it. It never prints the token.
 
 Run `make test` and `make lint` before committing any of it. `make lint`
-installs both linters into `bin/tools` instead of using whatever is on PATH.
-Neither is pinned: every run installs `golangci-lint` and `gosec` at `@latest`,
-and CI does the same, so there is no linter version to keep current.
+installs both linters into `bin/tools` at the versions the Makefile pins,
+instead of using whatever is on PATH.
 
 The Bitwarden CLI pin is the slow part of a bump, and it runs on its own too:
 
@@ -716,8 +855,15 @@ The Bitwarden CLI pin is the slow part of a bump, and it runs on its own too:
 go run ./tools/bwpin
 ```
 
-It lists the `bitwarden/clients` releases, takes the highest `cli-v` tag, and
-says so and changes nothing when that is already what is pinned. Otherwise it
+It lists the `bitwarden/clients` releases, takes the highest `cli-v` release
+published more than three days ago whose two archives were also uploaded more
+than three days ago, and says so and changes nothing when that is already what
+is pinned. For each platform it takes the release's `bw-bit-` archive, the build
+Bitwarden's own download link serves, or the `bw-` archive of a release from
+before Bitwarden renamed them in 2026.11.0, never the `bw-oss-` build, and it
+records the archive names it hashed. `-dry-run` prints the move and downloads
+nothing.
+Otherwise it
 downloads both platform archives, hashes each archive and the single `bw`
 inside it, and rewrites `internal/cli/bwpin_gen.go`. Upstream publishes no
 checksum file for these assets, so the download is the only place those four
@@ -738,7 +884,7 @@ model = "gpt-4.1"
 
 [runner.zai]
 type     = "openai"
-model    = "glm-4.6"
+model    = "glm-5.4"
 base_url = "https://api.z.ai/api/paas/v4"
 ```
 

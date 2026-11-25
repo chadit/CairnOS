@@ -17,7 +17,12 @@ import (
 )
 
 const (
-	pgImage = "postgres:18-alpine"
+	// pgImage pins the image by digest, so the tests run one fixed build rather
+	// than whatever the tag names today. This first pin was taken by hand: it
+	// is the build 18-alpine carried on 2026-11-23, pushed 2026-11-21, which
+	// scripts/update-deps.sh did not date. The script moves the pin only to a
+	// digest pushed before its cutoff. The pull uses the digest.
+	pgImage = "postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71"
 
 	// pgIdentity is the disposable database name, user, and password for the
 	// throwaway container, a local-only credential rather than a real secret.

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"debug/buildinfo"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/execretry"
+	"github.com/chadit/CairnOS/internal/procgroup"
 	"github.com/chadit/CairnOS/internal/service"
 	"github.com/chadit/CairnOS/internal/source"
 )
@@ -799,22 +801,33 @@ func lookGoToolchain(lookup environ.Lookup) (string, error) {
 
 // runInDir runs one build or pull command inside dir and folds the command's
 // own output into the failure, so a broken build says what broke. A nil env
-// inherits this process's environment.
+// inherits this process's environment. procgroup.Wait ends a child that still
+// holds the output pipe when a cancel lands after the command itself exited.
 func runInDir(ctx context.Context, dir string, env []string, name string, args ...string) error {
-	output, err := execretry.CombinedOutput(ctx, func() (*exec.Cmd, error) {
+	var output bytes.Buffer
+
+	command, err := execretry.Start(ctx, func() (*exec.Cmd, error) {
+		output.Reset()
+
 		// #nosec G204 -- name is make, the go toolchain, or the binary this command
 		// just built, and every argument is compiled in. No workflow, config, or
 		// network input reaches here.
 		command := exec.CommandContext(ctx, name, args...)
 		command.Dir = dir
 		command.Env = env
+		command.Stdout = &output
+		command.Stderr = &output
 		command.WaitDelay = buildWaitDelay
 		killGroupOnCancel(command)
 
 		return command, nil
 	})
+	if err == nil {
+		err = procgroup.Wait(ctx, command)
+	}
+
 	if err != nil {
-		return fmt.Errorf("run %s: %w: %s", name, err, strings.TrimSpace(string(output)))
+		return fmt.Errorf("run %s: %w: %s", name, err, strings.TrimSpace(output.String()))
 	}
 
 	return nil

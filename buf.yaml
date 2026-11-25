@@ -3,8 +3,12 @@
 version: v2
 modules:
   - path: proto
+# Pinned to a commit, the one buf.lock records, so `buf dep update` cannot
+# move it to a commit younger than three days. scripts/update-deps.sh moves the
+# pin to the newest commit the registry created before its cutoff. The marker
+# tells secret scanners that a public commit id is not a key.
 deps:
-  - buf.build/googleapis/googleapis
+  - buf.build/googleapis/googleapis:c17df5b2beca46928cc87d5656bd5343 # gitleaks:allow
 lint:
   use:
     - STANDARD

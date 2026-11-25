@@ -17,8 +17,10 @@ import (
 	"github.com/chadit/CairnOS/internal/api"
 	"github.com/chadit/CairnOS/internal/auth"
 	"github.com/chadit/CairnOS/internal/bitwarden"
+	"github.com/chadit/CairnOS/internal/bwinstall"
 	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/service"
 	"github.com/chadit/CairnOS/internal/telemetry"
 )
 
@@ -153,6 +155,11 @@ type App struct {
 	// process instead of a loopback hive.
 	hiveTransport http.RoundTripper
 
+	// bwInstall installs the pinned Bitwarden CLI. New sets it to
+	// bwinstall.Install; a test hands over a stand-in through
+	// WithBitwardenInstaller, so no case downloads, unpacks or runs a release.
+	bwInstall func(ctx context.Context, opts *bwinstall.Options) (bwinstall.Result, error)
+
 	// serveTransport supplies serve's API and /metrics listeners. Nil binds
 	// host sockets. A test hands over an in-memory network, because a loopback
 	// dial into a serve it started can hit stale connection tracking.
@@ -161,6 +168,16 @@ type App struct {
 	// serveDialer opens the connection under every client this CLI points at a
 	// serve. Nil is the default and dials the address over the network.
 	serveDialer func(context.Context, string) (net.Conn, error)
+
+	// systemDir is the root-owned folder a restricted run keeps its pinned bw
+	// copy under. New sets the system install's; a test hands over a temporary one
+	// through WithSystemEnvDir, so no case writes the real one.
+	systemDir string
+
+	// euid is the effective uid the vault commands decide their root rules by.
+	// New reads it from the process; a test hands over 0 through
+	// WithEffectiveUID, since no suite runs as root to drive that case for real.
+	euid int
 
 	// keyHashCost is the argon2id cost keys add mints under and the decoy the
 	// serve authenticator pays. The zero value is the production default.
@@ -175,12 +192,15 @@ type App struct {
 // os.Stdin until WithStdin replaces it.
 func New(stdout, stderr io.Writer) *App {
 	return &App{
-		stdout: stdout,
-		stderr: stderr,
-		stdin:  os.Stdin,
-		logger: slog.New(slog.NewTextHandler(stderr, nil)),
-		bwPin:  bwAsset,
-		env:    environ.OS(),
+		stdout:    stdout,
+		stderr:    stderr,
+		stdin:     os.Stdin,
+		logger:    slog.New(slog.NewTextHandler(stderr, nil)),
+		bwPin:     bwAsset,
+		bwInstall: bwinstall.Install,
+		env:       environ.OS(),
+		euid:      os.Geteuid(),
+		systemDir: service.EnvDir("", true),
 	}
 }
 
@@ -236,6 +256,36 @@ func (a *App) WithUsageClock(now func() time.Time) *App {
 // the configured one, and the tripper decides what answers it.
 func (a *App) WithHiveTransport(transport http.RoundTripper) *App {
 	a.hiveTransport = transport
+
+	return a
+}
+
+// WithBitwardenInstaller sets the function the Bitwarden CLI install runs
+// through, and returns the App for chaining. Only a test build calls it: the
+// options stay the ones the pin and the flags decide, and the function decides
+// what happens with them.
+func (a *App) WithBitwardenInstaller(install func(context.Context, *bwinstall.Options) (bwinstall.Result, error)) *App {
+	a.bwInstall = install
+
+	return a
+}
+
+// WithEffectiveUID sets the effective uid the Bitwarden lookup treats this run
+// as, and returns the App for chaining. Only a test build calls it: production
+// reads the process's own, and a suite passes 0 to drive a root run it cannot
+// start for real.
+func (a *App) WithEffectiveUID(uid int) *App {
+	a.euid = uid
+
+	return a
+}
+
+// WithSystemEnvDir sets the folder a restricted run keeps its pinned Bitwarden
+// CLI under, and returns the App for chaining. Only a test build calls it:
+// production uses the system install's root-owned folder, and a suite passes
+// a temporary one so no case writes there.
+func (a *App) WithSystemEnvDir(dir string) *App {
+	a.systemDir = dir
 
 	return a
 }

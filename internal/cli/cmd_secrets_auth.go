@@ -73,9 +73,16 @@ func (a *App) authTarget(dirFlag string, system bool) (pullOptions, string, erro
 		return pullOptions{}, "", fmt.Errorf("load %s: %w", configPath, err)
 	}
 
-	opts := pullOptions{dir: dir, dirFlag: dirFlag, cfg: &cfg, lookup: a.envLookup(), system: system}
+	restricted, err := a.homeRestricted(dir)
+	if err != nil {
+		return pullOptions{}, "", err
+	}
 
-	path, err := opts.resolve(credentialsFileFrom(&cfg), config.DefaultBitwardenCredentialsFile)
+	opts := pullOptions{
+		dir: dir, dirFlag: dirFlag, cfg: &cfg, lookup: a.envLookup(), system: system, restricted: restricted,
+	}
+
+	path, err := a.blockPath(opts, credentialsSetting(credentialsFileFrom(&cfg)))
 
 	return opts, path, err
 }
@@ -132,12 +139,11 @@ func (a *App) setUpCredentials(ctx context.Context, label, path string, opts pul
 }
 
 // chezmoiToPointAt returns the chezmoi config holding the vault keys, or ""
-// when the prompts should run instead. A system-mode run never points at one:
-// the config it finds belongs to whoever ran sudo, under a home the service
-// user cannot read and a later sudo may expand differently. No home means no
-// chezmoi config to find.
+// when the prompts should run instead. A system-mode run never points at one,
+// since it belongs to whoever ran sudo, and a restricted run never edits a
+// config another account controls. No home means no chezmoi config to find.
 func chezmoiToPointAt(opts pullOptions) (string, error) {
-	if opts.system {
+	if opts.system || opts.restricted {
 		return "", nil
 	}
 
@@ -146,7 +152,7 @@ func chezmoiToPointAt(opts pullOptions) (string, error) {
 		return "", nil
 	}
 
-	held, err := bitwarden.HoldsChezmoiCredentials(path)
+	held, err := bitwarden.HoldsChezmoiCredentials(path, opts.restricted)
 	if err != nil {
 		return "", fmt.Errorf("read the chezmoi config: %w", err)
 	}
@@ -204,7 +210,7 @@ func (a *App) pointAtChezmoi(label, chezmoiPath string, opts pullOptions) int {
 // fails on the missing item. It runs before the edit, so a refusal leaves
 // config.toml as it was.
 func requireItem(chezmoiPath string, opts pullOptions) error {
-	creds, err := bitwarden.LoadCredentials(chezmoiPath, opts.lookup.Get)
+	creds, err := bitwarden.LoadCredentials(chezmoiPath, opts.lookup.Get, opts.restricted)
 	if err != nil {
 		return fmt.Errorf("read the chezmoi config: %w", err)
 	}
@@ -279,7 +285,7 @@ func readConfigForEdit(dir string) (string, []byte, os.FileMode, error) {
 // file in the CairnOS home, not beside a symlinked config's target, so relative
 // paths resolve exactly as they will when the command loads the real file.
 func checkConfigLoads(dir string, content []byte, lookup environ.Lookup) error {
-	tempPath, err := stageTemp(dir, configFileName+".check", content, filePerm)
+	tempPath, err := stageTemp(filepath.Join(dir, configFileName+".check"), content, tempMode{perm: filePerm})
 	if err != nil {
 		return err
 	}
@@ -493,10 +499,10 @@ func renderCredentials(lines []credentialLine) []byte {
 
 // checkVault proves the stored credentials still open the vault and that the
 // item gives the pull something to write, so an operator finds out here rather
-// than from a failed deploy. LoadCredentials holds the file to the mode rule
-// and names every missing value. It prints no value and never rewrites the file.
+// than from a failed deploy. LoadCredentials holds the file to the owner and
+// mode rules and names every missing value. It prints no value and never rewrites the file.
 func (a *App) checkVault(ctx context.Context, label, path string, opts pullOptions) int {
-	creds, err := bitwarden.LoadCredentials(path, a.envLookup().Get)
+	creds, err := bitwarden.LoadCredentials(path, a.envLookup().Get, opts.restricted)
 	if err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
@@ -524,7 +530,7 @@ func (a *App) countPulledValues(ctx context.Context, creds bitwarden.Credentials
 		return "", err
 	}
 
-	item, err := a.readVaultItem(ctx, opts.dir, creds, itemName)
+	item, err := a.readVaultItem(ctx, opts, creds, itemName)
 	if err != nil {
 		return "", err
 	}

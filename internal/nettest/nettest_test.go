@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/nettest"
@@ -42,4 +44,41 @@ func TestUnreachableFailsLikeADial(t *testing.T) {
 	if _, isOp := errors.AsType[*net.OpError](urlErr.Err); !isOp {
 		t.Fatalf("url.Error wraps %T, want the *net.OpError a dial returns", urlErr.Err)
 	}
+}
+
+// TestSocketPathBindsUnderALongTestName binds a socket at SocketPath from a
+// subtest whose name alone would push a t.TempDir socket past the macOS limit.
+// The parent's cleanup runs after the subtest's, so it is where the folder must
+// already be gone.
+func TestSocketPathBindsUnderALongTestName(t *testing.T) {
+	t.Parallel()
+
+	var path string
+
+	t.Cleanup(func() {
+		if path == "" {
+			return
+		}
+
+		if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("socket folder after its test ended: %v, want it removed", err)
+		}
+	})
+
+	t.Run("a socket fixture with a long descriptive name", func(t *testing.T) {
+		t.Parallel()
+
+		path = nettest.SocketPath(t)
+
+		listenConfig := net.ListenConfig{}
+
+		listener, err := listenConfig.Listen(t.Context(), "unix", path)
+		if err != nil {
+			t.Fatalf("listen on %s: %v", path, err)
+		}
+
+		if err := listener.Close(); err != nil {
+			t.Fatalf("close the listener: %v", err)
+		}
+	})
 }

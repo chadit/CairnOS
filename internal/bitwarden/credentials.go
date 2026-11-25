@@ -46,6 +46,10 @@ const (
 // chose.
 const chezmoiExt = ".toml"
 
+// rootUID is the uid that has to own a credentials file a restricted root run
+// reads.
+const rootUID = 0
+
 // credentialsPerm is the loosest mode the credentials file may carry. Anything
 // group- or world-readable is refused rather than warned about: the file opens a
 // whole vault, and a warning on a deploy path nobody watches is the same as no
@@ -68,11 +72,11 @@ type Credentials struct {
 }
 
 // LoadCredentials reads the values from path and falls back to env for any the
-// file omits. A .toml path is read as a chezmoi config, so a workstation keeps
-// one copy of the four values. A missing file is fine when env supplies
-// everything; a file readable beyond its owner is always an error.
-func LoadCredentials(path string, env func(string) string) (Credentials, error) {
-	fromFile, err := readCredentialsFile(path)
+// file omits. A .toml path is read as a chezmoi config. A missing file is fine
+// when env supplies everything. Only its owner may read the file, and with
+// rootOwnedOnly set, as a restricted root run sets it, that owner must be root.
+func LoadCredentials(path string, env func(string) string, rootOwnedOnly bool) (Credentials, error) {
+	fromFile, err := readCredentialsFile(path, rootOwnedOnly)
 	if err != nil {
 		return Credentials{}, err
 	}
@@ -140,8 +144,9 @@ func IsChezmoiConfig(path string) bool {
 // HoldsChezmoiCredentials reports whether the chezmoi config at path carries
 // all three values that open the vault. A caller points at such a file rather
 // than copying it, because a host keeps its credentials in one file. It must
-// also pass the loader's mode check, or the pointer only moves the failure.
-func HoldsChezmoiCredentials(path string) (bool, error) {
+// also pass the loader's owner and mode checks, or the pointer only moves the
+// failure.
+func HoldsChezmoiCredentials(path string, rootOwnedOnly bool) (bool, error) {
 	file, err := os.Open(path) // #nosec G304 -- the operator's own chezmoi config path
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -152,6 +157,10 @@ func HoldsChezmoiCredentials(path string) (bool, error) {
 	}
 
 	defer func() { _ = file.Close() }()
+
+	if ownerErr := checkOwnedBy(file, path, rootOwnedOnly); ownerErr != nil {
+		return false, ownerErr
+	}
 
 	values, err := parseChezmoiConfig(file, path)
 	if err != nil {
@@ -176,13 +185,10 @@ func HoldsChezmoiCredentials(path string) (bool, error) {
 }
 
 // readCredentialsFile parses the credentials file in the format its extension
-// names, refusing one anybody but its owner can read. An absent file returns
-// nothing and no error.
-//
-// The mode is read off the descriptor, not the path: checking a path and then
-// opening it are two resolutions, and anything that can write the directory
-// could swap the file between them.
-func readCredentialsFile(path string) (map[string]string, error) {
+// names, refusing one anybody but its owner can read, or one root does not own
+// when rootOwnedOnly is set. An absent file returns nothing. Owner and mode come
+// off the descriptor, so a writer of the folder cannot swap the file after.
+func readCredentialsFile(path string, rootOwnedOnly bool) (map[string]string, error) {
 	file, err := os.Open(path) // #nosec G304 -- the path comes from the operator's own config
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]string{}, nil
@@ -194,6 +200,10 @@ func readCredentialsFile(path string) (map[string]string, error) {
 
 	defer func() { _ = file.Close() }()
 
+	if err := checkOwnedBy(file, path, rootOwnedOnly); err != nil {
+		return nil, err
+	}
+
 	if err := checkOwnerOnly(file, path); err != nil {
 		return nil, err
 	}
@@ -203,6 +213,28 @@ func readCredentialsFile(path string) (map[string]string, error) {
 	}
 
 	return parseCredentialsFile(file, path)
+}
+
+// checkOwnedBy refuses, when rootOwnedOnly is set, a file root does not own.
+// A restricted root run reads a home another account controls, so a file that
+// account owns could hand root any vault login it likes. Every other run reads
+// what its own account could, and a file with no uid has nothing to compare.
+func checkOwnedBy(file *os.File, path string, rootOwnedOnly bool) error {
+	if !rootOwnedOnly {
+		return nil
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		return cairnerr.Wrapf(err, CodeCredentials, "read %s: %v", path, err)
+	}
+
+	owner, known := fileUID(info)
+	if !known || owner == rootUID {
+		return nil
+	}
+
+	return cairnerr.Wrapf(ErrNotRootOwned, CodeCredentials, "%s belongs to uid %d: %v", path, owner, ErrNotRootOwned)
 }
 
 // checkOwnerOnly refuses a file anybody but its owner can read.

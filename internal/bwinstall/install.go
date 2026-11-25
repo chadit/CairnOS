@@ -17,10 +17,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -76,6 +76,16 @@ const maxRedirects = 10
 
 // httpsScheme is the only URL scheme a download or a redirect hop may use.
 const httpsScheme = "https"
+
+// ReleaseBase is where every Bitwarden CLI release keeps its archives.
+const ReleaseBase = "https://github.com/bitwarden/clients/releases/download"
+
+// releaseURL is the only download an install fetches: a zip in a cli-v release
+// of bitwarden/clients whose file name uses only A-Z, a-z, 0-9, dot, dash,
+// and low line, which keeps a query, a fragment, or an escaped slash out. The
+// name is otherwise open because Bitwarden renames its archives, and the pin
+// records whichever name it hashed.
+var releaseURL = regexp.MustCompile(`^https://github\.com/bitwarden/clients/releases/download/cli-v([0-9]+(\.[0-9]+)+)/[A-Za-z0-9._-]+\.zip$`)
 
 // waitDelay bounds how long the probe waits for a child that kept stdout open
 // after its context fired. Without it a bw that forks blocks the read forever
@@ -184,7 +194,7 @@ func Install(ctx context.Context, opts *Options) (Result, error) {
 		return Result{}, recordErr
 	}
 
-	version, err := runVersionProbe(ctx, opts.env(), opts.Dest, probeTimeout(opts))
+	version, err := ProbeVersion(ctx, opts.env(), opts.Dest, probeTimeout(opts))
 	if err != nil {
 		return Result{}, err
 	}
@@ -203,17 +213,14 @@ func installError(code, format string, args ...any) *cairnerr.Error {
 	return cairnerr.Newf(code, format, args...)
 }
 
-// checkSource refuses anything but https. Both callers pass a compiled-in
-// constant today, and this keeps the package's promise true for the next one:
-// a plain http source has nothing authenticating where the bytes came from.
+// checkSource refuses any source but a Bitwarden CLI release archive, before
+// anything is fetched. The URL is built from a generated pin, and this keeps a
+// pin edited by hand, or the next caller, from pointing the install anywhere
+// else. The pattern is https only, and refuseDowngrade holds each redirect hop
+// to https as well.
 func checkSource(source string) error {
-	parsed, err := url.Parse(source)
-	if err != nil {
-		return cairnerr.Wrapf(err, CodeSource, "parse the download URL: %v", err)
-	}
-
-	if parsed.Scheme != httpsScheme {
-		return installError(CodeSource, "the download URL must be https, not %q", parsed.Scheme)
+	if !releaseURL.MatchString(source) {
+		return installError(CodeSource, "the download URL %s is not a Bitwarden CLI release archive", source)
 	}
 
 	return nil
@@ -356,16 +363,16 @@ func prepareDir(dir string) error {
 	return dirTakeoverRisk(dir, info)
 }
 
-// ProbeVersion asks a binary what it is, under this process's environment.
-func ProbeVersion(ctx context.Context, binary string, timeout time.Duration) (string, error) {
-	return runVersionProbe(ctx, environ.OS(), binary, timeout)
-}
-
-// runVersionProbe is ProbeVersion over an injected lookup. The child gets a
-// minimal environment: a host may hold the vault API key and the master
-// password here, and a version probe has no business seeing either. A zero
+// ProbeVersion asks a binary what it is, inside the environment the caller
+// names. The child gets only PATH and HOME from it, never the vault API key or
+// master password a host may hold. A nil lookup is an empty environment, never
+// this process's: a nil exec environment would inherit all of it. A zero
 // timeout takes the package default.
-func runVersionProbe(ctx context.Context, lookup environ.Lookup, binary string, timeout time.Duration) (string, error) {
+func ProbeVersion(ctx context.Context, lookup environ.Lookup, binary string, timeout time.Duration) (string, error) {
+	if lookup == nil {
+		lookup = environ.Map(nil)
+	}
+
 	if timeout <= 0 {
 		timeout = defaultProbeTimeout
 	}
@@ -608,14 +615,19 @@ func fill(temp *os.File, source io.Reader, opts *Options) (err error) {
 }
 
 // client resolves the HTTP client. The default carries the same bound as the
-// context so a stalled body cannot outlive the budget, and it refuses a
-// redirect that drops out of https on the way to the asset host.
+// context so a stalled body cannot outlive the budget. Every client, an
+// injected one included, refuses a redirect that drops out of https on the way
+// to the asset host. An injected client is copied, so the caller's own value
+// keeps its own redirect policy.
 func client(opts *Options) *http.Client {
-	if opts.Client != nil {
-		return opts.Client
+	if opts.Client == nil {
+		return &http.Client{Timeout: timeout(opts), CheckRedirect: refuseDowngrade}
 	}
 
-	return &http.Client{Timeout: timeout(opts), CheckRedirect: refuseDowngrade}
+	guarded := *opts.Client
+	guarded.CheckRedirect = refuseDowngrade
+
+	return &guarded
 }
 
 // refuseDowngrade stops a redirect chain that leaves https, and keeps the

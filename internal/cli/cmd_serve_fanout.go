@@ -92,11 +92,11 @@ func StartFanout(ctx context.Context, fanout *notify.Fanout) <-chan struct{} {
 	return done
 }
 
-// WrapRunFailedFanout wraps the manager dispatch so a failed run also emits a
-// run_failed line. Dispatch runs first and unchanged; the emit is additive and
-// fire-and-forget, and a nil fan-out or a deselected event leaves the wrapper a
-// straight pass-through. engine.OnEvent carries no context, so the emit rides
-// the serve lifetime context and skips once shutdown cancels it.
+// WrapRunFailedFanout wraps the manager dispatch so a failed or canceled run
+// also emits a run_failed line. Dispatch runs first and unchanged; the emit is
+// additive and fire-and-forget, and a nil fan-out or a deselected event leaves
+// the wrapper a straight pass-through. engine.OnEvent carries no context, so
+// the emit rides the serve lifetime context and skips once shutdown cancels it.
 func WrapRunFailedFanout(ctx context.Context, dispatch func(engine.Event), fanout *notify.Fanout) func(engine.Event) {
 	if !fanout.Selects(config.NotifyEventRunFailed) {
 		return dispatch
@@ -105,7 +105,22 @@ func WrapRunFailedFanout(ctx context.Context, dispatch func(engine.Event), fanou
 	return func(evt engine.Event) {
 		dispatch(evt)
 
-		if evt.Type != engine.EventRunFinished || evt.Status != string(store.RunFailed) {
+		if evt.Type != engine.EventRunFinished {
+			return
+		}
+
+		// A canceled run keeps its own status in history, but whoever watches
+		// run_failed still needs to hear the job did not finish. The error code in
+		// the line says why: engine.canceled, engine.run_timeout, or action.timeout.
+		if evt.Status != string(store.RunFailed) && evt.Status != string(store.RunCanceled) {
+			return
+		}
+
+		// A canceled workflow-call child was canceled through the run that
+		// called it, whose own line speaks for the whole tree: one cancel posts
+		// one line, and a child a failed sibling halted does not claim someone
+		// canceled it.
+		if evt.Status == string(store.RunCanceled) && evt.ParentRunID != "" {
 			return
 		}
 
@@ -113,10 +128,10 @@ func WrapRunFailedFanout(ctx context.Context, dispatch func(engine.Event), fanou
 	}
 }
 
-// runFailedLine renders a failed run as one fan-out line. engine.Event carries no
-// workflow name, so the line names the run ID plus the error code and message
-// rather than doing a cross-context store lookup off the request path (an
-// accepted trade-off).
+// runFailedLine renders a failed or canceled run as one fan-out line.
+// engine.Event carries no workflow name, so the line names the run ID plus the
+// error code and message instead of doing a cross-context store lookup off the
+// request path (an accepted trade-off).
 func runFailedLine(evt *engine.Event) string {
 	if evt.Err != nil {
 		return fmt.Sprintf("CairnOS: run %s failed: %s: %s", evt.RunID, evt.Err.Code, evt.Err.Message)

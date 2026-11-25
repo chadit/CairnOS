@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	pluginv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/plugin/v1"
+	"github.com/chadit/CairnOS/internal/nettest"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/pkg/plugin"
 )
@@ -110,12 +111,12 @@ func TestServeIgnoresNullStdin(t *testing.T) {
 }
 
 // pluginCommand builds, without starting, a re-execution of this test binary
-// as a plugin on a socket in the test's temp dir. Its output lands in the
-// returned buffer, which is safe to read once Wait has returned.
+// as a plugin on a socket of its own. Its output lands in the returned buffer,
+// which is safe to read once Wait has returned.
 func pluginCommand(t *testing.T) (*exec.Cmd, string, *bytes.Buffer) {
 	t.Helper()
 
-	socket := filepath.Join(t.TempDir(), "p.sock")
+	socket := nettest.SocketPath(t)
 
 	proc := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHelperPlugin$")
 

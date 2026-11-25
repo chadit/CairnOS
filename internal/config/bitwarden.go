@@ -18,6 +18,7 @@ import (
 const (
 	bitwardenKeyItem            = "item"
 	bitwardenKeyCredentialsFile = "credentials_file"
+	bitwardenKeyCLIPath         = "cli_path"
 	bitwardenKeyEnvFile         = "env_file"
 	bitwardenKeyFields          = "fields"
 )
@@ -73,6 +74,12 @@ type Bitwarden struct {
 	// time.
 	CredentialsFile string
 
+	// CLIPath names a bw binary to run when PATH has none CairnOS can use, ahead
+	// of the copy CairnOS installs for itself. Optional, with no default: unset,
+	// the lookup goes from PATH straight to that copy. It takes the same path
+	// forms as CredentialsFile, resolved at use time.
+	CLIPath string
+
 	// EnvFile is the generated environment file, overwritten whole on each pull.
 	EnvFile string
 }
@@ -114,6 +121,8 @@ func applyBitwardenKey(block *Bitwarden, entry bitwardenEntry) error {
 		block.Item, err = bitwardenString(entry)
 	case bitwardenKeyCredentialsFile:
 		block.CredentialsFile, err = bitwardenString(entry)
+	case bitwardenKeyCLIPath:
+		block.CLIPath, err = bitwardenCLIPath(entry)
 	case bitwardenKeyEnvFile:
 		block.EnvFile, err = bitwardenString(entry)
 	case bitwardenKeyFields:
@@ -159,6 +168,22 @@ func bitwardenString(entry bitwardenEntry) (string, error) {
 	}
 
 	return strings.TrimSpace(str), nil
+}
+
+// bitwardenCLIPath reads cli_path. It has no default for validateBitwarden to
+// tell a blank value from, so the blank check runs here, where a key written
+// blank can still be told from one left out.
+func bitwardenCLIPath(entry bitwardenEntry) (string, error) {
+	path, err := bitwardenString(entry)
+	if err != nil {
+		return "", err
+	}
+
+	if err := requireBitwardenValue(entry.key, path); err != nil {
+		return "", err
+	}
+
+	return path, nil
 }
 
 // validateBitwarden checks the block alongside the backend in Load. Field names

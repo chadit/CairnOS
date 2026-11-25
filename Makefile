@@ -6,20 +6,23 @@ BINARY := bin/cairnos
 
 # Linters install into bin/tools rather than being declared as go.mod tools:
 # golangci-lint pulls a large module graph, and MVS would drag the product
-# binary's own dependencies along with it. Neither linter is pinned: `make lint`
-# installs the newest golangci-lint and gosec, and .github/workflows/ci.yml asks
-# its golangci-lint action for `latest`, so every run uses whatever upstream
-# last published.
+# binary's own dependencies along with it. Both are pinned, because a linter
+# runs on every developer machine and in CI, and scripts/update-deps.sh moves
+# each pin only to a release at least three days old. .github/workflows/ci.yml
+# asks its golangci-lint action for GOLANGCI_LINT_VERSION, and the script moves
+# both together.
 TOOLS_DIR := bin/tools
+GOLANGCI_LINT_VERSION := v2.15.0
+GOSEC_VERSION := v2.30.0
 
-# install_latest installs the newest release of package $(1) into bin/tools,
-# where go install names the binary after the path's last element. Phony
-# targets call it because a file rule would keep the first release installed.
-# A failed install, such as a lost proxy connection, falls back to the binary
-# already there, so the lint gate fails only without one.
-install_latest = GOBIN=$(CURDIR)/$(TOOLS_DIR) go install $(1)@latest || { \
+# install_pinned installs package $(1) at version $(2) into bin/tools, where go
+# install names the binary after the path's last element. Phony targets call
+# it because a file rule would keep the first version installed after the pin
+# moved. A failed install, such as a lost proxy connection, falls back to the
+# binary already there, so the lint gate fails only without one.
+install_pinned = GOBIN=$(CURDIR)/$(TOOLS_DIR) go install $(1)@$(2) || { \
 	test -x $(TOOLS_DIR)/$(notdir $(1)) || exit 1; \
-	echo "W: could not install the newest $(notdir $(1)), linting with the one in $(TOOLS_DIR)" >&2; \
+	echo "W: could not install $(notdir $(1)) $(2), linting with the one in $(TOOLS_DIR)" >&2; \
 }
 
 .PHONY: help build deploy test test-unit test-integration test-scripts lint golangci-lint gosec tidy proto update-deps
@@ -56,11 +59,11 @@ lint: gosec golangci-lint ## Run gosec and golangci-lint against the whole tree
 # checks for packages that failed to load. Without it, a failed load fails the
 # target.
 gosec: ## Run gosec alone (its golangci integration deadlocks on multi-package runs)
-	$(call install_latest,github.com/securego/gosec/v2/cmd/gosec)
+	$(call install_pinned,github.com/securego/gosec/v2/cmd/gosec,$(GOSEC_VERSION))
 	$(TOOLS_DIR)/gosec -exclude-dir=internal/api/gen ./...
 
-golangci-lint: ## Install the newest golangci-lint into bin/tools
-	$(call install_latest,github.com/golangci/golangci-lint/v2/cmd/golangci-lint)
+golangci-lint: ## Install the pinned golangci-lint into bin/tools
+	$(call install_pinned,github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
 
 proto: ## Regenerate gRPC, gateway, and OpenAPI code from proto/ (buf and its plugins are go.mod tools, nothing to install)
 	go tool buf generate
@@ -68,5 +71,5 @@ proto: ## Regenerate gRPC, gateway, and OpenAPI code from proto/ (buf and its pl
 tidy: ## Sync go.mod and go.sum with the source
 	go mod tidy
 
-update-deps: ## Upgrade every dependency and pin to its newest release, except the module holds scripts/update-deps.sh explains (modules, tools, buf, web, actions, postgres, Bitwarden CLI)
+update-deps: ## Move every dependency and pin to its newest release at least three days old, except the holds scripts/update-deps.sh explains
 	./scripts/update-deps.sh

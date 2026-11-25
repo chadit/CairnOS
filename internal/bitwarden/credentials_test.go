@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/chadit/CairnOS/internal/bitwarden"
+	"github.com/chadit/CairnOS/internal/cairnerr"
 )
 
 // Fixture values are deliberately short. The repository's secret scanner reads a
@@ -60,7 +62,7 @@ func TestLoadCredentialsReadsTheFile(t *testing.T) {
 		"",
 	}, "\n"), 0o600)
 
-	creds, err := bitwarden.LoadCredentials(path, noEnv)
+	creds, err := bitwarden.LoadCredentials(path, noEnv, false)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -83,7 +85,7 @@ func TestLoadCredentialsRefusesAReadableFile(t *testing.T) {
 	for _, perm := range []os.FileMode{0o644, 0o640, 0o604, 0o666} {
 		path := writeCredentials(t, completeFile(), perm)
 
-		_, err := bitwarden.LoadCredentials(path, noEnv)
+		_, err := bitwarden.LoadCredentials(path, noEnv, false)
 		if err == nil {
 			t.Fatalf("mode %04o was accepted; it must be 0600 or stricter", perm)
 		}
@@ -103,7 +105,7 @@ func TestLoadCredentialsAcceptsStricterModes(t *testing.T) {
 	for _, perm := range []os.FileMode{0o600, 0o400} {
 		path := writeCredentials(t, completeFile(), perm)
 
-		if _, err := bitwarden.LoadCredentials(path, noEnv); err != nil {
+		if _, err := bitwarden.LoadCredentials(path, noEnv, false); err != nil {
 			t.Fatalf("mode %04o was refused: %v", perm, err)
 		}
 	}
@@ -123,7 +125,7 @@ func TestLoadCredentialsFallsBackToTheEnvironment(t *testing.T) {
 		bitwarden.EnvMasterKey:    "env-mk",
 	}
 
-	creds, err := bitwarden.LoadCredentials(path, func(name string) string { return env[name] })
+	creds, err := bitwarden.LoadCredentials(path, func(name string) string { return env[name] }, false)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -146,7 +148,7 @@ func TestLoadCredentialsWorksWithNoFileAtAll(t *testing.T) {
 
 	absent := filepath.Join(t.TempDir(), "not-there.env")
 
-	creds, err := bitwarden.LoadCredentials(absent, func(name string) string { return env[name] })
+	creds, err := bitwarden.LoadCredentials(absent, func(name string) string { return env[name] }, false)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -163,7 +165,7 @@ func TestLoadCredentialsNamesEveryMissingValue(t *testing.T) {
 
 	path := writeCredentials(t, bitwarden.EnvClientID+"="+fixtureID+"\n", 0o600)
 
-	_, err := bitwarden.LoadCredentials(path, noEnv)
+	_, err := bitwarden.LoadCredentials(path, noEnv, false)
 	if err == nil {
 		t.Fatal("load accepted a file missing two of the three values")
 	}
@@ -352,7 +354,7 @@ func TestLoadCredentialsReadsAChezmoiConfig(t *testing.T) {
 			path := filepath.Join(t.TempDir(), cmp.Or(testCase.fileName, "chezmoi.toml"))
 			writeFixture(t, path, testCase.content, testCase.perm)
 
-			creds, err := bitwarden.LoadCredentials(path, func(name string) string { return testCase.env[name] })
+			creds, err := bitwarden.LoadCredentials(path, func(name string) string { return testCase.env[name] }, false)
 
 			if testCase.wantErr != "" {
 				assertCredentialsRefused(t, err, testCase.wantErr)
@@ -392,5 +394,116 @@ func assertCredentialsRefused(t *testing.T, err error, want string) {
 
 	if _, wrapsDecodeErr := errors.AsType[*toml.DecodeError](err); wrapsDecodeErr {
 		t.Fatalf("the error wraps the TOML decoder's error, which quotes the failing line: %s", message)
+	}
+}
+
+// rootUID is the effective uid of a run as root, and notRootUID an account a
+// suite run as root hands a fixture to, so the file is not root's.
+const (
+	rootUID    = 0
+	notRootUID = 1000
+)
+
+// leaveRootless makes sure root does not own the fixture at path and returns
+// the uid that does. A suite that is not root already owns its fixtures; one
+// that is root hands the file to notRootUID.
+func leaveRootless(t *testing.T, path string) int {
+	t.Helper()
+
+	if os.Geteuid() != rootUID {
+		return os.Geteuid()
+	}
+
+	if err := os.Chown(path, notRootUID, notRootUID); err != nil {
+		t.Fatalf("hand %s to uid %d: %v", path, notRootUID, err)
+	}
+
+	return notRootUID
+}
+
+// TestLoadCredentialsRefusesAFileAnotherAccountOwns covers the owner rule in
+// both formats: a run as root refuses a file root does not own. The file is
+// complete and at mode 0600, so only the owner can refuse it, and the chezmoi
+// case is also not valid TOML, which shows the owner is checked first.
+func TestLoadCredentialsRefusesAFileAnotherAccountOwns(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		fileName string
+		content  string
+	}{
+		{name: "a KEY=VALUE file", fileName: "bitwarden.env", content: completeFile()},
+		{name: "a chezmoi config that is not TOML", fileName: "chezmoi.toml", content: "[data.secret\n" + fixtureMaster},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), testCase.fileName)
+			writeFixture(t, path, testCase.content, 0o600)
+			owner := leaveRootless(t, path)
+
+			_, err := bitwarden.LoadCredentials(path, noEnv, true)
+
+			assertOwnerRefusal(t, err, path, owner)
+		})
+	}
+}
+
+// TestHoldsChezmoiCredentialsRefusesAConfigAnotherAccountOwns covers the check
+// auth makes before it points credentials_file at a chezmoi config: on a run
+// as root, a config root does not own is refused before it is parsed, not read
+// as holding the keys.
+func TestHoldsChezmoiCredentialsRefusesAConfigAnotherAccountOwns(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "chezmoi.toml")
+	writeFixture(t, path, "[data.secret\n"+fixtureMaster, 0o600)
+	owner := leaveRootless(t, path)
+
+	held, err := bitwarden.HoldsChezmoiCredentials(path, true)
+	if held {
+		t.Fatal("a config another account owns was taken as holding the keys")
+	}
+
+	assertOwnerRefusal(t, err, path, owner)
+}
+
+// TestLoadCredentialsKeepsAnOverlongLineOutOfTheError covers the KEY=VALUE
+// parser's one failure: a line too long for the scanner. The error names the
+// file and carries none of the line.
+func TestLoadCredentialsKeepsAnOverlongLineOutOfTheError(t *testing.T) {
+	t.Parallel()
+
+	overlong := bitwarden.EnvMasterKey + "=" + fixtureMaster + strings.Repeat("x", 128*1024)
+	path := writeCredentials(t, completeFile()+overlong+"\n", 0o600)
+
+	_, err := bitwarden.LoadCredentials(path, noEnv, false)
+
+	assertCredentialsRefused(t, err, path)
+}
+
+// assertOwnerRefusal checks err is the owner rule's refusal: the credentials
+// code, the path, the uid that owns the file, and none of the values in it.
+// ErrNotRootOwned is what shows the owner check stopped the read, since a
+// parse error carries no such identity.
+func assertOwnerRefusal(t *testing.T, err error, path string, owner int) {
+	t.Helper()
+
+	assertCredentialsRefused(t, err, path)
+
+	if !errors.Is(err, bitwarden.ErrNotRootOwned) {
+		t.Fatalf("error %v is not ErrNotRootOwned, so the owner check did not stop the read", err)
+	}
+
+	refusal, isCoded := errors.AsType[*cairnerr.Error](err)
+	if !isCoded || refusal.Code != bitwarden.CodeCredentials {
+		t.Fatalf("error %v does not carry %s", err, bitwarden.CodeCredentials)
+	}
+
+	if !strings.Contains(refusal.Message, strconv.Itoa(owner)) {
+		t.Fatalf("error %q does not name uid %d, which owns the file", err, owner)
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -265,7 +264,7 @@ func resendUntilExit(t *testing.T, child *exec.Cmd, stop os.Signal) error {
 func serveOverUnixSocket(t *testing.T, register func(*grpc.Server)) string {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "serve.sock")
+	path := nettest.SocketPath(t)
 
 	listenConfig := net.ListenConfig{}
 

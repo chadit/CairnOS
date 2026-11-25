@@ -24,6 +24,7 @@ const (
 	truncateMarker = "[print truncated]"
 
 	wantTimeout        = "code.timeout"
+	wantCanceled       = "code.canceled"
 	wantTooManySteps   = "code.too_many_steps"
 	wantScriptTooLarge = "code.script_too_large"
 	wantOutputTooLarge = "code.output_too_large"
@@ -47,32 +48,61 @@ func buildCode(t *testing.T, cfg map[string]any) *builtins.Code {
 	return code
 }
 
+// spinScript loops far longer than any test waits. A for loop is legal inside a
+// function, and range() is lazy, so it spins without allocating the range.
+const spinScript = "def spin():\n    total = 0\n    for i in range(10000000000):\n        total += i\n    return total\noutput = spin()"
+
 func TestCodeWallClockCapCancelsInfiniteLoop(t *testing.T) {
 	t.Parallel()
 
 	// A step budget far above anything this loop can reach, so only the ctx
-	// deadline stops it. range() is lazy, so the loop spins without a while.
+	// deadline stops it.
 	code := buildCode(t, map[string]any{keyMaxSteps: int64(1) << 40})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 
-	// A for loop is legal inside a function, and range() is lazy, so this spins
-	// long enough for the deadline to fire without allocating the range.
-	script := "def spin():\n    total = 0\n    for i in range(10000000000):\n        total += i\n    return total\noutput = spin()"
-
 	done := make(chan error, oneShotBufferSize)
 
 	go func() {
-		_, err := code.Execute(ctx, codeTask(script, nil, nil))
+		_, err := code.Execute(ctx, codeTask(spinScript, nil, nil))
 		done <- err
 	}()
 
 	select {
 	case err := <-done:
-		assertCodeError(t, err, wantTimeout)
+		requireStopError(t, err, wantTimeout, runner.ClassPermanent)
 	case <-time.After(5 * time.Second):
 		t.Fatal("execute did not return after the wall-clock cap fired")
+	}
+}
+
+// TestCodeCancelStopsAScriptAsCanceled covers a caller that cancels a running
+// script. It ends with its own code and message instead of the wall-clock ones,
+// and stays permanent like every code error.
+func TestCodeCancelStopsAScriptAsCanceled(t *testing.T) {
+	t.Parallel()
+
+	code := buildCode(t, map[string]any{keyMaxSteps: int64(1) << 40})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	stop := time.AfterFunc(100*time.Millisecond, cancel)
+	defer stop.Stop()
+
+	done := make(chan error, oneShotBufferSize)
+
+	go func() {
+		_, err := code.Execute(ctx, codeTask(spinScript, nil, nil))
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		requireStopError(t, err, wantCanceled, runner.ClassPermanent)
+	case <-time.After(5 * time.Second):
+		t.Fatal("execute did not return after the cancel")
 	}
 }
 

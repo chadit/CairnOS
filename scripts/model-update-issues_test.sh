@@ -26,6 +26,9 @@ FAILURES=0
 # ─── Logging ────────────────────────────────────────────────────────────────
 
 info() { echo "I: $*" >&2; }
+
+# error logs a problem on stderr and lets the run go on. Returns 0.
+error() { echo "E: $*" >&2; }
 die() {
 	echo "E: $*" >&2
 	exit 1
@@ -321,7 +324,7 @@ case_bad_report() {
 # main runs every case and reports the tally.
 # Returns 0 when every case passed; 1 otherwise.
 main() {
-	local case_name
+	local case_name failures_before passed=0 failed=0
 	command -v jq >/dev/null 2>&1 || die "jq is required"
 	[[ -x "$SUBJECT" ]] || die "not executable: ${SUBJECT}"
 	write_fake_gh
@@ -339,12 +342,19 @@ main() {
 		case_bad_report
 	)
 	for case_name in "${cases[@]}"; do
-		info "running ${case_name}"
+		failures_before="$FAILURES"
 		"$case_name"
+		if [[ "$FAILURES" -eq "$failures_before" ]]; then
+			passed=$((passed + 1))
+			info "PASS ${case_name}"
+		else
+			failed=$((failed + 1))
+			error "FAIL ${case_name}"
+		fi
 	done
 
-	[[ "$FAILURES" -eq 0 ]] || die "${FAILURES} expectation(s) failed"
-	info "all ${#cases[@]} cases passed"
+	[[ "$failed" -eq 0 ]] || die "${passed} passed, ${failed} failed"
+	info "${passed} passed, ${failed} failed"
 }
 
 main "$@"

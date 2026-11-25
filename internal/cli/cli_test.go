@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -104,17 +105,19 @@ func runPinnedCLI(t *testing.T, binarySum string, args ...string) (int, string, 
 	return code, stdout.String(), stderr.String()
 }
 
-// pinnedApp builds the App every run helper drives. A command that resolves bw
-// refuses anything but the pinned digest, so a helper building an App without
-// passing through here would skip that refusal. The asset URL is one nothing
-// serves, and the stepping clock spends the readiness budget in polls, not on a
-// wall clock a busy host runs past.
+// pinnedApp builds the App every run helper drives, so no helper skips the
+// pinned-digest refusal. Nothing serves the asset URL and unasked installs are
+// refused, so no case reaches the network. The clock spends the readiness
+// budget in polls. The App runs as normalUID unless a case says otherwise.
 func pinnedApp(t *testing.T, stdout, stderr *bytes.Buffer, binarySum string) *cli.App {
 	t.Helper()
 
 	return cli.New(stdout, stderr).
-		WithBitwardenPin(unreachableAsset, binarySum).
-		WithBitwardenClock(bitwarden.NewSteppingClock(bwReadyPolls))
+		WithBitwardenPin(nonReleaseSource, binarySum).
+		WithBitwardenInstaller(refuseInstall).
+		WithBitwardenClock(bitwarden.NewSteppingClock(bwReadyPolls)).
+		WithEffectiveUID(normalUID).
+		WithSystemEnvDir(filepath.Join(t.TempDir(), "etc-cairnos"))
 }
 
 // runConfiguredCLI drives one invocation on the pinned App after configure adds
@@ -139,10 +142,33 @@ func runEnvCLI(t *testing.T, env map[string]string, args ...string) (int, string
 	var stdout, stderr bytes.Buffer
 
 	code := pinnedApp(t, &stdout, &stderr, testBinaryDigest(t)).
-		WithEnv(environ.Map(env)).
+		WithEnv(environ.Map(privateHome(t, env))).
 		Run(t.Context(), args)
 
 	return code, stdout.String(), stderr.String()
+}
+
+// bwAppDataKey is where bw keeps its stored login when it is set, in place of
+// a directory under the home.
+const bwAppDataKey = "BITWARDENCLI_APPDATA_DIR"
+
+// privateHome returns env with a home and a bw data directory inside the
+// case's own temporary directory wherever env names none, so no bw a command
+// starts can read or write the developer's. A value the case set itself, an
+// empty one included, is kept.
+func privateHome(t *testing.T, env map[string]string) map[string]string {
+	t.Helper()
+
+	staged := make(map[string]string, len(env)+2)
+	maps.Copy(staged, env)
+
+	for _, key := range []string{cli.HomeEnvName(), bwAppDataKey} {
+		if _, set := staged[key]; !set {
+			staged[key] = t.TempDir()
+		}
+	}
+
+	return staged
 }
 
 // pathEnvKey is the variable the command search reads, staged per case.
@@ -181,16 +207,44 @@ func withSourcePath(env map[string]string) map[string]string {
 
 // runUnpinnedEnvCLI drives one invocation on a platform this build pins no
 // release for, which runtime.GOOS makes unreachable any other way, over a
-// staged environment so the case still runs beside every other one.
+// staged environment so the case still runs beside every other one. Installs
+// are refused.
 func runUnpinnedEnvCLI(t *testing.T, env map[string]string, args ...string) (int, string, string) {
+	t.Helper()
+
+	return runUnpinnedWithInstall(t, refuseInstall, normalUID, env, args...)
+}
+
+// rootUID is the effective uid a root run has, and normalUID one any other
+// account might. The run helpers hand the App normalUID rather than the
+// suite's own uid, so a case reads the same when CI runs the suite as root.
+const (
+	rootUID   = 0
+	normalUID = 1000
+)
+
+// runUnpinnedWithInstall is runUnpinnedEnvCLI with installs going to install
+// and run as the effective uid given, so a case can record whether anything
+// asked for an install and can drive a root run without the suite being root.
+// A root run's copy would go to a temporary folder, as with pinnedApp.
+func runUnpinnedWithInstall(
+	t *testing.T,
+	install func(context.Context, *bwinstall.Options) (bwinstall.Result, error),
+	uid int,
+	env map[string]string,
+	args ...string,
+) (int, string, string) {
 	t.Helper()
 
 	var stdout, stderr bytes.Buffer
 
 	code := cli.New(&stdout, &stderr).
 		WithoutBitwardenPin().
+		WithBitwardenInstaller(install).
+		WithEffectiveUID(uid).
+		WithSystemEnvDir(filepath.Join(t.TempDir(), "etc-cairnos")).
 		WithBitwardenClock(bitwarden.NewSteppingClock(bwReadyPolls)).
-		WithEnv(environ.Map(env)).
+		WithEnv(environ.Map(privateHome(t, env))).
 		Run(t.Context(), args)
 
 	return code, stdout.String(), stderr.String()

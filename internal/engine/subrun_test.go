@@ -324,3 +324,56 @@ func parseFlows(t *testing.T, sources map[string]string) map[string]*workflow.Wo
 
 	return flows
 }
+
+// TestRunFinishedNamesAParentOnlyForAWorkflowCallChild covers the parent the
+// run_finished event carries. A workflow-call child names the run that called
+// it, so the fan-out lets that run's line speak for both. An error run names
+// none, because the failed run behind it has already ended and posted its own
+// line, though its stored row still points at that run.
+func TestRunFinishedNamesAParentOnlyForAWorkflowCallChild(t *testing.T) {
+	t.Parallel()
+
+	sink := &eventSink{}
+
+	cfg := baseConfig()
+	cfg.OnEvent = sink.collect
+	cfg.Workflows = &fakeWorkflowSource{flows: map[string]*workflow.Workflow{
+		childName:   parseFlow(t, childEchoTOML),
+		handlerName: parseFlow(t, handlerTOML),
+	}}
+
+	eng, db := newTestEngine(t, cfg, nil)
+
+	caller := mustRun(t, eng, parseFlow(t, parentCallTOML), nil)
+	child := childRunOf(t, db, childName)
+
+	if got := finishedParent(t, sink, child.ID); got != caller.ID {
+		t.Fatalf("child run_finished parent = %q, want the calling run %q", got, caller.ID)
+	}
+
+	failed := mustRun(t, eng, parseFlow(t, failingParentTOML), nil)
+	handler := childRunOf(t, db, handlerName)
+
+	if handler.ParentRunID != failed.ID {
+		t.Fatalf("error run stored parent = %q, want the failed run %q", handler.ParentRunID, failed.ID)
+	}
+
+	if got := finishedParent(t, sink, handler.ID); got != "" {
+		t.Fatalf("error run run_finished parent = %q, want none", got)
+	}
+}
+
+// finishedParent returns the parent the run_finished event for runID named.
+func finishedParent(t *testing.T, sink *eventSink, runID string) string {
+	t.Helper()
+
+	for _, evt := range sink.events() {
+		if evt.Type == engine.EventRunFinished && evt.RunID == runID {
+			return evt.ParentRunID
+		}
+	}
+
+	t.Fatalf("no run_finished event for run %s", runID)
+
+	return ""
+}

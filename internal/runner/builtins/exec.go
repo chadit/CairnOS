@@ -7,11 +7,15 @@ import (
 	"io/fs"
 	"maps"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/procgroup"
+	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -37,11 +41,11 @@ const paramStdin = "stdin"
 
 // Classified error codes this runner returns. The param codes (missing_command,
 // bad_command, bad_workdir, bad_stdin) come from requireStringParam and
-// optionalStringParam with the ExecName prefix.
+// optionalStringParam with the ExecName prefix. exec.timeout and exec.canceled,
+// for a run its deadline or a cancel ended, come from stopcause.Wrap.
 const (
 	codeExecDenied   = ExecName + ".denied"
 	codeExecBadArgs  = ExecName + ".bad_" + paramArgs
-	codeExecTimeout  = ExecName + ".timeout"
 	codeExecExit     = ExecName + ".exit"
 	codeExecStart    = ExecName + ".start"
 	codeExecNotFound = ExecName + ".not_found"
@@ -164,6 +168,8 @@ func (e *Exec) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 			cmd.Env = append(slices.Clone(e.inherited), e.env...)
 		}
 
+		cmd.Env = withWorkdirPWD(cmd.Env, cmd.Dir, e.env)
+
 		// A nil Stdin hands the child /dev/null, so an absent param leaves a command
 		// that reads stdin seeing EOF straight away instead of blocking on the
 		// serve process's own terminal.
@@ -257,7 +263,7 @@ func launchExec(runCtx context.Context, build func() *exec.Cmd) (runner.Result, 
 
 	stdoutText, scanErr := collectStdout(runCtx, piped.stdout, nil)
 
-	waitErr := dropCleanExitWaitDelay(runCtx, cmd.Wait())
+	waitErr := dropCleanExitWaitDelay(runCtx, procgroup.Wait(runCtx, cmd))
 	latency := time.Since(start)
 
 	if waitErr != nil {
@@ -280,13 +286,13 @@ func launchExec(runCtx context.Context, build func() *exec.Cmd) (runner.Result, 
 }
 
 // classifyExecStart maps a launch failure. A missing command is permanent, since
-// no retry installs it. A deadline already spent at launch is the exception: it
-// is the same transient timeout classifyExecWait reports mid-run, and calling it
-// permanent would deny the retry a fresh deadline could clear.
+// no retry installs it. A context already ended at launch gets the same stop
+// error classifyExecWait reports mid-run. A spent deadline stays transient
+// there, because calling it permanent would deny the retry a fresh deadline
+// could clear.
 func classifyExecStart(runCtx context.Context, command string, err error) error {
 	if runCtx.Err() != nil {
-		return runner.Wrapf(runCtx.Err(), runner.ClassTransient, codeExecTimeout,
-			"%s canceled or timed out", command)
+		return stopcause.Wrap(runCtx, runCtx.Err(), ExecName, command)
 	}
 
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
@@ -300,11 +306,11 @@ func classifyExecStart(runCtx context.Context, command string, err error) error 
 
 // classifyExecWait maps a finished-but-failed process. A dead run context wins
 // over the exit status because CommandContext kills the child on cancellation,
-// so the non-zero exit is an effect of the timeout, not the command's verdict.
+// so the non-zero exit is an effect of the cancel or the timeout, not the
+// command's verdict.
 func classifyExecWait(runCtx context.Context, waitErr error, stderrTail string) error {
 	if runCtx.Err() != nil {
-		return runner.Wrapf(runCtx.Err(), runner.ClassTransient, codeExecTimeout,
-			"command canceled or timed out")
+		return stopcause.Wrap(runCtx, runCtx.Err(), ExecName, "command")
 	}
 
 	if exitErr, isExit := errors.AsType[*exec.ExitError](waitErr); isExit {
@@ -471,4 +477,26 @@ func checkExecEnvKey(name string) error {
 	}
 
 	return nil
+}
+
+// withWorkdirPWD appends PWD naming dir to an explicit env. os/exec sets PWD
+// only when Env is nil, so an explicit env would hand the child serve's own
+// PWD, and a tool that reads PWD would run in the wrong place. A PWD the
+// config env table sets wins, and Windows keeps the os/exec behavior of
+// leaving PWD alone.
+func withWorkdirPWD(env []string, dir string, configured []string) []string {
+	if env == nil || dir == "" || runtime.GOOS == "windows" {
+		return env
+	}
+
+	if slices.ContainsFunc(configured, func(entry string) bool { return strings.HasPrefix(entry, "PWD=") }) {
+		return env
+	}
+
+	workdir, err := filepath.Abs(dir)
+	if err != nil {
+		return env
+	}
+
+	return append(env, "PWD="+workdir)
 }

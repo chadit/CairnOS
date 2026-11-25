@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,11 +17,12 @@ import (
 	"github.com/chadit/CairnOS/internal/execretry"
 )
 
-// shimScript is what every staged binary here does, and shimPerm the mode that
-// makes it runnable. A script stands in for a real tool because these cases
-// only care whether execve was allowed to happen.
+// shimScript is what every staged binary here does, shimOutput what it prints,
+// and shimPerm the mode that makes it runnable. A script stands in for a real
+// tool because these cases only care whether execve was allowed to happen.
 const (
 	shimScript = "#!/bin/sh\necho ran\n"
+	shimOutput = "ran\n"
 	shimPerm   = 0o700
 )
 
@@ -29,19 +31,9 @@ const (
 // the one observable a caller has.
 const busyBudget = 30 * time.Millisecond
 
-// holdOpen keeps a write handle on path, which is what makes execve report
-// ETXTBSY. It stands in for the racing fork of Go issue 22315, whose inherited
-// descriptor a test cannot arrange on purpose.
-func holdOpen(t *testing.T, path string) {
-	t.Helper()
-
-	busy, err := os.OpenFile(path, os.O_WRONLY, shimPerm) // #nosec G304 -- the path is built by the test
-	if err != nil {
-		t.Fatalf("hold the staged shim open for writing: %v", err)
-	}
-
-	t.Cleanup(func() { _ = busy.Close() })
-}
+// alwaysBusy makes a builder report a busy executable on every call, the way a
+// file that never frees would.
+const alwaysBusy = math.MaxInt64
 
 // stageShim writes a runnable shim into a fresh directory. Tests stage it
 // before t.Parallel so its own write handle is closed before any fork.
@@ -56,13 +48,27 @@ func stageShim(t *testing.T) string {
 	return path
 }
 
-// builder returns a builder for path and a counter of how often it ran, which
-// is how a case tells one attempt from the full budget.
-func builder(ctx context.Context, path string) (execretry.Build, *atomic.Int64) {
+// busyCommand is a command whose start fails the way Linux refuses to exec a
+// file some process holds open for writing. Start returns a set Err before it
+// forks, so this drives the retry on every system, macOS included, where that
+// refusal never happens.
+func busyCommand(ctx context.Context, path string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path) // #nosec G204 -- the test names the binary
+	cmd.Err = &os.PathError{Op: "fork/exec", Path: path, Err: syscall.ETXTBSY}
+
+	return cmd
+}
+
+// builder returns a builder for path whose first busyCalls commands report a
+// busy executable, and a counter of how often it ran, which is how a case tells
+// one attempt from the full budget.
+func builder(ctx context.Context, path string, busyCalls int64) (execretry.Build, *atomic.Int64) {
 	var calls atomic.Int64
 
 	return func() (*exec.Cmd, error) {
-		calls.Add(1)
+		if calls.Add(1) <= busyCalls {
+			return busyCommand(ctx, path), nil
+		}
 
 		return exec.CommandContext(ctx, path), nil // #nosec G204 -- the test names the binary
 	}, &calls
@@ -115,16 +121,57 @@ func holdOpenInChild(t *testing.T, path string) func() {
 	return release
 }
 
+// skipUnlessExecRefusesWriters runs path once while the caller holds it open
+// for writing. A kernel that lets it run never reports ETXTBSY, so a case that
+// needs the real refusal has nothing to retry there.
+func skipUnlessExecRefusesWriters(t *testing.T, path string) {
+	t.Helper()
+
+	err := exec.CommandContext(t.Context(), path).Run() // #nosec G204 -- the test names the binary
+	if err == nil {
+		t.Skip("this kernel runs a file that is open for writing, as macOS does, so exec never reports ETXTBSY here; " +
+			"TestOutputRetriesABusyExecutable covers the retry on every system, and Linux runs this case")
+	}
+
+	if !errors.Is(err, syscall.ETXTBSY) {
+		t.Fatalf("exec a file held open for writing: %v, want ETXTBSY or a clean run", err)
+	}
+}
+
+// TestOutputRetriesABusyExecutable is the retry on any kernel: the first
+// attempt reports a busy executable, and the output is the second attempt's.
+func TestOutputRetriesABusyExecutable(t *testing.T) {
+	path := stageShim(t)
+
+	t.Parallel()
+
+	build, calls := builder(t.Context(), path, 1)
+
+	out, err := execretry.Output(t.Context(), build)
+	if err != nil {
+		t.Fatalf("output: %v", err)
+	}
+
+	if string(out) != shimOutput {
+		t.Fatalf("output = %q, want the shim's own line", out)
+	}
+
+	if calls.Load() != 2 {
+		t.Fatalf("builder ran %d times, want one retry after the busy attempt", calls.Load())
+	}
+}
+
 // TestOutputSucceedsOnceTheWriteHandleCloses is the case the package exists
-// for: the exec is refused while a write descriptor is open and goes through
-// once it closes. Releasing the handle from the second build ties success to
-// the retry, not a timer.
+// for, on a kernel that raises it: the exec is refused while a write
+// descriptor is open and goes through once it closes. Releasing the handle
+// from the second build ties success to the retry, not a timer.
 func TestOutputSucceedsOnceTheWriteHandleCloses(t *testing.T) {
 	path := stageShim(t)
 
 	t.Parallel()
 
 	release := holdOpenInChild(t, path)
+	skipUnlessExecRefusesWriters(t, path)
 
 	var calls atomic.Int64
 
@@ -139,7 +186,7 @@ func TestOutputSucceedsOnceTheWriteHandleCloses(t *testing.T) {
 		t.Fatalf("output: %v", err)
 	}
 
-	if string(out) != "ran\n" {
+	if string(out) != shimOutput {
 		t.Fatalf("output = %q, want the shim's own line", out)
 	}
 
@@ -150,14 +197,11 @@ func TestOutputSucceedsOnceTheWriteHandleCloses(t *testing.T) {
 
 // TestStartGivesUpWithTheBusyErrorStillVisible proves a file that never frees
 // reports what actually stopped it. A caller classifying the failure sees the
-// kernel's own answer, not a retry wrapper's.
+// busy error the last attempt returned, not a retry wrapper's.
 func TestStartGivesUpWithTheBusyErrorStillVisible(t *testing.T) {
-	path := stageShim(t)
-	holdOpen(t, path)
-
 	t.Parallel()
 
-	build, calls := builder(t.Context(), path)
+	build, calls := builder(t.Context(), filepath.Join(t.TempDir(), "never-runs"), alwaysBusy)
 
 	started := time.Now()
 
@@ -182,7 +226,7 @@ func TestStartDoesNotRetryOtherFailures(t *testing.T) {
 
 	missing := filepath.Join(t.TempDir(), "nothing-here")
 
-	build, calls := builder(t.Context(), missing)
+	build, calls := builder(t.Context(), missing, 0)
 
 	if _, err := execretry.Start(t.Context(), build); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("start error = %v, want the missing binary", err)
@@ -197,14 +241,10 @@ func TestStartDoesNotRetryOtherFailures(t *testing.T) {
 // on a busy file. A shutdown that has to sit through the backoff is a shutdown
 // that looks hung.
 func TestCombinedOutputStopsOnContextCancel(t *testing.T) {
-	path := stageShim(t)
-	holdOpen(t, path)
-
 	t.Parallel()
 
-	// The command keeps a live context so its own exec still reports busy; only
-	// the retry budget is canceled.
-	build, calls := builder(t.Context(), path)
+	// The builder keeps a live context, so only the retry sees the cancel.
+	build, calls := builder(t.Context(), filepath.Join(t.TempDir(), "never-runs"), alwaysBusy)
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()

@@ -1,6 +1,7 @@
 package builtins_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -171,6 +172,64 @@ func TestWebhookValidate(t *testing.T) {
 			if gotErr := err != nil; gotErr != tt.wantErr {
 				t.Fatalf("validate error = %v, want error %v", err, tt.wantErr)
 			}
+		})
+	}
+}
+
+// TestWebhookSaysWhetherAPostWasCanceledOrTimedOut covers a post the receiver
+// never answers. A cancel and a deadline each end it with a code and a message
+// of their own, and only the timeout stays retryable.
+func TestWebhookSaysWhetherAPostWasCanceledOrTimedOut(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases(builtins.WebhookName) {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			arrived := make(chan struct{}, oneShotBufferSize)
+			server := nettest.New(stallUntilStopped(arrived))
+
+			hook, err := builtins.NewWebhook(nil, server.Client())
+			if err != nil {
+				t.Fatalf("new webhook: %v", err)
+			}
+
+			err = stopStalledCall(t, tt.token, arrived, func(ctx context.Context) error {
+				_, execErr := hook.Execute(ctx, webhookTask(server.URL, "ping"))
+
+				return execErr
+			})
+
+			requireStopError(t, err, tt.wantCode, tt.wantClass)
+		})
+	}
+}
+
+// TestWebhookSaysWhetherAReadWasCanceledOrTimedOut covers a receiver that sends
+// its headers and then stalls partway through the body. A cancel or a deadline
+// that lands during the read gets the same codes as one that lands earlier.
+func TestWebhookSaysWhetherAReadWasCanceledOrTimedOut(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases(builtins.WebhookName) {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			arrived := make(chan struct{}, oneShotBufferSize)
+			client, url := stallBodyClient(t, arrived)
+
+			hook, err := builtins.NewWebhook(nil, client)
+			if err != nil {
+				t.Fatalf("new webhook: %v", err)
+			}
+
+			err = stopStalledCall(t, tt.token, arrived, func(ctx context.Context) error {
+				_, execErr := hook.Execute(ctx, webhookTask(url, "ping"))
+
+				return execErr
+			})
+
+			requireStopError(t, err, tt.wantCode, tt.wantClass)
 		})
 	}
 }

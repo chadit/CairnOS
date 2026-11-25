@@ -11,6 +11,7 @@ import (
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 
+	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -70,14 +71,14 @@ const (
 )
 
 // Stable error codes. requireStringParam emits code.missing_script and
-// code.bad_script; the rest are raised here. Every code is ClassPermanent:
-// same script, same inputs, same result, so a retry cannot help.
+// code.bad_script, and stopcause.Wrap emits code.timeout and code.canceled for
+// a run its deadline or a cancel ended; the rest are raised here. Every code is
+// ClassPermanent: same script, same inputs, same result, so a retry cannot help.
 const (
 	codeScriptTooLarge = CodeName + ".script_too_large"
 	codeSyntax         = CodeName + ".syntax"
 	codeBadParams      = CodeName + ".bad_params"
 	codeFailed         = CodeName + ".failed"
-	codeTimeout        = CodeName + ".timeout"
 	codeTooManySteps   = CodeName + ".too_many_steps"
 	codeBadOutput      = CodeName + ".bad_output"
 	codeOutputTooLarge = CodeName + ".output_too_large"
@@ -255,7 +256,12 @@ func (c *Code) classifyExecError(ctx context.Context, thread *starlark.Thread, e
 	}
 
 	if ctx.Err() != nil {
-		return newCodeError(codeTimeout, "script hit the wall-clock cap: "+execErr.Error(), execErr)
+		// A timeout here is permanent too: the same script spends the same budget
+		// and hits the same cap again.
+		stopped := stopcause.Wrap(ctx, execErr, CodeName, "script")
+		stopped.Class = runner.ClassPermanent
+
+		return stopped
 	}
 
 	return newCodeError(codeFailed, "script failed: "+execErr.Error(), execErr)

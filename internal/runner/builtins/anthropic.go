@@ -144,7 +144,7 @@ func (a *Anthropic) ExecuteWithTools(ctx context.Context, task *runner.Task, too
 
 	defer func() { _ = response.Body.Close() }()
 
-	return a.decodeToolResponse(response.Body, start)
+	return a.decodeToolResponse(ctx, response.Body, start)
 }
 
 // ExecuteStream implements runner.Streamer over the API's SSE mode, sending
@@ -166,7 +166,7 @@ func (a *Anthropic) ExecuteStream(ctx context.Context, task *runner.Task, stream
 	defer func() { _ = response.Body.Close() }()
 
 	if stream == nil {
-		return a.decodeResponse(response.Body, a.cfg.resolveOutputFormat(task), start)
+		return a.decodeResponse(ctx, response.Body, a.cfg.resolveOutputFormat(task), start)
 	}
 
 	return a.decodeStream(ctx, response.Body, stream, start)
@@ -225,8 +225,8 @@ func appendJSONInstruction(system string) string {
 // decodeResponse maps a non-streaming response body onto a Result, shaping
 // Output per the resolved output format: text passes through, json parses the
 // joined response text into a map or array.
-func (a *Anthropic) decodeResponse(body io.Reader, format string, start time.Time) (runner.Result, error) {
-	decoded, err := decodeAnthropicBody(body)
+func (a *Anthropic) decodeResponse(ctx context.Context, body io.Reader, format string, start time.Time) (runner.Result, error) {
+	decoded, err := decodeAnthropicBody(ctx, body)
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -249,8 +249,8 @@ func (a *Anthropic) decodeResponse(body io.Reader, format string, start time.Tim
 // decodeToolResponse maps a tools-mode response onto the driver convention:
 // the first tool_use block wins (extra parallel calls drop, per the
 // ToolCaller contract), otherwise the joined text is the final answer.
-func (a *Anthropic) decodeToolResponse(body io.Reader, start time.Time) (runner.Result, error) {
-	decoded, err := decodeAnthropicBody(body)
+func (a *Anthropic) decodeToolResponse(ctx context.Context, body io.Reader, start time.Time) (runner.Result, error) {
+	decoded, err := decodeAnthropicBody(ctx, body)
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -268,14 +268,12 @@ func (a *Anthropic) decodeToolResponse(body io.Reader, start time.Time) (runner.
 }
 
 // decodeAnthropicBody reads and unmarshals one non-streaming Messages
-// response, enforcing the at-least-one-block contract.
-func decodeAnthropicBody(body io.Reader) (*anthropicResponse, error) {
+// response, enforcing the at-least-one-block contract. ctx is the call's, so a
+// read the call's end cut short says why.
+func decodeAnthropicBody(ctx context.Context, body io.Reader) (*anthropicResponse, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxCapturedOutput))
 	if err != nil {
-		return nil, &runner.Error{
-			Class: runner.ClassTransient, Code: AnthropicName + codeSuffixRead,
-			Message: "read response: " + err.Error(), Cause: err,
-		}
+		return nil, classifyBodyRead(ctx, AnthropicName, err)
 	}
 
 	var decoded anthropicResponse

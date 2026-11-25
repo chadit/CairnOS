@@ -58,6 +58,10 @@ const terminalTranscriptSize = 4096
 // reader loops until the case ends.
 const terminalReadSize = 512
 
+// outputEndMarker is written to the terminal after a command exits. It holds
+// no star and no erase sequence, so it never changes a count.
+const outputEndMarker = "<end of output>"
+
 // wakeChanSize holds one pending wake: a waiting case only needs to know that
 // something arrived since it last looked at the transcript.
 const wakeChanSize = 1
@@ -266,7 +270,7 @@ func TestSecretsAuthInterruptRestoresTheTerminal(t *testing.T) {
 	seen := watchTerminal(t, master, slave)
 
 	command := exec.CommandContext(t.Context(), linkedCairnos(t), secretsCmd, authSubcmd, flagDirArg, dir)
-	command.Env = []string{cli.HomeEnvName() + "=" + t.TempDir()}
+	command.Env = []string{cli.HomeEnvName() + "=" + t.TempDir(), bwAppDataKey + "=" + t.TempDir()}
 	command.Stdin, command.Stdout, command.Stderr = slave, slave, slave
 	// Ctty 0 is the child's stdin, the terminal's slave side.
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
@@ -373,7 +377,8 @@ func answerAuthPrompts(t *testing.T, master, slave *os.File, dir string, typed [
 	finished := make(chan int, oneShotChanSize)
 
 	go func() {
-		finished <- cli.New(io.Discard, slave).WithStdin(slave).WithEnv(environ.Map(emptyHome(t))).
+		finished <- cli.New(io.Discard, slave).WithBitwardenInstaller(refuseInstall).
+			WithStdin(slave).WithEnv(environ.Map(privateHome(t, emptyHome(t)))).
 			Run(t.Context(), []string{secretsCmd, authSubcmd, flagDirArg, dir})
 	}()
 
@@ -385,6 +390,15 @@ func answerAuthPrompts(t *testing.T, master, slave *os.File, dir string, typed [
 	if code := awaitFinish(t, finished); code != cli.ExitOK {
 		t.Fatalf("exit = %d, want ok", code)
 	}
+
+	// Linux hands slave output to the master side later, so the last stars
+	// can still be in flight when the command exits. A pty keeps its order,
+	// so once this marker arrives, everything before it has.
+	if _, err := slave.WriteString(outputEndMarker); err != nil {
+		t.Fatalf("write the end marker: %v", err)
+	}
+
+	seen.await(t, outputEndMarker)
 
 	return seen
 }

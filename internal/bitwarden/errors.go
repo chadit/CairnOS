@@ -11,6 +11,11 @@ import (
 // caller can tell the operator how to supply them.
 var ErrMissingCredentials = errors.New("vault credentials are missing")
 
+// ErrNotRootOwned matches the refusal a run as root gives a credentials file
+// root does not own, so a caller can tell it apart from a file that failed to
+// parse.
+var ErrNotRootOwned = errors.New("a run as root reads only a credentials file root owns")
+
 // errServeExited marks a child that died before it answered, which on a busy
 // host means it lost the port between this process releasing it and the child
 // binding it.

@@ -3,7 +3,8 @@
 // listener can bind an ephemeral port that connection tracking still holds
 // stale state for, and the next SYN is dropped as invalid. Under parallel load
 // that surfaces as "connect: no route to host" on a port this process is
-// listening on.
+// listening on. A fixture that a child process has to reach, which no
+// in-memory pipe can, serves on a unix socket at SocketPath for the same reason.
 package nettest
 
 import (

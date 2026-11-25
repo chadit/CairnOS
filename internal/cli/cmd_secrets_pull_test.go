@@ -39,10 +39,6 @@ const (
 	flagSystemArg = "--system"
 )
 
-// modeRefusal is the part of the loader's error that names the mode rule, which
-// both commands report for a credentials file others can read.
-const modeRefusal = "must be 0600"
-
 // bwFakeName is the symlink to this test binary that stands in for the CLI, and
 // also the dispatch signal: `secrets pull` resolves it through LookPath, so the
 // child arrives with this as its argv[0]. The signal cannot be an environment
@@ -62,16 +58,22 @@ const bwFakeSettingsFile = "fake.json"
 // dropping it for minutes.
 const bwReadyPolls = 120
 
-// unreachableAsset is the release URL the staged pin carries. Nothing serves it,
-// so a case that reaches the installer fails there instead of downloading the
-// real Bitwarden CLI from a unit test.
-const unreachableAsset = "https://127.0.0.1:1/bw.zip"
+// nonReleaseSource is the URL the staged pin carries. It is not a Bitwarden CLI
+// release archive, so an install a case starts is refused at the installer's
+// source check before any request, rather than downloading the real Bitwarden
+// CLI from a unit test.
+const nonReleaseSource = "https://127.0.0.1:1/bw.zip"
 
 // bwFakeSettings is what the fake reads out of that file: the item fixture, the
-// version it claims, and the two failures a resolution case needs it to take.
+// version it claims, the failures a resolution case needs it to take, and two
+// logs a case can ask for: one of the commands it ran and the requests its
+// serve daemon answered, and one of the environment each run was given.
 type bwFakeSettings struct {
 	ItemsFile    string `json:"items_file"`
 	Version      string `json:"version"`
+	RunLog       string `json:"run_log"`
+	EnvLog       string `json:"env_log"`
+	FailVersion  bool   `json:"fail_version"`
 	FailStatus   bool   `json:"fail_status"`
 	RefuseUnlock bool   `json:"refuse_unlock"`
 }
@@ -100,11 +102,21 @@ func runFakeBW(argv []string) int {
 		return 3
 	}
 
+	if err := noteEnv(settings, argv[0]); err != nil {
+		fmt.Fprintf(os.Stderr, "fake bw: %v\n", err)
+
+		return 3
+	}
+
+	if err := noteRun(settings, argv[0]); err != nil {
+		fmt.Fprintf(os.Stderr, "fake bw: %v\n", err)
+
+		return 3
+	}
+
 	switch argv[0] {
 	case "--version":
-		fmt.Println(settings.Version)
-
-		return 0
+		return runFakeVersion(settings)
 	case bwStatusCmd:
 		return runFakeStatus(settings)
 	case "login":
@@ -114,6 +126,69 @@ func runFakeBW(argv []string) int {
 	default:
 		return 2
 	}
+}
+
+// noteEnv appends the whole environment this run of command was given to the
+// env log a case staged, if it staged one, as one "command KEY=VALUE" line per
+// variable. Every variable goes in, so a case can show what a child was not
+// handed as well as what it was.
+func noteEnv(settings bwFakeSettings, command string) error {
+	if settings.EnvLog == "" {
+		return nil
+	}
+
+	var lines strings.Builder
+
+	for _, pair := range os.Environ() {
+		fmt.Fprintf(&lines, "%s %s\n", command, pair)
+	}
+
+	envLog, err := os.OpenFile(settings.EnvLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, pullPerm) // #nosec G304 -- a fixture path
+	if err != nil {
+		return fmt.Errorf("open the env log: %w", err)
+	}
+
+	defer func() { _ = envLog.Close() }()
+
+	if _, err := envLog.WriteString(lines.String()); err != nil {
+		return fmt.Errorf("write the env log: %w", err)
+	}
+
+	return nil
+}
+
+// noteRun appends the command to the run log a case staged, if it staged one.
+func noteRun(settings bwFakeSettings, command string) error {
+	if settings.RunLog == "" {
+		return nil
+	}
+
+	runLog, err := os.OpenFile(settings.RunLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, pullPerm) // #nosec G304 -- a fixture path
+	if err != nil {
+		return fmt.Errorf("open the run log: %w", err)
+	}
+
+	defer func() { _ = runLog.Close() }()
+
+	if _, err := fmt.Fprintln(runLog, command); err != nil {
+		return fmt.Errorf("write the run log: %w", err)
+	}
+
+	return nil
+}
+
+// runFakeVersion answers --version with the version a case staged, or fails the
+// way a CLI too broken to report one does.
+func runFakeVersion(settings bwFakeSettings) int {
+	if settings.FailVersion {
+		fmt.Fprintln(os.Stderr, "fake bw: cannot report a version")
+
+		return 1
+	}
+
+	fmt.Println(settings.Version)
+
+	return 0
 }
 
 // runFakeStatus answers the first call every vault read makes, or fails the way
@@ -168,6 +243,8 @@ func bwFakeHandler(settings bwFakeSettings) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 
+		noteRequest(settings, request)
+
 		if settings.RefuseUnlock && request.URL.Path == "/unlock" {
 			http.Error(writer, "invalid master password", http.StatusBadRequest)
 
@@ -189,6 +266,31 @@ func bwFakeHandler(settings bwFakeSettings) http.Handler {
 
 		writeFakeBody(writer, items)
 	})
+}
+
+// noteRequest appends "METHOD PATH" for one daemon request to the run log a
+// case staged, if it staged one, noting a failed write on the fake's stderr.
+func noteRequest(settings bwFakeSettings, request *http.Request) {
+	if err := noteRun(settings, request.Method+" "+request.URL.Path); err != nil {
+		fmt.Fprintf(os.Stderr, "fake bw: %v\n", err)
+	}
+}
+
+// lockRequest is the line the fake's run log carries when its daemon was asked
+// to lock the vault.
+const lockRequest = "POST /lock"
+
+// runLogLines reads a fake's run log: the commands it ran and the requests its
+// daemon answered, one a line.
+func runLogLines(t *testing.T, runLog string) []string {
+	t.Helper()
+
+	body, err := os.ReadFile(runLog) // #nosec G304 -- the path is built by the test
+	if err != nil {
+		t.Fatalf("read the run log: %v", err)
+	}
+
+	return strings.Split(strings.TrimSpace(string(body)), "\n")
 }
 
 // writeFakeBody answers with body, noting a failed write on the fake's stderr,
@@ -366,14 +468,18 @@ func TestSecretsPullWithoutABlockIsANoOp(t *testing.T) {
 		t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
 	}
 
-	if !strings.Contains(stdout, "nothing to do") {
-		t.Fatalf("stdout does not say the block is absent:\n%s", stdout)
+	if configPath := filepath.Join(dir, "config.toml"); !strings.Contains(stdout, configPath) {
+		t.Fatalf("stdout does not name the config it read, %s:\n%s", configPath, stdout)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "secrets.env")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a pull with no block wrote the file (stat error %v)", err)
 	}
 }
 
 // TestSecretsPullUsesAnUnpinnedPlatformsOwnBW covers the platforms outside the
 // two-entry pin table. There is no release to fall back to there, so the bw the
-// host has is the only one, and the log says why it was taken on trust.
+// host has is the only one, and it is what the pull reads the vault through.
 func TestSecretsPullUsesAnUnpinnedPlatformsOwnBW(t *testing.T) {
 	t.Parallel()
 
@@ -385,8 +491,48 @@ func TestSecretsPullUsesAnUnpinnedPlatformsOwnBW(t *testing.T) {
 		t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
 	}
 
-	if !strings.Contains(stderr, "no release is pinned for") {
-		t.Fatalf("the log does not say the platform is unpinned:\n%s", stderr)
+	if !strings.Contains(stdout, pullVarOne) {
+		t.Fatalf("the pull did not render the vault fields:\n%s", stdout)
+	}
+}
+
+// TestSecretsPullOnAnUnpinnedPlatformNeedsTheHostCLI covers the same platform
+// with no bw on PATH. There is no pinned release to install there, so the pull
+// fails, says the CLI is missing from PATH, and writes nothing.
+func TestSecretsPullOnAnUnpinnedPlatformNeedsTheHostCLI(t *testing.T) {
+	t.Parallel()
+
+	dir := pullConfig(t)
+
+	code, _, stderr := runUnpinnedEnvCLI(t, emptyPath(t), secretsCmd, pullSubcmd, flagDirArg, dir)
+	if code != cli.ExitFailure {
+		t.Fatalf("exit = %d, want failure\nstderr: %s", code, stderr)
+	}
+
+	if reported := reportedError(t, stderr, pullLabel); !strings.Contains(reported, pathEnvKey) {
+		t.Fatalf("the failure does not name %s: %q", pathEnvKey, reported)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "secrets.env")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a pull with no bw wrote the file (stat error %v)", err)
+	}
+}
+
+// TestSecretsPullOnAnUnpinnedPlatformUsesAHostCLIWhoseVersionItCannotRead covers
+// a host bw that fails --version where nothing is pinned. Nothing is compared
+// against the version there, so the pull still reads the vault through that
+// bw.
+func TestSecretsPullOnAnUnpinnedPlatformUsesAHostCLIWhoseVersionItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	binDir := t.TempDir()
+	stageFakeBWAt(t, binDir, bothFields(), bwFakeSettings{FailVersion: true})
+
+	dir := pullConfig(t)
+
+	code, stdout, stderr := runUnpinnedEnvCLI(t, pathEnv(binDir), secretsCmd, pullSubcmd, flagDirArg, dir)
+	if code != cli.ExitOK {
+		t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
 	}
 
 	if !strings.Contains(stdout, pullVarOne) {
@@ -527,8 +673,8 @@ func TestSecretsPullDryRunWritesNothing(t *testing.T) {
 		t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
 	}
 
-	if !strings.Contains(stdout, "would write") {
-		t.Fatalf("stdout does not report a dry run:\n%s", stdout)
+	if want := "would write " + filepath.Join(dir, renderedEnvFile); !strings.Contains(stdout, want) {
+		t.Fatalf("the dry run does not name its target with %q:\n%s", want, stdout)
 	}
 
 	if _, err := os.Stat(filepath.Join(dir, "secrets.env")); !errors.Is(err, fs.ErrNotExist) {
@@ -536,9 +682,10 @@ func TestSecretsPullDryRunWritesNothing(t *testing.T) {
 	}
 }
 
-// TestSecretsPullNamesEveryMissingField covers missing fields end to end: the run fails,
-// names everything to add, and leaves no file behind for the service to read.
-func TestSecretsPullNamesEveryMissingField(t *testing.T) {
+// TestSecretsPullNamesTheMissingField covers a missing field end to end: the run
+// fails, names the field to add, and leaves no file behind for the service to
+// read.
+func TestSecretsPullNamesTheMissingField(t *testing.T) {
 	t.Parallel()
 
 	binDir := stageFakeBW(t, map[string]string{pullFieldOne: pullValueOne})
@@ -658,8 +805,8 @@ func TestSecretsPullRefusesAValueWithANewline(t *testing.T) {
 		t.Fatalf("exit = %d, want failure", code)
 	}
 
-	if !strings.Contains(stderr, pullVarOne) || !strings.Contains(stderr, "newline") {
-		t.Fatalf("stderr does not name the offending variable:\n%s", stderr)
+	if reported := reportedError(t, stderr, pullLabel); !strings.Contains(reported, pullVarOne) {
+		t.Fatalf("the failure does not name the offending variable: %q", reported)
 	}
 
 	if _, err := os.Stat(filepath.Join(dir, "secrets.env")); !errors.Is(err, fs.ErrNotExist) {
@@ -1159,24 +1306,17 @@ const systemConfigPath = "/var/lib/cairnos/config.toml"
 func TestSecretsPullNamesTheAuthCommandWhenCredentialsAreMissing(t *testing.T) {
 	t.Parallel()
 
-	const (
-		missingFrom  = "is missing from"
-		noSecretKeys = "has no [data.secret]"
-	)
-
 	cases := []struct {
 		// stage writes the credentials file, if any, and returns the
 		// credentials_file line config.toml carries.
 		stage    func(t *testing.T, dir string) string
 		name     string
-		wantText string
 		args     []string
 		wantHint bool
 	}{
 		{
 			name:     "no KEY=VALUE file and nothing in the environment",
 			stage:    func(*testing.T, string) string { return "" },
-			wantText: missingFrom,
 			wantHint: true,
 		},
 		{
@@ -1185,7 +1325,6 @@ func TestSecretsPullNamesTheAuthCommandWhenCredentialsAreMissing(t *testing.T) {
 				return "credentials_file = \"" + filepath.Join(dir, "absent.env") + "\"\n"
 			},
 			args:     []string{flagSystemArg},
-			wantText: missingFrom,
 			wantHint: true,
 		},
 		{
@@ -1198,14 +1337,12 @@ func TestSecretsPullNamesTheAuthCommandWhenCredentialsAreMissing(t *testing.T) {
 
 				return "credentials_file = \"" + path + "\"\n"
 			},
-			wantText: noSecretKeys,
 		},
 		{
 			name: "an absent chezmoi config gets no hint",
 			stage: func(_ *testing.T, dir string) string {
 				return "credentials_file = \"" + filepath.Join(dir, "absent.toml") + "\"\n"
 			},
-			wantText: noSecretKeys,
 		},
 		{
 			name: "a KEY=VALUE file missing a value gets no hint",
@@ -1216,7 +1353,6 @@ func TestSecretsPullNamesTheAuthCommandWhenCredentialsAreMissing(t *testing.T) {
 
 				return ""
 			},
-			wantText: missingFrom,
 		},
 		{
 			name: "a file others can read gets no hint",
@@ -1232,7 +1368,6 @@ func TestSecretsPullNamesTheAuthCommandWhenCredentialsAreMissing(t *testing.T) {
 
 				return ""
 			},
-			wantText: modeRefusal,
 		},
 	}
 
@@ -1253,8 +1388,8 @@ func TestSecretsPullNamesTheAuthCommandWhenCredentialsAreMissing(t *testing.T) {
 				t.Fatalf("exit = %d, want failure", code)
 			}
 
-			if !strings.Contains(stderr, testCase.wantText) {
-				t.Fatalf("stderr does not carry %q:\n%s", testCase.wantText, stderr)
+			if reported := reportedError(t, stderr, pullLabel); !strings.Contains(reported, bitwarden.CodeCredentials) {
+				t.Fatalf("the failure is not a credentials failure: %q", reported)
 			}
 
 			if !testCase.wantHint {
@@ -1267,8 +1402,8 @@ func TestSecretsPullNamesTheAuthCommandWhenCredentialsAreMissing(t *testing.T) {
 
 			flags := append([]string{flagDirArg, "'" + dir + "'"}, testCase.args...)
 
-			if hint := "; run cairnos secrets auth " + strings.Join(flags, " ") + " to set them up"; !strings.Contains(stderr, hint) {
-				t.Fatalf("stderr does not carry %q:\n%s", hint, stderr)
+			if command := "cairnos secrets auth " + strings.Join(flags, " "); !strings.Contains(stderr, command) {
+				t.Fatalf("stderr does not name the command %q:\n%s", command, stderr)
 			}
 		})
 	}

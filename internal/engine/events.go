@@ -18,8 +18,14 @@ const (
 // Status carries the action status on transitions and the run status on
 // run_finished.
 type Event struct {
-	Err     *cairnerr.Error
-	RunID   string
+	Err   *cairnerr.Error
+	RunID string
+
+	// ParentRunID, set on run_finished, names the run that called this one as
+	// a workflow-call child. It is empty for every other run, a replay and an
+	// error run included, since the run each of those follows has ended.
+	ParentRunID string
+
 	Type    EventType
 	Action  string
 	Status  string

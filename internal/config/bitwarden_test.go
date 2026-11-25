@@ -90,6 +90,70 @@ func TestLoadBitwardenKeepsConfiguredPaths(t *testing.T) {
 	}
 }
 
+// TestLoadBitwardenReadsCLIPath covers the optional cli_path key: kept as
+// written when set, since it resolves at use time, and empty when absent,
+// since it has no default.
+func TestLoadBitwardenReadsCLIPath(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		want  string
+		lines []string
+	}{
+		{name: "set", lines: []string{`item = "` + bwItem + `"`, `cli_path = "~/tools/bw"`}, want: "~/tools/bw"},
+		{name: "absent", lines: []string{`item = "` + bwItem + `"`}, want: ""},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := config.Load(writeConfig(t, bitwardenTOML(testCase.lines, nil)))
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+
+			if got := cfg.Secrets.Bitwarden.CLIPath; got != testCase.want {
+				t.Fatalf("cli_path = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestLoadBitwardenRefusesABadCLIPath covers the two values cli_path is refused
+// for: one that is not a string, and one written blank, which has no default
+// to fall back to. The same block without the cli_path line loads, so the
+// refusal comes from that key.
+func TestLoadBitwardenRefusesABadCLIPath(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		line string
+	}{
+		{name: "not a string", line: `cli_path = 7`},
+		{name: "blank", line: `cli_path = "  "`},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			itemLine := `item = "` + bwItem + `"`
+
+			_, err := config.Load(writeConfig(t, bitwardenTOML([]string{itemLine, testCase.line}, nil)))
+			if !errors.Is(err, config.ErrInvalidConfig) {
+				t.Fatalf("load error = %v, want one wrapping ErrInvalidConfig", err)
+			}
+
+			if _, err := config.Load(writeConfig(t, bitwardenTOML([]string{itemLine}, nil))); err != nil {
+				t.Fatalf("load without the cli_path line = %v, want nil", err)
+			}
+		})
+	}
+}
+
 // TestLoadWithoutBitwardenLeavesTheBlockNil proves the absent case stays the
 // no-op every host without a vault depends on.
 func TestLoadWithoutBitwardenLeavesTheBlockNil(t *testing.T) {

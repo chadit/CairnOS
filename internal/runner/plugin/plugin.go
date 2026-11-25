@@ -21,6 +21,7 @@ import (
 	pluginv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/plugin/v1"
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/execretry"
+	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	sdk "github.com/chadit/CairnOS/pkg/plugin"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -36,10 +37,6 @@ const (
 
 	// socketFileName is the socket's name inside the per-plugin temp dir.
 	socketFileName = "plugin.sock"
-
-	// timeoutMessage reads the same whether the process exit or the transport
-	// noticed first that the caller canceled or let the call expire.
-	timeoutMessage = "plugin call canceled or timed out"
 )
 
 // Config configures one plugin-backed runner.
@@ -468,18 +465,13 @@ func (p *Plugin) forwardChunk(ctx context.Context, out chan<- runner.Chunk, chun
 }
 
 // processExitedError reports the plugin process exiting before a terminal
-// event arrived. A caller that canceled the call still reads as a timeout;
-// otherwise the process died on its own, surfaced as the same transient
-// plugin_down the engine handles for any dead-plugin call, with how it exited
-// in the cause. It reads waitErr, so exited must already be closed.
+// event arrived. A call the caller canceled or let expire gets the stop error
+// that says which. Otherwise the process died on its own: the same transient
+// plugin_down the engine handles for any dead plugin, with how it exited in the
+// cause. It reads waitErr, so exited must already be closed.
 func (p *Plugin) processExitedError(ctx context.Context) *runner.Error {
 	if ctx.Err() != nil {
-		return &runner.Error{
-			Class:   runner.ClassTransient,
-			Code:    p.code("timeout"),
-			Message: timeoutMessage,
-			Cause:   ctx.Err(),
-		}
+		return stopcause.Wrap(ctx, ctx.Err(), p.name, "plugin call")
 	}
 
 	cause := ErrProcessExited
@@ -496,18 +488,13 @@ func (p *Plugin) processExitedError(ctx context.Context) *runner.Error {
 }
 
 // transportError maps a connection-level failure onto the crash-isolation
-// contract. A canceled or expired call context reads as a timeout; anything
-// else means the plugin process is dead or unresponsive, surfaced as a
-// transient <name>.plugin_down the engine can retry or circuit-break on
-// instead of wedging.
+// contract. A canceled or expired call context gets the stop error that says
+// which. Anything else means the plugin process is dead or unresponsive,
+// surfaced as a transient <name>.plugin_down the engine can retry or
+// circuit-break on instead of wedging.
 func (p *Plugin) transportError(ctx context.Context, cause error) *runner.Error {
 	if ctx.Err() != nil {
-		return &runner.Error{
-			Class:   runner.ClassTransient,
-			Code:    p.code("timeout"),
-			Message: timeoutMessage,
-			Cause:   cause,
-		}
+		return stopcause.Wrap(ctx, cause, p.name, "plugin call")
 	}
 
 	return &runner.Error{

@@ -53,8 +53,9 @@ func runEnvCLIStdin(t *testing.T, env map[string]string, stdin string, args ...s
 	var stdout, stderr bytes.Buffer
 
 	code := cli.New(&stdout, &stderr).
+		WithBitwardenInstaller(refuseInstall).
 		WithStdin(strings.NewReader(stdin)).
-		WithEnv(environ.Map(env)).
+		WithEnv(environ.Map(privateHome(t, env))).
 		Run(t.Context(), args)
 
 	return code, stderr.String()

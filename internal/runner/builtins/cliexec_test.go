@@ -38,8 +38,10 @@ const (
 	shimStderr = "warn"
 
 	// qwenTimeoutCode is the code every deadline case expects from the qwen
-	// runner the timeout tests drive.
-	qwenTimeoutCode = builtins.QwenName + ".timeout"
+	// runner the timeout tests drive, and qwenCanceledCode the one every cancel
+	// case expects.
+	qwenTimeoutCode  = builtins.QwenName + ".timeout"
+	qwenCanceledCode = builtins.QwenName + ".canceled"
 )
 
 // writeShim drops an executable script into dir and returns its path. Tests
@@ -347,10 +349,7 @@ func TestCLIDeadlineIsTransientTimeout(t *testing.T) {
 
 	_, err = cli.Execute(t.Context(), task)
 
-	classified, isClassified := errors.AsType[*runner.Error](err)
-	if !isClassified || classified.Class != runner.ClassTransient || classified.Code != qwenTimeoutCode {
-		t.Fatalf("error = %v, want transient qwen.timeout", err)
-	}
+	requireStopError(t, err, qwenTimeoutCode, runner.ClassTransient)
 
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("kill took %v, want prompt return", elapsed)
@@ -377,10 +376,28 @@ func TestCLIDeadlineAtStartIsTransientTimeout(t *testing.T) {
 
 	_, err = cli.Execute(t.Context(), task)
 
-	classified, isClassified := errors.AsType[*runner.Error](err)
-	if !isClassified || classified.Class != runner.ClassTransient || classified.Code != qwenTimeoutCode {
-		t.Fatalf("error = %v, want transient qwen.timeout", err)
+	requireStopError(t, err, qwenTimeoutCode, runner.ClassTransient)
+}
+
+// TestCLICancelBeforeStartSaysCanceled covers a cancel that lands before the
+// wrapper launches. The start path builds its own error, and a cancel there is
+// permanent like one mid-run, so no retry launches the wrapper again.
+func TestCLICancelBeforeStartSaysCanceled(t *testing.T) {
+	sleeper := writeShim(t, t.TempDir(), "sleeper", "exec sleep 30")
+
+	t.Parallel()
+
+	cli, err := builtins.NewCLI(builtins.QwenName, builtins.CLITool{Binary: sleeper}, nil)
+	if err != nil {
+		t.Fatalf("new cli: %v", err)
 	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = cli.Execute(ctx, cliTask())
+
+	requireStopError(t, err, qwenCanceledCode, runner.ClassPermanent)
 }
 
 func TestCLIStreamsChunks(t *testing.T) {

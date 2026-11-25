@@ -2,16 +2,19 @@
 
 package cli
 
-// The pinned Bitwarden CLI release and the four digests an install checks it
-// against: each platform's archive as published, and the single bw binary
-// inside that archive. Upstream publishes no checksum file for these assets, so
-// tools/bwpin downloads both archives and hashes them.
+// The pinned Bitwarden CLI release, the archive each platform downloads, and
+// the four digests an install checks: each archive as published, and the bw
+// binary inside it. Upstream publishes no checksum file, so tools/bwpin hashes
+// both archives itself. The names are recorded rather than derived, because
+// Bitwarden has renamed the archives between releases.
 const (
 	bwVersion = "2026.9.1"
 
+	bwLinuxArchive       = "bw-linux-2026.9.1.zip"
 	bwLinuxArchiveSHA256 = "84289eaf59d691f04242605112f21b00e8dba65acdedbc60dde001a2860f2097"
 	bwLinuxBinarySHA256  = "36a952f0632814b79ee4a125b3dacb85d11be20c8b63eb19ca42b686cc90e20b"
 
+	bwMacOSArchive       = "bw-macos-2026.9.1.zip"
 	bwMacOSArchiveSHA256 = "7996558e562a7e5d1ef167f625e4dfde0230fe87246e01caf647aff5501ca658"
 	bwMacOSBinarySHA256  = "1f505d93a52201b34e66b61d5b6f7eb60ef611755206564c2c397d739cbbeb6c"
 )

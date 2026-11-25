@@ -65,8 +65,19 @@ var (
 
 	// errNoBitwardenBinary reports a missing bw CLI on a platform this build
 	// pins no release for, where CairnOS has nothing of its own to fall back to.
-	errNoBitwardenBinary = errors.New("the bw CLI is not on PATH; " +
-		"install it from your package manager or from the Bitwarden releases page")
+	errNoBitwardenBinary = errors.New("no bw CLI is on PATH or at [secrets.bitwarden] cli_path; " +
+		"install it from your package manager or from the Bitwarden releases page, or set cli_path to it")
+
+	// errBWVersionUnread reports a bw whose --version answer could not be read
+	// as a version, and errBWVersionOlder one behind the pinned release. Either
+	// sends the lookup on to the next candidate.
+	errBWVersionUnread = errors.New("did not report a readable version")
+	errBWVersionOlder  = errors.New("is older than the pinned version")
+
+	// errCLIPathIsDir and errCLIPathNotExecutable say why a cli_path that
+	// names something is refused.
+	errCLIPathIsDir         = errors.New("it is a directory")
+	errCLIPathNotExecutable = errors.New("it has no execute permission")
 
 	// ErrBadInput reports a malformed or uncoercible --input flag value.
 	ErrBadInput = errors.New("bad --input value")

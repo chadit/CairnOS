@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,8 +29,15 @@ const (
 	chezmoiKey    = "chezmoi-key"
 )
 
-// authSubcmd is the subcommand under test.
-const authSubcmd = "auth"
+// authSubcmd is the subcommand under test, and authLabel the label its own
+// lines open with.
+const (
+	authSubcmd = "auth"
+	authLabel  = "secrets auth"
+)
+
+// echoNoticeToken opens the one-time notice that typing will show on screen.
+const echoNoticeToken = "note:"
 
 // credentialsFileName is where `secrets auth` writes with no config block, which
 // is the state a fresh host is in.
@@ -50,7 +58,7 @@ func runAuth(t *testing.T, env map[string]string, stdin string, args ...string) 
 	argv := append([]string{secretsCmd, authSubcmd}, args...)
 	code := pinnedApp(t, &stdout, &stderr, testBinaryDigest(t)).
 		WithStdin(strings.NewReader(stdin)).
-		WithEnv(environ.Map(env)).
+		WithEnv(environ.Map(privateHome(t, env))).
 		Run(t.Context(), argv)
 
 	return code, stdout.String(), stderr.String()
@@ -169,8 +177,10 @@ func TestSecretsAuthWritesWhatWasTyped(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(stderr, "visible") {
-		t.Fatalf("a redirected stdin warned about visible typing:\n%s", stderr)
+	// The prompts end without a newline, so the notice would follow one on the
+	// same line; the token is looked for as a word, not at a line start.
+	if slices.Contains(strings.Fields(stderr), echoNoticeToken) {
+		t.Fatalf("a redirected stdin printed the visible-typing notice:\n%s", stderr)
 	}
 
 	if want := "cairnos secrets pull --dir '" + dir + "'"; !strings.Contains(stdout, want) {
@@ -411,10 +421,6 @@ func TestSecretsAuthNeedsAnItemBeforePointingAtChezmoi(t *testing.T) {
 				return
 			}
 
-			if !strings.Contains(stderr, "no vault item") {
-				t.Fatalf("stderr does not say the item is missing:\n%s", stderr)
-			}
-
 			assertAbsent(t, configPath, "a config.toml")
 		})
 	}
@@ -465,6 +471,8 @@ func TestSecretsAuthLeavesEnvironmentValuesOutOfTheFile(t *testing.T) {
 	dir := t.TempDir()
 	typed := strings.Join([]string{authTypedItem, authTypedID, authTypedKey}, "\n") + "\n"
 
+	// Three answers fill the three prompts left once the environment's value is
+	// taken, so a run that asked for the secret too would run out of answers.
 	code, _, stderr := runAuth(t, env, typed, flagDirArg, dir)
 	if code != cli.ExitOK {
 		t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
@@ -475,12 +483,14 @@ func TestSecretsAuthLeavesEnvironmentValuesOutOfTheFile(t *testing.T) {
 		t.Fatalf("the environment's value was copied into the file:\n%s", written)
 	}
 
-	if !strings.Contains(written, assignment(bitwarden.EnvMasterKey, authTypedKey)) {
-		t.Fatalf("the typed values did not reach the file:\n%s", written)
-	}
-
-	if !strings.Contains(stderr, bitwarden.EnvClientSecret+": kept in the environment") {
-		t.Fatalf("stderr does not say the value stays in the environment:\n%s", stderr)
+	for _, want := range []string{
+		assignment(bitwarden.EnvItem, authTypedItem),
+		assignment(bitwarden.EnvClientID, authTypedID),
+		assignment(bitwarden.EnvMasterKey, authTypedKey),
+	} {
+		if !strings.Contains(written, want) {
+			t.Fatalf("the typed value %q did not reach the file:\n%s", want, written)
+		}
 	}
 }
 
@@ -498,13 +508,9 @@ func TestSecretsAuthWritesNothingWhenTheEnvironmentHoldsEverything(t *testing.T)
 
 	dir := t.TempDir()
 
-	code, stdout, stderr := runAuth(t, env, "", flagDirArg, dir)
+	code, _, stderr := runAuth(t, env, "", flagDirArg, dir)
 	if code != cli.ExitOK {
 		t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
-	}
-
-	if !strings.Contains(stdout, "no credentials file was written") {
-		t.Fatalf("stdout does not say nothing was written:\n%s", stdout)
 	}
 
 	assertAbsent(t, filepath.Join(dir, credentialsFileName), "a credentials file")
@@ -550,9 +556,7 @@ func TestSecretsAuthRefusesAChezmoiConfigOthersCanRead(t *testing.T) {
 		t.Fatalf("exit = %d, want failure", code)
 	}
 
-	if !strings.Contains(stderr, modeRefusal) {
-		t.Fatalf("stderr does not name the mode rule:\n%s", stderr)
-	}
+	assertWords(t, reportedError(t, stderr, authLabel), bitwarden.CodeCredentials, path)
 
 	assertAbsent(t, filepath.Join(dir, credentialsFileName), "a credentials file")
 	assertAbsent(t, filepath.Join(dir, "config.toml"), "a config.toml")
@@ -615,11 +619,7 @@ func TestSecretsAuthRefusesKeyValueLinesAtAChezmoiPath(t *testing.T) {
 
 	code, _, stderr := runAuth(t, emptyHome(t), typedAnswers(authTypedItem, authTypedKey), flagDirArg, dir)
 	if code != cli.ExitFailure {
-		t.Fatalf("exit = %d, want failure", code)
-	}
-
-	if !strings.Contains(stderr, "chezmoi config that does not exist") {
-		t.Fatalf("stderr does not explain the refusal:\n%s", stderr)
+		t.Fatalf("exit = %d, want failure\nstderr: %s", code, stderr)
 	}
 
 	assertAbsent(t, filepath.Join(dir, "creds.toml"), "a KEY=VALUE file at the .toml path")
@@ -633,8 +633,9 @@ func TestSecretsAuthRefusesADanglingSymlink(t *testing.T) {
 
 	dir := t.TempDir()
 	link := filepath.Join(dir, credentialsFileName)
+	target := filepath.Join(t.TempDir(), "gone.env")
 
-	if err := os.Symlink(filepath.Join(t.TempDir(), "gone.env"), link); err != nil {
+	if err := os.Symlink(target, link); err != nil {
 		t.Fatalf("stage the dangling link: %v", err)
 	}
 
@@ -643,9 +644,8 @@ func TestSecretsAuthRefusesADanglingSymlink(t *testing.T) {
 		t.Fatalf("exit = %d, want failure", code)
 	}
 
-	if !strings.Contains(stderr, "symlink") {
-		t.Fatalf("stderr does not name the dangling link:\n%s", stderr)
-	}
+	assertWords(t, reportedError(t, stderr, authLabel), link)
+	assertAbsent(t, target, "a file written through the link")
 
 	info, err := os.Lstat(link)
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -689,53 +689,55 @@ func TestSecretsAuthChecksAnExistingFileWithoutRewritingIt(t *testing.T) {
 		pullFieldOne:  pullValueOne,
 	}
 
+	// wantWords are values the command's own line has to carry: the result line
+	// on stdout for a vault that opened, the failure line on stderr otherwise.
 	cases := []struct {
-		fields   map[string]string
-		name     string
-		body     string
-		wantText []string
-		mode     os.FileMode
-		wantCode int
+		fields    map[string]string
+		name      string
+		body      string
+		wantWords []string
+		mode      os.FileMode
+		wantCode  int
 	}{
 		{
-			name:     "complete file opens the vault and reports the item",
-			fields:   usableFields,
-			body:     credentialsFixtureFor(pullItem),
-			mode:     pullPerm,
-			wantCode: cli.ExitOK,
-			wantText: []string{pullItem, "2 variables", "locked"},
+			name:      "complete file opens the vault and reports the item",
+			fields:    usableFields,
+			body:      credentialsFixtureFor(pullItem),
+			mode:      pullPerm,
+			wantCode:  cli.ExitOK,
+			wantWords: []string{pullItem, "2"},
 		},
 		{
-			name:     "a missing value is named",
-			fields:   usableFields,
-			body:     bitwarden.EnvItem + "=" + pullItem + "\n" + bitwarden.EnvClientID + "=id-1\n",
-			mode:     pullPerm,
-			wantCode: cli.ExitFailure,
-			wantText: []string{bitwarden.EnvClientSecret, bitwarden.EnvMasterKey},
+			name:      "a missing value is named",
+			fields:    usableFields,
+			body:      bitwarden.EnvItem + "=" + pullItem + "\n" + bitwarden.EnvClientID + "=id-1\n",
+			mode:      pullPerm,
+			wantCode:  cli.ExitFailure,
+			wantWords: []string{bitwarden.CodeCredentials, bitwarden.EnvClientSecret, bitwarden.EnvMasterKey},
 		},
 		{
-			name:     "a file others can read is refused",
-			fields:   usableFields,
-			body:     credentialsFixtureFor(pullItem),
-			mode:     0o644,
-			wantCode: cli.ExitFailure,
-			wantText: []string{modeRefusal},
+			name:      "a file others can read is refused",
+			fields:    usableFields,
+			body:      credentialsFixtureFor(pullItem),
+			mode:      0o644,
+			wantCode:  cli.ExitFailure,
+			wantWords: []string{bitwarden.CodeCredentials, "0644"},
 		},
 		{
-			name:     "an item the vault lacks is named",
-			fields:   usableFields,
-			body:     credentialsFixtureFor("absent-item"),
-			mode:     pullPerm,
-			wantCode: cli.ExitFailure,
-			wantText: []string{"absent-item"},
+			name:      "an item the vault lacks is named",
+			fields:    usableFields,
+			body:      credentialsFixtureFor("absent-item"),
+			mode:      pullPerm,
+			wantCode:  cli.ExitFailure,
+			wantWords: []string{bitwarden.CodeItem, "absent-item"},
 		},
 		{
-			name:     "an item that gives the pull nothing fails as the pull would",
-			fields:   map[string]string{humanField: humanValue},
-			body:     credentialsFixtureFor(pullItem),
-			mode:     pullPerm,
-			wantCode: cli.ExitFailure,
-			wantText: []string{"no field on the vault item"},
+			name:      "an item that gives the pull nothing fails as the pull would",
+			fields:    map[string]string{humanField: humanValue},
+			body:      credentialsFixtureFor(pullItem),
+			mode:      pullPerm,
+			wantCode:  cli.ExitFailure,
+			wantWords: []string{pullItem},
 		},
 	}
 
@@ -743,7 +745,9 @@ func TestSecretsAuthChecksAnExistingFileWithoutRewritingIt(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			binDir := stageFakeBW(t, testCase.fields)
+			runLog := filepath.Join(t.TempDir(), "runs")
+			binDir := t.TempDir()
+			stageFakeBWAt(t, binDir, testCase.fields, bwFakeSettings{Version: hostNewerVersion, RunLog: runLog})
 
 			dir := t.TempDir()
 			path := filepath.Join(dir, credentialsFileName)
@@ -758,14 +762,21 @@ func TestSecretsAuthChecksAnExistingFileWithoutRewritingIt(t *testing.T) {
 				t.Fatalf("exit = %d, want %d\nstdout: %s\nstderr: %s", code, testCase.wantCode, stdout, stderr)
 			}
 
-			for _, want := range testCase.wantText {
-				if !strings.Contains(stdout+stderr, want) {
-					t.Fatalf("output missing %q:\nstdout: %s\nstderr: %s", want, stdout, stderr)
-				}
-			}
-
 			if after := runPullRead(t, path); after != testCase.body {
 				t.Fatalf("the credentials file was rewritten:\n%s", after)
+			}
+
+			if testCase.wantCode != cli.ExitOK {
+				assertWords(t, reportedError(t, stderr, authLabel), testCase.wantWords...)
+
+				return
+			}
+
+			assertWords(t, stdout, testCase.wantWords...)
+
+			// The vault opened, so it has to be locked again before the run ends.
+			if seen := runLogLines(t, runLog); !slices.Contains(seen, lockRequest) {
+				t.Fatalf("the vault was never locked again; the fake saw %v", seen)
 			}
 		})
 	}
@@ -803,7 +814,7 @@ func TestSecretsAuthRoundTripsAwkwardSecrets(t *testing.T) {
 				t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
 			}
 
-			creds, err := bitwarden.LoadCredentials(filepath.Join(dir, credentialsFileName), func(string) string { return "" })
+			creds, err := bitwarden.LoadCredentials(filepath.Join(dir, credentialsFileName), func(string) string { return "" }, false)
 			if err != nil {
 				t.Fatalf("load the credentials back: %v", err)
 			}

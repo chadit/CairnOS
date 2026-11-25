@@ -1,6 +1,7 @@
 package builtins_test
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"os"
@@ -48,6 +49,7 @@ const (
 	codeNotConfigured = builtins.SandboxExecName + ".not_configured"
 	codeNoRuntime     = builtins.SandboxExecName + ".no_runtime"
 	codeTimeout       = builtins.SandboxExecName + ".timeout"
+	codeCanceled      = builtins.SandboxExecName + ".canceled"
 	codeExit          = builtins.SandboxExecName + ".exit"
 
 	// containerNamePattern is the injection-safe shape every generated name
@@ -618,10 +620,28 @@ func TestSandboxDeadlineAtStartIsTransientTimeout(t *testing.T) {
 
 	_, err = sandbox.Execute(t.Context(), task)
 
-	classified, isClassified := errors.AsType[*runner.Error](err)
-	if !isClassified || classified.Class != runner.ClassTransient || classified.Code != "sandbox_exec.timeout" {
-		t.Fatalf("error = %v, want transient sandbox_exec.timeout", err)
+	requireStopError(t, err, codeTimeout, runner.ClassTransient)
+}
+
+// TestSandboxCancelBeforeStartSaysCanceled covers a cancel that lands before the
+// runtime launches. The start path builds its own error, and a cancel there is
+// permanent like one mid-run, so no retry starts the container again.
+func TestSandboxCancelBeforeStartSaysCanceled(t *testing.T) {
+	dir, _ := stageRecordingStub(t)
+
+	t.Parallel()
+
+	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
+	if err != nil {
+		t.Fatalf("new sandbox: %v", err)
 	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = sandbox.Execute(ctx, sandboxTask())
+
+	requireStopError(t, err, codeCanceled, runner.ClassPermanent)
 }
 
 func TestSandboxExecuteCapsOutput(t *testing.T) {
@@ -695,6 +715,7 @@ func TestSandboxExecuteCancelKillsContainer(t *testing.T) {
   printf '%s\n' "$2" >> "` + killFile + `"
   exit 0
 fi
+if [ "$1" = "rm" ]; then exit 0; fi
 echo started
 exec sleep 30`
 	writeShim(t, dir, rtPodman, body)
@@ -708,10 +729,7 @@ exec sleep 30`
 
 	elapsed, err := executeCanceledOnFirstLine(t, sandbox, sandboxTask())
 
-	sbxErr := sandboxError(t, err)
-	if sbxErr.Class != runner.ClassTransient || sbxErr.Code != codeTimeout {
-		t.Fatalf("class/code = %v/%q, want transient %q", sbxErr.Class, sbxErr.Code, codeTimeout)
-	}
+	requireStopError(t, err, codeCanceled, runner.ClassPermanent)
 
 	if elapsed > 5*time.Second {
 		t.Fatalf("kill path took %v, want prompt return", elapsed)
@@ -723,6 +741,64 @@ exec sleep 30`
 	}
 
 	assertContainerName(t, killed[0])
+}
+
+// TestSandboxCancelRemovesAContainerThatNeverStarted covers a cancel that lands
+// after the runtime created the container but before it ran. kill refuses a
+// container that is not running, and --rm never fires for one that never ran,
+// so only the remove step clears it. The stub keeps a marker per created
+// container, and the cancel waits for that marker so it always meets one.
+func TestSandboxCancelRemovesAContainerThatNeverStarted(t *testing.T) {
+	dir := t.TempDir()
+	removedFile := filepath.Join(dir, "removed.txt")
+	body := `if [ "$1" = "kill" ]; then exit 1; fi
+if [ "$1" = "rm" ]; then
+  if [ -e "$0.$3" ]; then printf '%s\n' "$3" >> "` + removedFile + `"; fi
+  rm -f "$0.$3"
+  exit 0
+fi
+touch "$0.$4"
+: > "$0.created"
+exec sleep 30`
+	stub := writeShim(t, dir, rtPodman, body)
+
+	t.Parallel()
+
+	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
+	if err != nil {
+		t.Fatalf("new sandbox: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, oneShotBufferSize)
+
+	go func() {
+		_, runErr := sandbox.Execute(ctx, sandboxTask())
+		done <- runErr
+	}()
+
+	waitForFile(t, stub+".created")
+	cancel()
+
+	requireStopError(t, <-done, codeCanceled, runner.ClassPermanent)
+
+	removed := readLines(t, removedFile)
+	if len(removed) != 1 {
+		t.Fatalf("removed containers = %v, want the one the run created", removed)
+	}
+
+	assertContainerName(t, removed[0])
+
+	left, err := filepath.Glob(stub + ".cairnos-*")
+	if err != nil {
+		t.Fatalf("list containers: %v", err)
+	}
+
+	if len(left) != 0 {
+		t.Fatalf("containers left after the cancel: %v", left)
+	}
 }
 
 func TestSandboxConfigDecodeErrors(t *testing.T) {
