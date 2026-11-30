@@ -51,19 +51,19 @@ func TestCoreExpiresProposalWithoutExpirer(t *testing.T) {
 	rig.chat.ProposeOn(msgPropose)
 
 	out := &unmarkedOut{rec: bridgetest.NewOut(testMaxChars)}
-	propose := rig.message(msgPropose)
+	propose := rig.messageFrom(testSenderID, msgPropose)
 	propose.Out = out
 
 	rig.handle(t, propose)
 
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmExpired) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(testTransport, testIdentity, confirmExpired) == 1 })
 
 	calls := rig.chat.Confirms()
 	if len(calls) != 1 || calls[0].Approve {
 		t.Fatalf("confirm calls = %+v, want one deny from expiry", calls)
 	}
 
-	follow := rig.message(msgGo)
+	follow := rig.messageFrom(testSenderID, msgGo)
 	follow.Out = out
 
 	rig.handle(t, follow)

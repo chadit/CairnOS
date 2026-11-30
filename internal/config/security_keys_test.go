@@ -18,7 +18,7 @@ const allowedDomain = "example.com"
 func TestLoadSecurityKeyDefaults(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.toml"))
+	cfg, err := config.LoadWith(filepath.Join(t.TempDir(), "absent.toml"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -55,7 +55,7 @@ allowed_email_domains = ["example.com", "corp.example"]
 allowed_subjects = ["sub-123"]
 `
 
-	cfg, err := config.Load(writeConfig(t, securityTOML))
+	cfg, err := config.LoadWith(writeConfig(t, securityTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}

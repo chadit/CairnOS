@@ -40,7 +40,7 @@ func randomKey(t *testing.T) []byte {
 func newSealer(t *testing.T) *hive.AESSealer {
 	t.Helper()
 
-	sealer, err := hive.NewSealer(randomKey(t))
+	sealer, err := hive.NewRotatingSealer(randomKey(t))
 	if err != nil {
 		t.Fatalf("new sealer: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	sealer := newSealer(t)
 	tip := paramTuningTip()
 
-	sealed, err := sealer.Seal(tip)
+	sealed, err := sealer.Seal(&tip)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestSealedEnvelopeHidesTipFields(t *testing.T) {
 	sealer := newSealer(t)
 	tip := paramTuningTip()
 
-	sealed, err := sealer.Seal(tip)
+	sealed, err := sealer.Seal(&tip)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestSealedEnvelopeHidesTipFields(t *testing.T) {
 func TestOpenRejectsWrongKey(t *testing.T) {
 	t.Parallel()
 
-	sealed, err := newSealer(t).Seal(paramTuningTip())
+	sealed, err := newSealer(t).Seal(new(paramTuningTip()))
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
@@ -135,10 +135,10 @@ func TestOpenRejectsWrongKey(t *testing.T) {
 	}
 }
 
-func TestNewSealerRejectsWrongSizeKey(t *testing.T) {
+func TestNewRotatingSealerRejectsWrongSizeKey(t *testing.T) {
 	t.Parallel()
 
-	if _, err := hive.NewSealer(make([]byte, aesKeySize/2)); !errors.Is(err, hive.ErrKeyWrongSize) {
+	if _, err := hive.NewRotatingSealer(make([]byte, aesKeySize/2)); !errors.Is(err, hive.ErrKeyWrongSize) {
 		t.Errorf("short key = %v, want ErrKeyWrongSize", err)
 	}
 }
@@ -166,12 +166,12 @@ func TestSealerFromSecretResolvesBase64Key(t *testing.T) {
 	}
 
 	// A sealer built from the same key bytes opens what this one seals.
-	twin, err := hive.NewSealer(key)
+	twin, err := hive.NewRotatingSealer(key)
 	if err != nil {
 		t.Fatalf("twin sealer: %v", err)
 	}
 
-	sealed, err := sealer.Seal(paramTuningTip())
+	sealed, err := sealer.Seal(new(paramTuningTip()))
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestRotatingSealerOpensPreviousAndPrimaryKeys(t *testing.T) {
 	oldKey := randomKey(t)
 	newKey := randomKey(t)
 
-	oldSealer, err := hive.NewSealer(oldKey)
+	oldSealer, err := hive.NewRotatingSealer(oldKey)
 	if err != nil {
 		t.Fatalf("old sealer: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestRotatingSealerOpensPreviousAndPrimaryKeys(t *testing.T) {
 	}
 
 	// A tip another node sealed under the old key still opens during rotation.
-	oldEnvelope, err := oldSealer.Seal(paramTuningTip())
+	oldEnvelope, err := oldSealer.Seal(new(paramTuningTip()))
 	if err != nil {
 		t.Fatalf("seal under old key: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestRotatingSealerOpensPreviousAndPrimaryKeys(t *testing.T) {
 	}
 
 	// A tip the rotating sealer seals itself (under the new primary) opens too.
-	newEnvelope, err := ring.Seal(paramTuningTip())
+	newEnvelope, err := ring.Seal(new(paramTuningTip()))
 	if err != nil {
 		t.Fatalf("seal under new key: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestRotatingSealerOpensPreviousAndPrimaryKeys(t *testing.T) {
 
 	// A node that knows only the new key drops the old-key tip: the key id does
 	// not match, so it is never force-decrypted.
-	newOnly, err := hive.NewSealer(newKey)
+	newOnly, err := hive.NewRotatingSealer(newKey)
 	if err != nil {
 		t.Fatalf("new-only sealer: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestRotatingSealerRejectsUnknownKey(t *testing.T) {
 		t.Fatalf("rotating sealer: %v", err)
 	}
 
-	strangerEnvelope, err := newSealer(t).Seal(paramTuningTip())
+	strangerEnvelope, err := newSealer(t).Seal(new(paramTuningTip()))
 	if err != nil {
 		t.Fatalf("seal under stranger key: %v", err)
 	}
@@ -299,12 +299,12 @@ func TestRotatingSealerFromSecretResolvesBothKeys(t *testing.T) {
 		t.Fatalf("rotating sealer from secret: %v", err)
 	}
 
-	oldSealer, err := hive.NewSealer(oldKey)
+	oldSealer, err := hive.NewRotatingSealer(oldKey)
 	if err != nil {
 		t.Fatalf("old sealer: %v", err)
 	}
 
-	oldEnvelope, err := oldSealer.Seal(paramTuningTip())
+	oldEnvelope, err := oldSealer.Seal(new(paramTuningTip()))
 	if err != nil {
 		t.Fatalf("seal under old key: %v", err)
 	}
@@ -383,12 +383,12 @@ func TestPublishSealsTipBeforeSend(t *testing.T) {
 	mock := newSealedMock(t)
 	sealer := newSealer(t)
 
-	client, err := hive.NewHTTPClient(sealedConfig(mock.server.URL), mock.server.Client(), hive.WithSealer(sealer))
+	client, err := hive.NewHTTPClient(new(sealedConfig(mock.server.URL)), mock.server.Client(), hive.WithSealer(sealer))
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
 
-	if err := client.Publish(t.Context(), paramTuningTip(), 10); err != nil {
+	if err := client.Publish(t.Context(), new(paramTuningTip()), 10); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 
@@ -425,7 +425,7 @@ func TestSubscribeOpensSealedTips(t *testing.T) {
 	mock := newSealedMock(t)
 	sealer := newSealer(t)
 
-	sealed, err := sealer.Seal(hive.Tip{
+	sealed, err := sealer.Seal(&hive.Tip{
 		Kind:       store.SuggestionCaching,
 		Category:   hive.CategoryCodeGen,
 		RunnerType: hive.RunnerTypeOpenAI,
@@ -437,7 +437,7 @@ func TestSubscribeOpensSealedTips(t *testing.T) {
 
 	mock.getBody = mustServeTips(t, sealed)
 
-	client, err := hive.NewHTTPClient(sealedConfig(mock.server.URL), mock.server.Client(), hive.WithSealer(sealer))
+	client, err := hive.NewHTTPClient(new(sealedConfig(mock.server.URL)), mock.server.Client(), hive.WithSealer(sealer))
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestSubscribeDropsTipSealedWithOtherKey(t *testing.T) {
 
 	mock := newSealedMock(t)
 
-	otherKeySealed, err := newSealer(t).Seal(hive.Tip{
+	otherKeySealed, err := newSealer(t).Seal(&hive.Tip{
 		Kind:       store.SuggestionCaching,
 		Category:   hive.CategoryCodeGen,
 		RunnerType: hive.RunnerTypeOpenAI,
@@ -474,7 +474,7 @@ func TestSubscribeDropsTipSealedWithOtherKey(t *testing.T) {
 
 	mock.getBody = mustServeTips(t, otherKeySealed)
 
-	client, err := hive.NewHTTPClient(sealedConfig(mock.server.URL), mock.server.Client(), hive.WithSealer(newSealer(t)))
+	client, err := hive.NewHTTPClient(new(sealedConfig(mock.server.URL)), mock.server.Client(), hive.WithSealer(newSealer(t)))
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}

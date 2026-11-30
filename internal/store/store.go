@@ -1,7 +1,7 @@
-// Package store defines the durable state contract for runs and action results.
-// The engine depends only on this interface; SQLite implements it in the sqlite
-// subpackage, Postgres in the postgres subpackage, and tests use an in-memory
-// fake.
+// Package store defines the durable state contract for runs and action results
+// as narrow role interfaces, so each consumer depends only on the roles it
+// calls. SQLite implements every role in the sqlite subpackage, Postgres in the
+// postgres subpackage, and tests use in-memory fakes.
 package store
 
 import (
@@ -186,7 +186,7 @@ type WorkflowVersion struct {
 }
 
 // WorkflowVersionStore is the rollback slice of the store. Split out so the
-// autonomic applier depends on this narrow surface instead of all of Store.
+// autonomic applier depends on this narrow surface.
 type WorkflowVersionStore interface {
 	// SaveWorkflowVersion records one definition snapshot. A zero CreatedAt is
 	// stamped with the current time. Saving the same (hash, workflow) twice is
@@ -230,8 +230,7 @@ type PruneStats struct {
 }
 
 // SuggestionStore is the tuning-suggestion slice of the store, split out so the
-// tuning engine and its surfaces can depend on this narrow surface instead of
-// all of Store.
+// tuning engine and its surfaces can depend on this narrow surface.
 type SuggestionStore interface {
 	// SaveSuggestion persists one suggestion. A zero CreatedAt is stamped
 	// with the current time and an empty Status becomes open.
@@ -289,12 +288,6 @@ type ChatMessage struct {
 	Seq       int // 1-based position within the session
 }
 
-// ChatSessionFilter narrows ListSessions.
-type ChatSessionFilter struct {
-	// Limit caps the result count; zero means no cap.
-	Limit int
-}
-
 // ChatSearchQuery narrows SearchMessages.
 type ChatSearchQuery struct {
 	// Text is the full-text query. Empty returns no rows at the store;
@@ -306,12 +299,12 @@ type ChatSearchQuery struct {
 	SessionID string
 
 	// Limit caps the result count; zero means no cap, matching
-	// ChatSessionFilter.Limit and memory's SearchQuery.
+	// ListSessions' limit and memory's SearchQuery.
 	Limit int
 }
 
 // ChatStore is the conversation slice of the store, split out so the chat agent
-// and its API surface depend on this narrow surface instead of all of Store.
+// and its API surface depend on this narrow surface.
 // Every method is workspace-scoped through the request context the way runs
 // are, so one tenant never reads another's conversations.
 type ChatStore interface {
@@ -332,8 +325,9 @@ type ChatSessionStore interface {
 	GetSession(ctx context.Context, id string) (*ChatSession, error)
 
 	// ListSessions returns the request workspace's sessions, most-recently-
-	// updated first, narrowed by the filter.
-	ListSessions(ctx context.Context, filter ChatSessionFilter) ([]*ChatSession, error)
+	// updated first, at most limit of them when limit is positive and every
+	// session otherwise.
+	ListSessions(ctx context.Context, limit int) ([]*ChatSession, error)
 }
 
 // ChatMessageStore records and reads the messages inside a session. Messages
@@ -378,16 +372,32 @@ type BridgeSessionStore interface {
 	LookupBridgeSession(ctx context.Context, transport, chatKey string) (string, error)
 }
 
+// MessageThread names one remembered thread: the identity that posts, the
+// target it posts to, and the workflow's thread_key. Within a workspace the
+// three form the message_threads primary key, so bind and lookup take them as
+// one value and cannot swap them.
+type MessageThread struct {
+	Identity string
+	Target   string
+	Key      string
+}
+
+// String renders the thread as identity/target/key, the form both backends'
+// errors name it by.
+func (t MessageThread) String() string {
+	return t.Identity + "/" + t.Target + "/" + t.Key
+}
+
 // MessageThreadStore remembers the root post each message thread_key opened, so
 // a scheduled workflow keeps replying in one thread across runs and restarts.
 type MessageThreadStore interface {
-	// BindMessageThread upserts the root post id for (identity, target, key) in
-	// the request workspace, overwriting a root that went missing.
-	BindMessageThread(ctx context.Context, identity, target, key, rootID string) error
+	// BindMessageThread upserts the root post id for thread in the request
+	// workspace, overwriting a root that went missing.
+	BindMessageThread(ctx context.Context, thread MessageThread, rootID string) error
 
-	// LookupMessageThread returns the bound root post id, or
+	// LookupMessageThread returns the root post id bound to thread, or
 	// ErrMessageThreadNotFound when no post has opened that thread yet.
-	LookupMessageThread(ctx context.Context, identity, target, key string) (string, error)
+	LookupMessageThread(ctx context.Context, thread MessageThread) (string, error)
 }
 
 // ApprovalStatus is the decision state of a human-approval gate.
@@ -418,10 +428,19 @@ type Approval struct {
 	Comment     string
 }
 
+// Decision is a person's answer to one approval gate. DecideApproval takes it
+// beside the gate's (runID, actionName) key, which stays positional the way
+// GetApproval spells it. Comment is optional and may be empty.
+type Decision struct {
+	Status  ApprovalStatus
+	Actor   string
+	Comment string
+}
+
 // ApprovalStore is the human-approval slice of the store, split out so the
-// engine and the decision surfaces depend on this narrow surface instead of all
-// of Store. Every method is workspace-scoped the way runs are, so a decision or
-// read across the tenancy boundary reads as not-found.
+// engine and the decision surfaces depend on this narrow surface. Every method
+// is workspace-scoped the way runs are, so a decision or read across the
+// tenancy boundary reads as not-found.
 type ApprovalStore interface {
 	// CreateApproval records a new pending approval gate. A zero CreatedAt is
 	// stamped with the current time, an empty WorkspaceID becomes the request
@@ -437,15 +456,15 @@ type ApprovalStore interface {
 	// pick the single pending gate or to list the ambiguous ones.
 	ListPendingApprovals(ctx context.Context, runID string) ([]*Approval, error)
 
-	// DecideApproval moves a pending gate to approved or denied, recording the
-	// actor and comment and stamping decided_at. Deciding a gate that is missing
-	// in the request workspace, already decided, or owned by another tenant fails
-	// with ErrApprovalNotFound.
-	DecideApproval(ctx context.Context, runID, actionName string, status ApprovalStatus, actor, comment string) error
+	// DecideApproval moves a pending gate to the decision's status, recording
+	// its actor and comment and stamping decided_at. Deciding a gate that is
+	// missing in the request workspace, already decided, or owned by another
+	// tenant fails with ErrApprovalNotFound.
+	DecideApproval(ctx context.Context, runID, actionName string, decision Decision) error
 }
 
 // AgentStepStore is the transcript slice of the store, split out so the agent
-// loop can depend on this narrow surface instead of all of Store.
+// loop can depend on this narrow surface.
 type AgentStepStore interface {
 	// AppendAgentStep persists one agent-loop transcript step. The loop
 	// writes steps in order; (RunID, ActionName, Step) is unique.
@@ -455,11 +474,10 @@ type AgentStepStore interface {
 	ListAgentSteps(ctx context.Context, runID, actionName string) ([]*AgentStep, error)
 }
 
-// Store is the durable record of runs and action results. Implementations
-// must be safe for concurrent use; the engine writes from many goroutines.
-//
-//nolint:interfacebloat // Store is the deliberate aggregate of the whole persistence surface; consumers needing less depend on the narrow slices (AgentStepStore, SuggestionStore) instead
-type Store interface {
+// RunWriter records a run and its action rows as the engine executes it.
+// Implementations must be safe for concurrent use; the engine writes from many
+// goroutines.
+type RunWriter interface {
 	// CreateRun persists a new run in its initial state.
 	CreateRun(ctx context.Context, run *Run) error
 
@@ -467,49 +485,26 @@ type Store interface {
 	// on the first transition to running and FinishedAt on terminal states.
 	UpdateRunStatus(ctx context.Context, id string, status RunStatus, runErr *cairnerr.Error) error
 
+	// UpsertActionResult writes an action's current state. Called on every
+	// transition so a crash mid-run loses nothing already finished.
+	UpsertActionResult(ctx context.Context, result *ActionResult) error
+}
+
+// RunReader reads run history back. Every reader pairs a run lookup with that
+// run's action rows, so the two live in one role.
+type RunReader interface {
 	// GetRun fetches one run by id, including its terminal error if any.
 	GetRun(ctx context.Context, id string) (*Run, error)
 
 	// ListRuns returns runs newest-first, narrowed by the filter.
 	ListRuns(ctx context.Context, filter ListFilter) ([]*Run, error)
 
-	// UpsertActionResult writes an action's current state. Called on every
-	// transition so a crash mid-run loses nothing already finished.
-	UpsertActionResult(ctx context.Context, result *ActionResult) error
-
-	// AgentStepStore carries the agent-loop transcript methods.
-	AgentStepStore
-
-	// SuggestionStore carries the tuning-suggestion review methods.
-	SuggestionStore
-
-	// WorkflowVersionStore carries the rollback-snapshot methods
-	// auto-apply records before it edits a workflow file.
-	WorkflowVersionStore
-
-	// GovernanceStore carries the budget-spend, audit-log, and workflow-pause
-	// methods.
-	GovernanceStore
-
-	// ChatStore carries the conversation-session and message methods
-	// chat persists.
-	ChatStore
-
-	// ApprovalStore carries the human-approval gate methods the engine parks a
-	// run on and the decision surfaces resolve.
-	ApprovalStore
-
-	// BridgeSessionStore carries the messaging-bridge chat-to-session bindings
-	// the Telegram long-poll loop resolves per turn.
-	BridgeSessionStore
-
-	// MessageThreadStore carries the thread_key roots the message runner posts
-	// replies under.
-	MessageThreadStore
-
 	// ListActionResults returns every action row for a run.
 	ListActionResults(ctx context.Context, runID string) ([]*ActionResult, error)
+}
 
+// Maintainer is the upkeep a process runs outside any single run.
+type Maintainer interface {
 	// ReconcileInterrupted marks running actions of running runs as failed
 	// with engine.interrupted and finalizes those runs. Called once at
 	// startup; CairnOS never silently resumes a call it cannot prove alive.
@@ -517,7 +512,4 @@ type Store interface {
 
 	// Prune enforces retention and reports what it removed.
 	Prune(ctx context.Context, opts PruneOptions) (PruneStats, error)
-
-	// Close releases the underlying database.
-	Close() error
 }

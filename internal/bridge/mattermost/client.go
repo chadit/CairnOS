@@ -138,16 +138,11 @@ type Client struct {
 	mu sync.RWMutex
 }
 
-// NewClient validates the config and builds a client. It performs no I/O; the
-// identity and the server's limits are learned by Connect.
-func NewClient(cfg ClientConfig) (*Client, error) {
-	return NewClientOver(cfg, nil)
-}
-
-// NewClientOver is NewClient over a caller-supplied round tripper, which
-// carries both the REST calls and the socket upgrade. A nil transport keeps
-// the default one; a test hands over an in-memory transport so its suite opens
-// no loopback socket.
+// NewClientOver validates the config and builds a client over a caller-supplied
+// round tripper, which carries both the REST calls and the socket upgrade. It
+// performs no I/O; the identity and the server's limits are learned by Connect.
+// A nil transport keeps the default one; a test hands over an in-memory
+// transport so its suite opens no loopback socket.
 func NewClientOver(cfg ClientConfig, transport http.RoundTripper) (*Client, error) {
 	base, err := parseServerURL(cfg.URL, cfg.InsecureHTTP)
 	if err != nil {

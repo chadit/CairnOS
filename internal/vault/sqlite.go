@@ -13,6 +13,8 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // vaultSchema mirrors the run store's sqlite conventions: a workspace_id
@@ -114,7 +116,7 @@ func (s *SQLite) Put(ctx context.Context, doc *Document) (string, error) {
 		id = ulid.Make().String()
 	}
 
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -122,16 +124,18 @@ func (s *SQLite) Put(ctx context.Context, doc *Document) (string, error) {
 	}
 	defer rollback(tx)
 
-	createdAt, err := putCreatedAt(ctx, tx, id, workspace, doc.CreatedAt)
+	write := docWrite{tx: tx, id: id, workspace: workspace}
+
+	createdAt, err := write.createdAt(ctx, doc.CreatedAt)
 	if err != nil {
 		return "", err
 	}
 
-	if err := upsertDocument(ctx, tx, id, workspace, doc, createdAt); err != nil {
+	if err := write.upsertDocument(ctx, doc, createdAt); err != nil {
 		return "", err
 	}
 
-	if err := rewriteLinks(ctx, tx, id, workspace, doc.Links); err != nil {
+	if err := write.rewriteLinks(ctx, doc.Links); err != nil {
 		return "", err
 	}
 
@@ -142,24 +146,32 @@ func (s *SQLite) Put(ctx context.Context, doc *Document) (string, error) {
 	return id, nil
 }
 
-// putCreatedAt picks the created_at to store: the document's own value when
+// docWrite is one Put's write: the transaction it runs in and the document id
+// and workspace that key every row it touches.
+type docWrite struct {
+	tx        *sql.Tx
+	id        string
+	workspace string
+}
+
+// createdAt picks the created_at to store: the document's own value when
 // set, the existing row's value when overwriting (so an edit does not reset
 // age), and now for a fresh document.
-func putCreatedAt(ctx context.Context, tx *sql.Tx, id, workspace string, declared time.Time) (time.Time, error) {
+func (w docWrite) createdAt(ctx context.Context, declared time.Time) (time.Time, error) {
 	if !declared.IsZero() {
 		return declared, nil
 	}
 
 	var existing sql.NullTime
 
-	row := tx.QueryRowContext(ctx,
-		"SELECT created_at FROM documents WHERE id = ? AND workspace_id = ?", id, workspace)
+	row := w.tx.QueryRowContext(ctx,
+		"SELECT created_at FROM documents WHERE id = ? AND workspace_id = ?", w.id, w.workspace)
 
 	switch err := row.Scan(&existing); {
 	case errors.Is(err, sql.ErrNoRows):
 		return time.Now(), nil
 	case err != nil:
-		return time.Time{}, fmt.Errorf("read existing created_at for %s: %w", id, err)
+		return time.Time{}, fmt.Errorf("read existing created_at for %s: %w", w.id, err)
 	default:
 		return existing.Time, nil
 	}
@@ -167,21 +179,21 @@ func putCreatedAt(ctx context.Context, tx *sql.Tx, id, workspace string, declare
 
 // upsertDocument writes the document row, replacing an existing id in place so
 // Put doubles as an update. updated_at is always now.
-func upsertDocument(ctx context.Context, tx *sql.Tx, id, workspace string, doc *Document, createdAt time.Time) error {
+func (w docWrite) upsertDocument(ctx context.Context, doc *Document, createdAt time.Time) error {
 	tags, err := marshalTags(doc.Tags)
 	if err != nil {
 		return err
 	}
 
-	_, err = tx.ExecContext(ctx,
+	_, err = w.tx.ExecContext(ctx,
 		`INSERT INTO documents (id, workspace_id, title, body, tags_json, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		     title = excluded.title, body = excluded.body, tags_json = excluded.tags_json,
 		     updated_at = excluded.updated_at`,
-		id, workspace, doc.Title, doc.Body, tags, storedTime(createdAt), storedTime(time.Now()))
+		w.id, w.workspace, doc.Title, doc.Body, tags, storedTime(createdAt), storedTime(time.Now()))
 	if err != nil {
-		return fmt.Errorf("upsert document %s: %w", id, err)
+		return fmt.Errorf("upsert document %s: %w", w.id, err)
 	}
 
 	return nil
@@ -192,21 +204,21 @@ func upsertDocument(ctx context.Context, tx *sql.Tx, id, workspace string, doc *
 // transaction keeps the links table consistent with the document's Links
 // field, which is what backlink derivation reads in reverse. The single
 // multi-row INSERT avoids a per-link round trip (the N+1 the linter flags).
-func rewriteLinks(ctx context.Context, tx *sql.Tx, id, workspace string, links []string) error {
-	if _, err := tx.ExecContext(ctx,
-		"DELETE FROM document_links WHERE doc_id = ? AND workspace_id = ?", id, workspace); err != nil {
-		return fmt.Errorf("clear links for %s: %w", id, err)
+func (w docWrite) rewriteLinks(ctx context.Context, links []string) error {
+	if _, err := w.tx.ExecContext(ctx,
+		"DELETE FROM document_links WHERE doc_id = ? AND workspace_id = ?", w.id, w.workspace); err != nil {
+		return fmt.Errorf("clear links for %s: %w", w.id, err)
 	}
 
-	targets := dedupeLinks(links, id)
+	targets := dedupeLinks(links, w.id)
 	if len(targets) == 0 {
 		return nil
 	}
 
-	query, args := buildLinkInsert(id, workspace, targets)
+	query, args := buildLinkInsert(w.id, w.workspace, targets)
 
-	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-		return fmt.Errorf("insert links for %s: %w", id, err)
+	if _, err := w.tx.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("insert links for %s: %w", w.id, err)
 	}
 
 	return nil
@@ -236,7 +248,7 @@ func buildLinkInsert(id, workspace string, targets []string) (string, []any) {
 // Get fetches one document by id within the request workspace and populates
 // its derived Backlinks. A document in another workspace reads as not-found.
 func (s *SQLite) Get(ctx context.Context, id string) (Document, error) {
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
 	row := s.db.QueryRowContext(ctx,
 		"SELECT "+docColumns+" FROM documents WHERE id = ? AND workspace_id = ?", id, workspace)
@@ -268,7 +280,7 @@ func (s *SQLite) Get(ctx context.Context, id string) (Document, error) {
 // document in another workspace is invisible, so the delete reports not-found
 // rather than crossing tenants.
 func (s *SQLite) Delete(ctx context.Context, id string) error {
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -308,7 +320,7 @@ func (s *SQLite) List(ctx context.Context, limit int) ([]Document, error) {
 		 WHERE workspace_id = ?
 		 ORDER BY created_at DESC, id DESC
 		 LIMIT ?`,
-		workspaceFromContext(ctx), limitOrAll(limit))
+		store.WorkspaceFromContext(ctx), limitOrAll(limit))
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}
@@ -447,7 +459,7 @@ func scanDocument(row rowScanner) (Document, error) {
 
 	err := row.Scan(&doc.ID, &doc.Title, &doc.Body, &tags, &createdAt, &updatedAt)
 	if err != nil {
-		return Document{}, err //nolint:wrapcheck // callers wrap with their operation and id
+		return Document{}, fmt.Errorf("scan document: %w", err)
 	}
 
 	if err := json.Unmarshal([]byte(tags), &doc.Tags); err != nil {
@@ -475,7 +487,7 @@ func collectDocuments(rows *sql.Rows) ([]Document, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan documents: %w", err)
 	}
 
 	return docs, nil
@@ -496,7 +508,7 @@ func collectIDs(rows *sql.Rows) ([]string, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan ids: %w", err)
 	}
 
 	return ids, nil

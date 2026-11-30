@@ -41,9 +41,8 @@ const (
 	// since the test drains the channel only after ExecuteStream returns.
 	streamChunkBufferSize = 16
 
-	// wordCanceled and wordTimedOut are the tokens a stopped run's message carries,
-	// so a reader can tell a cancel from a timeout.
-	wordCanceled = "canceled"
+	// wordTimedOut is the token the message of a run past its own deadline
+	// carries.
 	wordTimedOut = "timed out"
 
 	// caseCanceled and caseTimedOut name the two rows the cancel and timeout
@@ -52,11 +51,10 @@ const (
 	caseTimedOut = "past its deadline"
 )
 
-// requireStopError fails unless err is the runner error for a call that a
-// cancel or a deadline ended: the wanted code and class, and a message naming
-// the same ending as the code, wordCanceled for a .canceled code and
-// wordTimedOut for a .timeout one, and not the other.
-func requireStopError(t *testing.T, err error, wantCode string, wantClass runner.ErrorClass) {
+// requireTimeoutError fails unless err is the runner error for a run its own
+// deadline ended: the wanted code and class, and a message that says it timed
+// out.
+func requireTimeoutError(t *testing.T, err error, wantCode string, wantClass runner.ErrorClass) {
 	t.Helper()
 
 	classified, isClassified := errors.AsType[*runner.Error](err)
@@ -68,30 +66,75 @@ func requireStopError(t *testing.T, err error, wantCode string, wantClass runner
 		t.Fatalf("code/class = %q/%v, want %q/%v", classified.Code, classified.Class, wantCode, wantClass)
 	}
 
-	token, other := wordTimedOut, wordCanceled
-	if strings.HasSuffix(wantCode, ".canceled") {
-		token, other = wordCanceled, wordTimedOut
-	}
-
-	if !strings.Contains(classified.Message, token) || strings.Contains(classified.Message, other) {
-		t.Fatalf("message = %q, want it to say %q and not %q", classified.Message, token, other)
+	if !strings.Contains(classified.Message, wordTimedOut) {
+		t.Fatalf("message = %q, want it to say %q", classified.Message, wordTimedOut)
 	}
 }
 
-// stopCase is one way a call can end before it finishes, with the code and
-// class the runner has to report for it.
+// requireUnclassified fails unless err is a failure with no runner.Error in its
+// chain, so every reader applies the permanent default to it.
+func requireUnclassified(t *testing.T, err error) {
+	t.Helper()
+
+	// AsType answers false for a nil err, so only this check fails one.
+	if err == nil {
+		t.Fatal("error = nil, want the call to fail")
+	}
+
+	classified, isClassified := errors.AsType[*runner.Error](err)
+	if isClassified {
+		t.Fatalf("error %v carries runner code %q, want no classification", err, classified.Code)
+	}
+}
+
+// requireCallerStop fails unless err is what a runner returns for a call its
+// caller ended: unclassified, because the caller already knows why it ended the
+// call, with the caller's context error, cause, reachable through errors.Is.
+func requireCallerStop(t *testing.T, err, cause error) {
+	t.Helper()
+
+	requireUnclassified(t, err)
+
+	if !errors.Is(err, cause) {
+		t.Fatalf("errors.Is(%v, %v) = false, want the caller's context error kept", err, cause)
+	}
+}
+
+// secretPath and secretQuery stand in for a credential that a webhook or API
+// address carries in its path or its query, under the secretQueryKey parameter.
+const (
+	secretPath     = "SECRETPATHMARKER"
+	secretQuery    = "SECRETQUERYMARKER"
+	secretQueryKey = "token"
+)
+
+// requireOmitsAddressSecrets fails if err's text prints either marker, since a
+// runner's error text reaches span status, step logs and chat text. The
+// question is what the text prints, which errors.Is cannot answer.
+func requireOmitsAddressSecrets(t *testing.T, err error) {
+	t.Helper()
+
+	text := err.Error()
+
+	for _, marker := range []string{secretPath, secretQuery} {
+		if strings.Contains(text, marker) {
+			t.Fatalf("error %q prints %s from the request address", text, marker)
+		}
+	}
+}
+
+// stopCase is one way a caller can end a call before it finishes, and the
+// context error that ends it.
 type stopCase struct {
-	name      string
-	token     string
-	wantCode  string
-	wantClass runner.ErrorClass
+	cause error
+	name  string
 }
 
-// stopCases lists a cancel and a passed deadline for the runner named name.
-func stopCases(name string) []stopCase {
+// stopCases lists a cancel and a passed deadline.
+func stopCases() []stopCase {
 	return []stopCase{
-		{name: caseCanceled, token: wordCanceled, wantCode: name + ".canceled", wantClass: runner.ClassPermanent},
-		{name: caseTimedOut, token: wordTimedOut, wantCode: name + ".timeout", wantClass: runner.ClassTransient},
+		{name: caseCanceled, cause: context.Canceled},
+		{name: caseTimedOut, cause: context.DeadlineExceeded},
 	}
 }
 
@@ -184,16 +227,12 @@ func signalArrival(arrived chan<- struct{}) {
 	}
 }
 
-// stopStalledCall runs execute and, once arrived reports, ends its context the
-// way token names: as canceled for wordCanceled and as past its deadline for
-// wordTimedOut. It returns the call's error.
-func stopStalledCall(t *testing.T, token string, arrived <-chan struct{}, execute func(context.Context) error) error {
+// stopStalledCall runs execute and, once arrived reports, ends its context with
+// cause as the context's error. It returns the call's error.
+func stopStalledCall(t *testing.T, cause error, arrived <-chan struct{}, execute func(context.Context) error) error {
 	t.Helper()
 
-	ended := &handEnded{done: make(chan struct{}), err: context.Canceled}
-	if token == wordTimedOut {
-		ended.err = context.DeadlineExceeded
-	}
+	ended := &handEnded{done: make(chan struct{}), err: cause}
 
 	var once sync.Once
 
@@ -328,9 +367,8 @@ func TestMockDelayHonorsCancellation(t *testing.T) {
 	start := time.Now()
 
 	_, err := mock.Execute(ctx, task)
-	if err == nil {
-		t.Fatal("execute survived cancellation")
-	}
+
+	requireCallerStop(t, err, context.DeadlineExceeded)
 
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("cancellation took %v, want prompt return", elapsed)
@@ -401,15 +439,20 @@ func TestLocalFnDefersUnresolvedFnReference(t *testing.T) {
 	}
 }
 
-func TestLocalFnKeepsClassifiedErrors(t *testing.T) {
+// TestLocalFnPassesFunctionErrorsThrough covers a function's own failure. A
+// classified one keeps its class and code through the chain, and a plain one
+// stays unclassified with the function's error still reachable.
+func TestLocalFnPassesFunctionErrorsThrough(t *testing.T) {
 	t.Parallel()
+
+	errPlain := errors.New("plain failure")
 
 	funcs := map[string]builtins.Func{
 		actionFlaky: func(_ context.Context, _ *runner.Task) (any, error) {
 			return nil, runner.NewError(runner.ClassTransient, "flaky.blip", "try again")
 		},
 		fnBroken: func(_ context.Context, _ *runner.Task) (any, error) {
-			return nil, errors.New("plain failure")
+			return nil, errPlain
 		},
 	}
 
@@ -421,8 +464,8 @@ func TestLocalFnKeepsClassifiedErrors(t *testing.T) {
 	})
 
 	transientErr, isClassified := errors.AsType[*runner.Error](err)
-	if !isClassified || transientErr.Class != runner.ClassTransient {
-		t.Fatalf("classified error lost its class: %v", err)
+	if !isClassified || transientErr.Class != runner.ClassTransient || transientErr.Code != "flaky.blip" {
+		t.Fatalf("classified error lost its class or code: %v", err)
 	}
 
 	_, err = localFn.Execute(t.Context(), &runner.Task{
@@ -430,9 +473,10 @@ func TestLocalFnKeepsClassifiedErrors(t *testing.T) {
 		Params: map[string]any{paramFn: fnBroken}, Resolved: true,
 	})
 
-	permanentErr, isWrapped := errors.AsType[*runner.Error](err)
-	if !isWrapped || permanentErr.Class != runner.ClassPermanent {
-		t.Fatalf("plain error not marked permanent: %v", err)
+	requireUnclassified(t, err)
+
+	if !errors.Is(err, errPlain) {
+		t.Fatalf("errors.Is(%v, the function's error) = false, want it kept", err)
 	}
 }
 

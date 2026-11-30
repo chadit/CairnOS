@@ -8,7 +8,6 @@ import (
 
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/store/sqlite"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -245,7 +244,7 @@ func TestSuggestionsApproveUnknownID(t *testing.T) {
 
 	home := initDir(t)
 
-	code, _, stderr := runCLI(t, suggestionsCmd, "approve", sqlite.NewID(), flagDirArg, home)
+	code, _, stderr := runCLI(t, suggestionsCmd, "approve", store.NewID(), flagDirArg, home)
 	if code != cli.ExitFailure {
 		t.Fatalf("approve of a missing id exited %d, want failure", code)
 	}

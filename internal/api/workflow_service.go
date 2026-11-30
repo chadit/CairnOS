@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -44,7 +45,9 @@ const resumeAckStatus = "resuming"
 type workflowService struct {
 	cairnosv1.UnimplementedWorkflowServiceServer
 
-	store         store.Store
+	runs          store.RunReader
+	approvals     store.ApprovalStore
+	versions      store.WorkflowVersionStore
 	authenticator Authenticator
 	manager       *Manager
 	logger        *slog.Logger
@@ -61,12 +64,12 @@ func (s *workflowService) RunWorkflow(req *cairnosv1.RunWorkflowRequest, stream 
 		return err
 	}
 
-	handle, err := s.manager.StartRun(stream.Context(), flow, req.GetInputs().AsMap(), true, triggerAPI)
+	handle, err := s.manager.StreamRun(stream.Context(), flow, req.GetInputs().AsMap(), triggerAPI)
 	if err != nil {
-		return canonicalStatus(err)
+		return CanonicalStatus(err)
 	}
 
-	if err := s.forwardEvents(handle, stream); err != nil {
+	if err := ForwardEvents(handle, stream, protoEvent, "run event"); err != nil {
 		return err
 	}
 
@@ -75,14 +78,14 @@ func (s *workflowService) RunWorkflow(req *cairnosv1.RunWorkflowRequest, stream 
 
 // GetRun fetches one run and its action results.
 func (s *workflowService) GetRun(ctx context.Context, req *cairnosv1.GetRunRequest) (*cairnosv1.GetRunResponse, error) {
-	run, err := s.store.GetRun(ctx, req.GetRunId())
+	run, err := s.runs.GetRun(ctx, req.GetRunId())
 	if err != nil {
-		return nil, runLookupStatus(req.GetRunId(), err)
+		return nil, RunLookupStatus(req.GetRunId(), err)
 	}
 
-	results, err := s.store.ListActionResults(ctx, run.ID)
+	results, err := s.runs.ListActionResults(ctx, run.ID)
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	actions := make([]*cairnosv1.ActionResult, 0, len(results))
@@ -100,13 +103,13 @@ func (s *workflowService) ListRuns(ctx context.Context, req *cairnosv1.ListRunsR
 		limit = defaultListLimit
 	}
 
-	runs, err := s.store.ListRuns(ctx, store.ListFilter{
+	runs, err := s.runs.ListRuns(ctx, store.ListFilter{
 		WorkflowName: req.GetWorkflow(),
 		Status:       store.RunStatus(req.GetStatus()),
 		Limit:        limit,
 	})
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	out := make([]*cairnosv1.Run, 0, len(runs))
@@ -127,9 +130,9 @@ func (s *workflowService) CancelRun(ctx context.Context, req *cairnosv1.CancelRu
 		return &cairnosv1.CancelRunResponse{RunId: runID, Status: cancelAckStatus}, nil
 	}
 
-	run, err := s.store.GetRun(ctx, runID)
+	run, err := s.runs.GetRun(ctx, runID)
 	if err != nil {
-		return nil, runLookupStatus(runID, err)
+		return nil, RunLookupStatus(runID, err)
 	}
 
 	if run.Status == store.RunSucceeded || run.Status == store.RunFailed || run.Status == store.RunCanceled {
@@ -149,14 +152,14 @@ func (s *workflowService) CancelRun(ctx context.Context, req *cairnosv1.CancelRu
 func (s *workflowService) ReplayRun(req *cairnosv1.ReplayRunRequest, stream cairnosv1.WorkflowService_ReplayRunServer) error {
 	ctx := stream.Context()
 
-	prior, err := s.store.GetRun(ctx, req.GetRunId())
+	prior, err := s.runs.GetRun(ctx, req.GetRunId())
 	if err != nil {
-		return runLookupStatus(req.GetRunId(), err)
+		return RunLookupStatus(req.GetRunId(), err)
 	}
 
-	results, err := s.store.ListActionResults(ctx, prior.ID)
+	results, err := s.runs.ListActionResults(ctx, prior.ID)
 	if err != nil {
-		return canonicalStatus(err)
+		return CanonicalStatus(err)
 	}
 
 	flow, err := NewWorkflowResolver(s.workflowsDir, s.logger).Resolve(prior.WorkflowName)
@@ -172,10 +175,10 @@ func (s *workflowService) ReplayRun(req *cairnosv1.ReplayRunRequest, stream cair
 
 	handle, err := s.manager.StartReplay(ctx, prior, results, flow)
 	if err != nil {
-		return canonicalStatus(err)
+		return CanonicalStatus(err)
 	}
 
-	if err := s.forwardEvents(handle, stream); err != nil {
+	if err := ForwardEvents(handle, stream, protoEvent, "run event"); err != nil {
 		return err
 	}
 
@@ -188,7 +191,7 @@ func (s *workflowService) ReplayRun(req *cairnosv1.ReplayRunRequest, stream cair
 // good, and "no, here is why" answers that question.
 func (s *workflowService) ValidateWorkflow(ctx context.Context, req *cairnosv1.ValidateWorkflowRequest) (*cairnosv1.ValidateWorkflowResponse, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	_, err := workflow.ParseInDir(req.GetToml(), s.workflowsDir)
@@ -198,7 +201,7 @@ func (s *workflowService) ValidateWorkflow(ctx context.Context, req *cairnosv1.V
 
 	list, isList := errors.AsType[cairnerr.Errors](err)
 	if !isList {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	problems := make([]*cairnosv1.Error, 0, len(list))
@@ -235,7 +238,7 @@ func (s *workflowService) SaveWorkflow(ctx context.Context, req *cairnosv1.SaveW
 	// response reports.
 	saved, err := workflow.Load(path)
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	return &cairnosv1.SaveWorkflowResponse{
@@ -252,9 +255,9 @@ func (s *workflowService) SaveWorkflow(ctx context.Context, req *cairnosv1.SaveW
 // written, so nothing strands a decided gate on a held run. A foreign run is
 // not-found, never forbidden.
 func (s *workflowService) ApproveRun(ctx context.Context, req *cairnosv1.ApproveRunRequest) (*cairnosv1.ApproveRunResponse, error) {
-	held, err := s.store.GetRun(ctx, req.GetRunId())
+	held, err := s.runs.GetRun(ctx, req.GetRunId())
 	if err != nil {
-		return nil, runLookupStatus(req.GetRunId(), err)
+		return nil, RunLookupStatus(req.GetRunId(), err)
 	}
 
 	// A run that already finished can still own a pending gate: when a
@@ -271,9 +274,9 @@ func (s *workflowService) ApproveRun(ctx context.Context, req *cairnosv1.Approve
 		return nil, err
 	}
 
-	results, err := s.store.ListActionResults(ctx, held.ID)
+	results, err := s.runs.ListActionResults(ctx, held.ID)
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	flow, err := NewWorkflowResolver(s.workflowsDir, s.logger).Resolve(held.WorkflowName)
@@ -281,17 +284,17 @@ func (s *workflowService) ApproveRun(ctx context.Context, req *cairnosv1.Approve
 		return nil, err
 	}
 
-	decision := store.ApprovalApproved
+	approvalStatus := store.ApprovalApproved
 	if !req.GetApprove() {
-		decision = store.ApprovalDenied
+		approvalStatus = store.ApprovalDenied
 	}
 
 	actor := actorFromContext(ctx, s.authenticator)
-	if err := s.store.DecideApproval(ctx, held.ID, actionName, decision, actor, req.GetComment()); err != nil {
+	if err := s.approvals.DecideApproval(ctx, held.ID, actionName, store.Decision{Status: approvalStatus, Actor: actor, Comment: req.GetComment()}); err != nil {
 		return nil, approvalDecisionStatus(held.ID, actionName, err)
 	}
 
-	if err := s.startResume(ctx, held, results, flow, actionName); err != nil {
+	if err := s.startResume(ctx, decidedRun{held: held, results: results, flow: flow, actionName: actionName}); err != nil {
 		return nil, err
 	}
 
@@ -312,9 +315,9 @@ func (s *workflowService) resolveApprovalAction(ctx context.Context, runID, acti
 		return actionName, nil
 	}
 
-	pending, err := s.store.ListPendingApprovals(ctx, runID)
+	pending, err := s.approvals.ListPendingApprovals(ctx, runID)
 	if err != nil {
-		return "", canonicalStatus(err)
+		return "", CanonicalStatus(err)
 	}
 
 	switch len(pending) {
@@ -330,23 +333,32 @@ func (s *workflowService) resolveApprovalAction(ctx context.Context, runID, acti
 	}
 }
 
+// decidedRun is a held run whose approval was just decided: the run and its
+// action results, the workflow it runs, and the gate the decision settled.
+type decidedRun struct {
+	held       *store.Run
+	flow       *workflow.Workflow
+	actionName string
+	results    []*store.ActionResult
+}
+
 // startResume hands the decided run to the manager and drains its outcome in
 // the background so an unattended resume failure still lands in the log. A
 // run the manager is already driving is a success here, not an error: the
 // decision is recorded, and resumeAfterRelease settles it if the active loop
 // parked without reading it.
-func (s *workflowService) startResume(ctx context.Context, held *store.Run, results []*store.ActionResult,
-	flow *workflow.Workflow, actionName string,
-) error {
-	handle, err := s.manager.StartResume(ctx, held, results, flow)
+func (s *workflowService) startResume(ctx context.Context, run decidedRun) error {
+	held := run.held
+
+	handle, err := s.manager.StartResume(ctx, held, run.results, run.flow)
 	if errors.Is(err, ErrRunActive) {
-		go s.resumeAfterRelease(context.WithoutCancel(ctx), held.ID, actionName, flow)
+		go s.resumeAfterRelease(context.WithoutCancel(ctx), held.ID, run.actionName, run.flow)
 
 		return nil
 	}
 
 	if err != nil {
-		return canonicalStatus(err)
+		return CanonicalStatus(err)
 	}
 
 	go func() {
@@ -376,14 +388,14 @@ func (s *workflowService) resumeAfterRelease(ctx context.Context, runID, actionN
 		return
 	}
 
-	held, err := s.store.GetRun(ctx, runID)
+	held, err := s.runs.GetRun(ctx, runID)
 	if err != nil {
 		s.logger.Error("reread run after its active loop released it", "run_id", runID, "error", err)
 
 		return
 	}
 
-	results, err := s.store.ListActionResults(ctx, runID)
+	results, err := s.runs.ListActionResults(ctx, runID)
 	if err != nil {
 		s.logger.Error("reread action results after the active loop released the run", "run_id", runID, "error", err)
 
@@ -394,7 +406,7 @@ func (s *workflowService) resumeAfterRelease(ctx context.Context, runID, actionN
 		return
 	}
 
-	if err := s.startResume(ctx, held, results, flow, actionName); err != nil {
+	if err := s.startResume(ctx, decidedRun{held: held, results: results, flow: flow, actionName: actionName}); err != nil {
 		s.logger.Error("resume a decision the active loop parked past", "run_id", runID, "error", err)
 	}
 }
@@ -468,12 +480,12 @@ func (s *workflowService) captureRollbackPoint(ctx context.Context, name string)
 
 	// Saving the same (hash, workflow) twice is a store-level no-op, so
 	// re-saving identical bytes is safe (the applier's captureVersion shape).
-	if err := s.store.SaveWorkflowVersion(ctx, &store.WorkflowVersion{
+	if err := s.versions.SaveWorkflowVersion(ctx, &store.WorkflowVersion{
 		Hash:           priorFlow.Hash,
 		WorkflowName:   name,
 		DefinitionTOML: string(priorBytes),
 	}); err != nil {
-		return "", "", false, canonicalStatus(err)
+		return "", "", false, CanonicalStatus(err)
 	}
 
 	return path, priorFlow.Hash, false, nil
@@ -487,7 +499,7 @@ func (s *workflowService) captureRollbackPoint(ctx context.Context, name string)
 func (s *workflowService) parseNamedDefinition(toml []byte, name string) (*workflow.Workflow, error) {
 	flow, err := workflow.ParseInDir(toml, s.workflowsDir)
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	if flow.Name != name {
@@ -498,20 +510,21 @@ func (s *workflowService) parseNamedDefinition(toml []byte, name string) (*workf
 	return flow, nil
 }
 
-// forwardEvents relays run_started and action transitions until the manager
-// closes the channel. The terminal event is composed by sendFinished from
-// the run record instead, so a dropped hook event can never truncate the
-// stream's ending.
-func (*workflowService) forwardEvents(handle *RunHandle, stream cairnosv1.WorkflowService_RunWorkflowServer) error {
+// ForwardEvents relays a watched run's started and action events to stream,
+// each converted by toMessage, until the manager closes the channel. The
+// terminal event is skipped because the caller composes it from the run record,
+// so a dropped hook event can never truncate the stream's ending. kind names
+// the message in a send failure.
+func ForwardEvents[T any](handle *RunHandle, stream grpc.ServerStreamingServer[T], toMessage func(*engine.Event) *T, kind string) error {
 	for evt := range handle.Events {
 		if evt.Type == engine.EventRunFinished {
 			continue
 		}
 
-		if err := stream.Send(protoEvent(&evt)); err != nil {
+		if err := stream.Send(toMessage(&evt)); err != nil {
 			// The client went away; the run keeps going and the channel
 			// drains via the manager's buffer-and-drop dispatch.
-			return fmt.Errorf("send run event: %w", err)
+			return fmt.Errorf("send %s: %w", kind, err)
 		}
 	}
 
@@ -523,7 +536,7 @@ func (*workflowService) forwardEvents(handle *RunHandle, stream cairnosv1.Workfl
 func (*workflowService) sendFinished(handle *RunHandle, stream cairnosv1.WorkflowService_RunWorkflowServer) error {
 	out := <-handle.Outcome
 	if out.Err != nil {
-		return canonicalStatus(out.Err)
+		return CanonicalStatus(out.Err)
 	}
 
 	final := &cairnosv1.RunEvent{
@@ -540,7 +553,6 @@ func (*workflowService) sendFinished(handle *RunHandle, stream cairnosv1.Workflo
 	return nil
 }
 
-// runLookupStatus classifies a store GetRun failure.
 // approvalDecisionStatus classifies a failed gate decision. The store settles
 // a gate in one guarded statement, so a name that was never declared and a
 // gate another decision already settled both come back as not-found; without
@@ -552,13 +564,16 @@ func approvalDecisionStatus(runID, actionName string, err error) error {
 			runID, actionName))
 	}
 
-	return canonicalStatus(err)
+	return CanonicalStatus(err)
 }
 
-func runLookupStatus(runID string, err error) error {
+// RunLookupStatus classifies a store GetRun failure: a missing run becomes
+// NotFound with the api.run_not_found code, anything else maps through
+// CanonicalStatus.
+func RunLookupStatus(runID string, err error) error {
 	if errors.Is(err, store.ErrRunNotFound) {
 		return errorStatus(codes.NotFound, cairnerr.Newf(codeRunNotFound, "no run %s", runID))
 	}
 
-	return canonicalStatus(err)
+	return CanonicalStatus(err)
 }

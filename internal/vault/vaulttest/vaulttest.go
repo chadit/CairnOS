@@ -100,7 +100,7 @@ func put(t *testing.T, store vault.Store, doc *vault.Document) string {
 func queryIDs(t *testing.T, store vault.Store, query *vault.Query) []string {
 	t.Helper()
 
-	result, err := store.Query(t.Context(), *query)
+	result, err := store.Query(t.Context(), query)
 	if err != nil {
 		t.Fatalf("query %+v: %v", query, err)
 	}
@@ -409,7 +409,7 @@ func testSemanticFallsBack[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
 	store := openFn(t)
 	kafkaID := put(t, store, &vault.Document{Title: titleAlpha, Body: bodyKafka})
 
-	result, err := store.Query(t.Context(), vault.Query{Text: wordKafka, Semantic: true})
+	result, err := store.Query(t.Context(), &vault.Query{Text: wordKafka, Semantic: true})
 	if err != nil {
 		t.Fatalf("semantic query: %v", err)
 	}
@@ -422,7 +422,7 @@ func testSemanticFallsBack[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
 		t.Errorf("fallback keyword query returned %+v, want the kafka document", result.Documents)
 	}
 
-	plain, err := store.Query(t.Context(), vault.Query{Text: wordKafka})
+	plain, err := store.Query(t.Context(), &vault.Query{Text: wordKafka})
 	if err != nil {
 		t.Fatalf("keyword query: %v", err)
 	}

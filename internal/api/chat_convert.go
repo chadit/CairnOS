@@ -90,5 +90,5 @@ func chatStatus(err error) error {
 		return errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, err.Error()))
 	}
 
-	return canonicalStatus(err)
+	return CanonicalStatus(err)
 }

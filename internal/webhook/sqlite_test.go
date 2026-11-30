@@ -41,10 +41,7 @@ func TestSQLiteWebhooksConformance(t *testing.T) {
 func TestMintTokenStoresHashNotToken(t *testing.T) {
 	t.Parallel()
 
-	token, hash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint: %v", err)
-	}
+	token, hash := webhook.MintToken()
 
 	if len(token) != tokenHexLen {
 		t.Errorf("token length = %d, want %d", len(token), tokenHexLen)
@@ -69,15 +66,9 @@ func TestMintTokenStoresHashNotToken(t *testing.T) {
 func TestMintTokenIsUnique(t *testing.T) {
 	t.Parallel()
 
-	first, firstHash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint first: %v", err)
-	}
+	first, firstHash := webhook.MintToken()
 
-	second, secondHash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint second: %v", err)
-	}
+	second, secondHash := webhook.MintToken()
 
 	if first == second {
 		t.Error("two mints produced the same token")
@@ -93,10 +84,7 @@ func TestMintTokenIsUnique(t *testing.T) {
 func TestHashTokenMatchesMint(t *testing.T) {
 	t.Parallel()
 
-	token, hash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint: %v", err)
-	}
+	token, hash := webhook.MintToken()
 
 	if got := webhook.HashToken(token); got != hash {
 		t.Errorf("HashToken(token) = %q, want minted hash %q", got, hash)

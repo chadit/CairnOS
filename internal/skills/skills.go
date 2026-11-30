@@ -199,15 +199,17 @@ func parseSkill(path string, data []byte) (*Skill, error) {
 func parseFrontmatter(content, stem string) (skillDoc, error) {
 	doc := skillDoc{name: stem}
 
+	// Each line drops a trailing carriage return so CRLF files parse like LF
+	// files.
 	lines := strings.Split(content, "\n")
-	if len(lines) == 0 || trimCR(lines[0]) != frontmatterFence {
+	if len(lines) == 0 || strings.TrimSuffix(lines[0], "\r") != frontmatterFence {
 		doc.body = content
 
 		return doc, nil
 	}
 
 	for idx := 1; idx < len(lines); idx++ {
-		line := trimCR(lines[idx])
+		line := strings.TrimSuffix(lines[idx], "\r")
 		if line == frontmatterFence {
 			doc.body = strings.Join(lines[idx+1:], "\n")
 
@@ -266,9 +268,6 @@ func validName(name string) bool {
 func isLowerAlpha(char byte) bool { return char >= 'a' && char <= 'z' }
 
 func isDigit(char byte) bool { return char >= '0' && char <= '9' }
-
-// trimCR drops a trailing carriage return so CRLF files parse like LF files.
-func trimCR(line string) string { return strings.TrimSuffix(line, "\r") }
 
 // truncate clips text to limit bytes, appending the marker when it cut. Byte
 // truncation can split a multi-byte rune, the same trade chat's truncateResult

@@ -55,10 +55,10 @@ const (
 
 // send runs one SendMessage under a bearer token, failing the test on a
 // transport error so each case reads as the assertion it is making.
-func send(t *testing.T, fix *fixture, token, contextID, text string) *a2av1.SendMessageResponse {
+func (f *fixture) send(t *testing.T, token, contextID, text string) *a2av1.SendMessageResponse {
 	t.Helper()
 
-	resp, err := fix.a2a.SendMessage(authedCtx(t, token), &a2av1.SendMessageRequest{
+	resp, err := f.a2a.SendMessage(authedCtx(t, token), &a2av1.SendMessageRequest{
 		ContextId: contextID,
 		Text:      text,
 	})
@@ -78,9 +78,9 @@ func TestSendMessageKeepsOneSessionPerContext(t *testing.T) {
 	fix := startFixture(t, fixtureOptions{authEnabled: true, chatEnabled: true})
 	token := fix.token(t, auth.ScopeA2ATask)
 
-	first := send(t, fix, token, contextOne, msgHello)
-	second := send(t, fix, token, contextOne, msgHello)
-	other := send(t, fix, token, contextTwo, msgHello)
+	first := fix.send(t, token, contextOne, msgHello)
+	second := fix.send(t, token, contextOne, msgHello)
+	other := fix.send(t, token, contextTwo, msgHello)
 
 	if first.GetContextId() != contextOne || second.GetContextId() != contextOne {
 		t.Fatalf("context ids = %q and %q, want both %q", first.GetContextId(), second.GetContextId(), contextOne)
@@ -124,7 +124,7 @@ func TestSendMessageProposalRoundTrip(t *testing.T) {
 
 	token := fix.token(t, auth.ScopeA2ATask, auth.ScopeWriteWorkflow)
 
-	raised := send(t, fix, token, contextOne, msgPropose)
+	raised := fix.send(t, token, contextOne, msgPropose)
 
 	if raised.GetState() != stateInputRequired {
 		t.Fatalf("state = %q, want input-required for a raised proposal", raised.GetState())
@@ -147,7 +147,7 @@ func TestSendMessageProposalRoundTrip(t *testing.T) {
 		t.Errorf("proposal budget = %v, want 1.5", proposal.GetEstimatedBudgetUsd())
 	}
 
-	resolved := send(t, fix, token, contextOne, verbApprove)
+	resolved := fix.send(t, token, contextOne, verbApprove)
 
 	if resolved.GetState() != stateCompleted {
 		t.Errorf("state after approve = %q, want completed", resolved.GetState())
@@ -178,11 +178,11 @@ func TestSendMessageApproveNeedsWriteWorkflow(t *testing.T) {
 
 	token := fix.token(t, auth.ScopeA2ATask)
 
-	if state := send(t, fix, token, contextOne, msgPropose).GetState(); state != stateInputRequired {
+	if state := fix.send(t, token, contextOne, msgPropose).GetState(); state != stateInputRequired {
 		t.Fatalf("state = %q, want input-required for a raised proposal", state)
 	}
 
-	refused := send(t, fix, token, contextOne, verbApprove)
+	refused := fix.send(t, token, contextOne, verbApprove)
 
 	if refused.GetText() != noGrantLine {
 		t.Errorf("approve reply = %q, want the refusal %q", refused.GetText(), noGrantLine)
@@ -201,12 +201,12 @@ func TestSendMessageMintsContextID(t *testing.T) {
 	fix := startFixture(t, fixtureOptions{authEnabled: true, chatEnabled: true})
 	token := fix.token(t, auth.ScopeA2ATask)
 
-	minted := send(t, fix, token, "", msgHello).GetContextId()
+	minted := fix.send(t, token, "", msgHello).GetContextId()
 	if minted == "" {
 		t.Fatal("a call with no context id came back with none")
 	}
 
-	send(t, fix, token, minted, msgHello)
+	fix.send(t, token, minted, msgHello)
 
 	turns := fix.chat.agent.Turns()
 	if len(turns) != 2 || turns[0].SessionID != turns[1].SessionID {
@@ -284,6 +284,52 @@ func TestSendMessageHonorsRequestDeadline(t *testing.T) {
 	fix.chat.agent.Release()
 }
 
+// TestSendMessageAnswersTheEndedRequestContext proves a request whose context
+// ends mid-turn answers with that context's own gRPC code. It calls the service
+// in process, because over the wire the client's own deadline would yield the
+// same code whatever the handler returned.
+func TestSendMessageAnswersTheEndedRequestContext(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		open func(context.Context) (context.Context, context.CancelFunc)
+		name string
+		want codes.Code
+	}{
+		{name: "canceled", open: context.WithCancel, want: codes.Canceled},
+		{
+			name: "deadline passed",
+			open: func(parent context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(parent, 0)
+			},
+			want: codes.DeadlineExceeded,
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			rig := newChatRig(t, 0)
+			rig.agent.GateOn(msgSlow)
+
+			// The gated turn outlives the call, so releasing it lets the
+			// conversation worker finish before the core drains.
+			defer rig.agent.Release()
+
+			ctx, cancel := tt.open(t.Context())
+			cancel()
+
+			service := a2a.NewService(&a2a.ServiceConfig{Bridge: rig.core})
+
+			_, err := service.SendMessage(ctx, &a2av1.SendMessageRequest{ContextId: contextOne, Text: msgSlow})
+			if status.Code(err) != tt.want {
+				t.Fatalf("SendMessage on an ended request = %v, want %v", status.Code(err), tt.want)
+			}
+		})
+	}
+}
+
 // TestSendMessageRequiresA2AScope proves the conversational method sits behind
 // the same scope the task methods do, so the scope table entry is enforced
 // rather than only declared.
@@ -315,8 +361,8 @@ func TestSendMessageScopesTheConversationToItsPeer(t *testing.T) {
 	first := fix.token(t, auth.ScopeA2ATask)
 	second := fix.token(t, auth.ScopeA2ATask)
 
-	send(t, fix, first, contextOne, msgHello)
-	send(t, fix, second, contextOne, msgHello)
+	fix.send(t, first, contextOne, msgHello)
+	fix.send(t, second, contextOne, msgHello)
 
 	turns := fix.chat.agent.Turns()
 	if len(turns) != 2 {
@@ -340,13 +386,13 @@ func TestSendMessageKeepsAProposalWithItsPeer(t *testing.T) {
 	opener := fix.token(t, auth.ScopeA2ATask, auth.ScopeWriteWorkflow)
 	stranger := fix.token(t, auth.ScopeA2ATask, auth.ScopeWriteWorkflow)
 
-	if state := send(t, fix, opener, contextOne, msgPropose).GetState(); state != stateInputRequired {
+	if state := fix.send(t, opener, contextOne, msgPropose).GetState(); state != stateInputRequired {
 		t.Fatalf("state = %q, want input-required for a raised proposal", state)
 	}
 
 	// The stranger's approve is ordinary text in a conversation of their own:
 	// nothing is pending there, so it never reaches the agent's confirm gate.
-	stray := send(t, fix, stranger, contextOne, verbApprove)
+	stray := fix.send(t, stranger, contextOne, verbApprove)
 
 	if stray.GetText() != bridgetest.ReplyText {
 		t.Errorf("stranger's approve reply = %q, want an ordinary turn %q", stray.GetText(), bridgetest.ReplyText)
@@ -357,7 +403,7 @@ func TestSendMessageKeepsAProposalWithItsPeer(t *testing.T) {
 	}
 
 	// The proposal is still pending, so its own peer can still answer it.
-	if state := send(t, fix, opener, contextOne, verbApprove).GetState(); state != stateCompleted {
+	if state := fix.send(t, opener, contextOne, verbApprove).GetState(); state != stateCompleted {
 		t.Fatalf("opener's approve state = %q, want completed", state)
 	}
 
@@ -376,7 +422,7 @@ func TestSendMessageDetachesTheTurnFromTheRequest(t *testing.T) {
 	t.Parallel()
 
 	recorder := newRecordingBridge()
-	service := a2a.NewService(nil, nil, nil, recorder)
+	service := a2a.NewService(&a2a.ServiceConfig{Bridge: recorder})
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -418,7 +464,7 @@ func TestSendMessageExpiresAnUnansweredProposal(t *testing.T) {
 
 	token := fix.token(t, auth.ScopeA2ATask, auth.ScopeWriteWorkflow)
 
-	if state := send(t, fix, token, contextOne, msgPropose).GetState(); state != stateInputRequired {
+	if state := fix.send(t, token, contextOne, msgPropose).GetState(); state != stateInputRequired {
 		t.Fatalf("state = %q, want input-required for a raised proposal", state)
 	}
 

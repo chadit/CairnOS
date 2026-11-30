@@ -79,25 +79,25 @@ func newSignalMetrics() *signalMetrics {
 	}
 }
 
-func (m *signalMetrics) ItemRun(ok bool) {
+func (m *signalMetrics) ItemRun(_ context.Context, ok bool) {
 	m.runs <- ok
 }
 
-func (m *signalMetrics) ItemDeadLettered() {
+func (m *signalMetrics) ItemDeadLettered(_ context.Context) {
 	m.deadLetter <- struct{}{}
 }
 
-func (m *signalMetrics) ItemHeld() {
+func (m *signalMetrics) ItemHeld(_ context.Context) {
 	m.held <- struct{}{}
 }
 
-func (m *signalMetrics) ItemResumed() {
+func (m *signalMetrics) ItemResumed(_ context.Context) {
 	m.resumed <- struct{}{}
 }
 
-func (*signalMetrics) LeaseReclaimed(_ int) {}
+func (*signalMetrics) LeaseReclaimed(_ context.Context, _ int) {}
 
-func (*signalMetrics) Depth(_ scheduler.QueueStats) {}
+func (*signalMetrics) Depth(_ context.Context, _ scheduler.QueueStats) {}
 
 func TestWorkerProcessesAndAcks(t *testing.T) {
 	t.Parallel()
@@ -118,7 +118,7 @@ func TestWorkerProcessesAndAcks(t *testing.T) {
 		Prefetch:      4,
 		PollInterval:  5 * time.Millisecond,
 		SweepInterval: time.Hour,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 		Metrics:       metrics,
 	})
 
@@ -170,7 +170,7 @@ func TestWorkerDeadLettersAfterMaxDeliveries(t *testing.T) {
 		MaxDeliveries: 2,
 		PollInterval:  2 * time.Millisecond,
 		SweepInterval: time.Hour,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 		Metrics:       metrics,
 	})
 
@@ -214,7 +214,7 @@ func TestWorkerOnDeadLetterFiresOnlyOnDeadLetter(t *testing.T) {
 		MaxDeliveries: 2,
 		PollInterval:  2 * time.Millisecond,
 		SweepInterval: time.Hour,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 		Metrics:       metrics,
 		OnDeadLetter: func(_ context.Context, item *scheduler.WorkItem, _ error) {
 			deadLettered <- item.DedupKey
@@ -276,7 +276,7 @@ func TestWorkerOnDeadLetterSkippedOnHold(t *testing.T) {
 		MaxDeliveries: 2,
 		PollInterval:  2 * time.Millisecond,
 		SweepInterval: time.Hour,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 		Metrics:       metrics,
 		Holdable:      func(err error) bool { return errors.Is(err, reauthErr) },
 		HoldKey:       func(error) string { return testHoldKey },
@@ -325,7 +325,7 @@ func TestWorkerHoldsHoldableError(t *testing.T) {
 		MaxDeliveries: 2,
 		PollInterval:  2 * time.Millisecond,
 		SweepInterval: time.Hour,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 		Metrics:       metrics,
 		Holdable:      func(err error) bool { return errors.Is(err, reauthErr) },
 		HoldKey:       func(error) string { return testHoldKey },
@@ -410,7 +410,7 @@ func TestWorkerFailsHoldableErrorWithoutHoldKey(t *testing.T) {
 		MaxDeliveries: 1,
 		PollInterval:  2 * time.Millisecond,
 		SweepInterval: time.Hour,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 		Metrics:       metrics,
 		Holdable:      func(err error) bool { return errors.Is(err, reauthErr) },
 		HoldKey:       func(error) string { return "" },
@@ -485,7 +485,7 @@ func TestWorkerReleasesKeylessHeldItem(t *testing.T) {
 		Prefetch:      1,
 		PollInterval:  2 * time.Millisecond,
 		SweepInterval: 5 * time.Millisecond,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 		Metrics:       metrics,
 	})
 
@@ -540,7 +540,7 @@ func TestWorkerResumesValidHeldItem(t *testing.T) {
 		Prefetch:      1,
 		PollInterval:  2 * time.Millisecond,
 		SweepInterval: 5 * time.Millisecond,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 		Metrics:       metrics,
 		ResumeProbe:   func(holdKey string, _ time.Time) bool { return holdKey == testHoldKey },
 	})
@@ -618,11 +618,6 @@ func runWorker(t *testing.T, worker *scheduler.Worker) func() {
 	}
 }
 
-// discardLogger is a slog logger that drops output, keeping test logs quiet.
-func discardLogger() *slog.Logger {
-	return slog.New(slog.DiscardHandler)
-}
-
 // Heartbeat fixtures. The lease is short enough that the worker beats several
 // times inside the test's patience, and the poll is a quarter of it so a
 // renewal is never missed between reads.
@@ -673,7 +668,7 @@ func TestWorkerRenewsLeasesWhileRunning(t *testing.T) {
 		AckWait:       heartbeatLease,
 		PollInterval:  5 * time.Millisecond,
 		SweepInterval: time.Hour,
-		Logger:        discardLogger(),
+		Logger:        slog.New(slog.DiscardHandler),
 	})
 
 	stop := runWorker(t, worker)

@@ -93,7 +93,7 @@ func scanVersion(row rowScanner) (*store.WorkflowVersion, error) {
 
 	err := row.Scan(&version.Hash, &version.WorkflowName, &version.DefinitionTOML, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and hash
+		return nil, fmt.Errorf("scan workflow version: %w", err)
 	}
 
 	version.CreatedAt = parseTime(createdAt)

@@ -154,10 +154,10 @@ func startServerWith(t *testing.T, extensions ...*api.Extension) *fixture {
 	return startServerOver(t, nil, extensions...)
 }
 
-// startServerOver is startServerWith with the engine's store wrapped by
-// engineStore when it is non-nil, so a case can hold the engine at one write
+// startServerOver is startServerWith with the engine's run writes wrapped by
+// engineRuns when it is non-nil, so a case can hold the engine at one write
 // while the API still reads the real database.
-func startServerOver(t *testing.T, engineStore func(store.Store) store.Store, extensions ...*api.Extension) *fixture {
+func startServerOver(t *testing.T, engineRuns func(store.RunWriter) store.RunWriter, extensions ...*api.Extension) *fixture {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -206,12 +206,12 @@ func startServerOver(t *testing.T, engineStore func(store.Store) store.Store, ex
 	drain := api.NewDrain()
 	transport := nettest.NewNetwork()
 
-	var engineDB store.Store = db
-	if engineStore != nil {
-		engineDB = engineStore(db)
+	engineStores := engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}
+	if engineRuns != nil {
+		engineStores.RunWriter = engineRuns(db)
 	}
 
-	manager.Bind(engine.New(testEngineConfig(manager), testRegistry(t), engineDB))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engineStores))
 
 	// The breaker set trips on a single failure so the reset test can open
 	// a breaker without arranging failing traffic through the engine.
@@ -227,7 +227,13 @@ func startServerOver(t *testing.T, engineStore func(store.Store) store.Store, ex
 		GRPCAddr:     loopbackEphemeral,
 		HTTPAddr:     loopbackEphemeral,
 		WorkflowsDir: workflowsDir,
-		Store:        db,
+		Runs:         db,
+		Approvals:    db,
+		Versions:     db,
+		Suggestions:  db,
+		Pauses:       db,
+		Spend:        db,
+		Audit:        db,
 		Memory:       mem,
 		Vault:        vaultStore,
 		Rules:        rulesStore,

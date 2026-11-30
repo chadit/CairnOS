@@ -56,18 +56,13 @@ type OpenAI struct {
 	cfg llmConfig
 }
 
-// NewOpenAI builds the runner for a block named after the type, over an
-// injected HTTP client so tests can point it at httptest servers and an
-// injected lookup so they can supply a key without setting one process-wide.
-func NewOpenAI(cfg map[string]any, client *http.Client, lookup environ.Lookup) (*OpenAI, error) {
-	return NewOpenAIFor(OpenAIName, cfg, client, lookup)
-}
-
-// NewOpenAIFor builds the runner for a block under any name. The name decides
-// which API key it reads first, so two openai-type blocks pointed at different
-// vendors do not have to share one credential.
+// NewOpenAIFor builds the runner for a block under any name, OpenAIName for the
+// block named after the type. The name decides which API key it reads first, so
+// two openai-type blocks pointed at different vendors need not share one
+// credential. The client and lookup are injected so tests can supply a key
+// without setting one process-wide.
 func NewOpenAIFor(block string, cfg map[string]any, client *http.Client, lookup environ.Lookup) (*OpenAI, error) {
-	decoded, err := decodeLLMConfig(cfg, OpenAIName, defaultOpenAIBaseURL, 0, lookup)
+	decoded, err := decodeLLMConfig(cfg, llmProvider{name: OpenAIName, defaultBaseURL: defaultOpenAIBaseURL}, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -79,16 +74,11 @@ func NewOpenAIFor(block string, cfg map[string]any, client *http.Client, lookup 
 	}, nil
 }
 
-// OpenAIFactory adapts NewOpenAI to the registry contract with a
-// backstopped HTTP client. A nil transport keeps http.DefaultTransport; a test
-// passes one that answers in the process instead of over a socket.
-func OpenAIFactory(lookup environ.Lookup, transport http.RoundTripper) runner.Factory {
-	return OpenAIFactoryFor(OpenAIName, lookup, transport)
-}
-
-// OpenAIFactoryFor is the registration for a `[runner.<name>]` block of this
-// type under another name, which is what makes CAIRNOS_RUNNER_<NAME>_API_KEY
-// reach the right runner.
+// OpenAIFactoryFor adapts NewOpenAIFor to the registry contract for the
+// `[runner.<block>]` block, with a backstopped HTTP client. The block name is
+// what makes CAIRNOS_RUNNER_<NAME>_API_KEY reach the right runner. A nil
+// transport keeps http.DefaultTransport; a test passes one that answers in the
+// process instead of over a socket.
 func OpenAIFactoryFor(block string, lookup environ.Lookup, transport http.RoundTripper) runner.Factory {
 	return func(cfg map[string]any) (runner.Runner, error) {
 		return NewOpenAIFor(block, cfg, &http.Client{Timeout: defaultLLMTimeout, Transport: transport}, lookup)
@@ -131,15 +121,18 @@ func (o *OpenAI) ExecuteWithTools(ctx context.Context, task *runner.Task, tools 
 		payload.ToolChoice = "auto"
 	}
 
-	response, err := sendJSON(ctx, o.client, OpenAIName,
-		o.cfg.baseURL+chatCompletionsPath, o.authHeaders(), payload)
+	response, err := sendJSON(ctx, o.client, OpenAIName, jsonPost{
+		endpoint: o.cfg.baseURL + chatCompletionsPath,
+		headers:  o.authHeaders(),
+		payload:  payload,
+	})
 	if err != nil {
 		return runner.Result{}, err
 	}
 
 	defer func() { _ = response.Body.Close() }()
 
-	return o.decodeToolResponse(response.Body, start)
+	return o.decodeToolResponse(ctx, response.Body, start)
 }
 
 // ExecuteStream implements runner.Streamer over the API's SSE mode, sending
@@ -151,21 +144,17 @@ func (o *OpenAI) ExecuteStream(ctx context.Context, task *runner.Task, stream ch
 		return runner.Result{}, err
 	}
 
-	start := time.Now()
+	return executeAPIStream(ctx, o, task, stream)
+}
 
-	response, err := sendJSON(ctx, o.client, OpenAIName,
-		o.cfg.baseURL+chatCompletionsPath, o.authHeaders(), o.payload(task, stream != nil))
-	if err != nil {
-		return runner.Result{}, err
+// request builds the chat-completions call for task, asking for SSE mode
+// when streaming.
+func (o *OpenAI) request(task *runner.Task, streaming bool) (*http.Client, string, jsonPost) {
+	return o.client, OpenAIName, jsonPost{
+		endpoint: o.cfg.baseURL + chatCompletionsPath,
+		headers:  o.authHeaders(),
+		payload:  o.payload(task, streaming),
 	}
-
-	defer func() { _ = response.Body.Close() }()
-
-	if stream == nil {
-		return o.decodeResponse(response.Body, o.cfg.resolveOutputFormat(task), start)
-	}
-
-	return o.decodeStream(ctx, response.Body, stream, start)
 }
 
 // authHeaders builds the per-call auth header; the key reads at call time
@@ -216,13 +205,13 @@ func (o *OpenAI) payload(task *runner.Task, streaming bool) openaiRequest {
 // decodeResponse maps a non-streaming response body onto a Result, shaping
 // Output per the resolved output format: text passes through, json parses the
 // model's content into a map or array.
-func (o *OpenAI) decodeResponse(body io.Reader, format string, start time.Time) (runner.Result, error) {
-	decoded, err := decodeOpenAIBody(body)
+func (o *OpenAI) decodeResponse(ctx context.Context, body io.Reader, task *runner.Task, start time.Time) (runner.Result, error) {
+	decoded, err := decodeOpenAIBody(ctx, body)
 	if err != nil {
 		return runner.Result{}, err
 	}
 
-	output, err := formatModelOutput(OpenAIName, format, decoded.Choices[0].Message.Content)
+	output, err := formatModelOutput(OpenAIName, o.cfg.resolveOutputFormat(task), decoded.Choices[0].Message.Content)
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -240,8 +229,8 @@ func (o *OpenAI) decodeResponse(body io.Reader, format string, start time.Time) 
 // decodeToolResponse maps a tools-mode response onto the driver convention:
 // the first tool call wins (extra parallel calls drop, per the ToolCaller
 // contract), otherwise the text content is the final answer.
-func (o *OpenAI) decodeToolResponse(body io.Reader, start time.Time) (runner.Result, error) {
-	decoded, err := decodeOpenAIBody(body)
+func (o *OpenAI) decodeToolResponse(ctx context.Context, body io.Reader, start time.Time) (runner.Result, error) {
+	decoded, err := decodeOpenAIBody(ctx, body)
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -263,13 +252,10 @@ func (o *OpenAI) decodeToolResponse(body io.Reader, start time.Time) (runner.Res
 
 // decodeOpenAIBody reads and unmarshals one non-streaming chat-completions
 // response, enforcing the at-least-one-choice contract.
-func decodeOpenAIBody(body io.Reader) (*openaiResponse, error) {
+func decodeOpenAIBody(ctx context.Context, body io.Reader) (*openaiResponse, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxCapturedOutput))
 	if err != nil {
-		return nil, &runner.Error{
-			Class: runner.ClassTransient, Code: OpenAIName + codeSuffixRead,
-			Message: "read response: " + err.Error(), Cause: err,
-		}
+		return nil, classifyBodyRead(ctx, OpenAIName, err)
 	}
 
 	var decoded openaiResponse
@@ -281,8 +267,7 @@ func decodeOpenAIBody(body io.Reader) (*openaiResponse, error) {
 	}
 
 	if len(decoded.Choices) == 0 {
-		return nil, taskError(runner.ClassPermanent,
-			OpenAIName+codeSuffixBadResponse, "response carried no choices")
+		return nil, permanentError(OpenAIName+codeSuffixBadResponse, "response carried no choices")
 	}
 
 	return &decoded, nil
@@ -404,12 +389,13 @@ func (o *OpenAI) usage(tokens openaiUsage, start time.Time) runner.Usage {
 	}
 }
 
-// classifyStreamErr returns the runner error already in the chain unchanged
-// and marks anything else (a scanner error mid-stream) by transport rules, since
-// a stream that died is a connection problem.
+// classifyStreamErr returns an error whose chain already carries a runner error
+// as received, so any wrap above that error survives, and marks anything else
+// (a scanner error mid-stream) by transport rules, since a stream that died is a
+// connection problem.
 func classifyStreamErr(ctx context.Context, name string, err error) error {
-	if classified, isClassified := errors.AsType[*runner.Error](err); isClassified {
-		return classified
+	if _, isClassified := errors.AsType[*runner.Error](err); isClassified {
+		return err
 	}
 
 	return classifyAPITransport(ctx, name, err)

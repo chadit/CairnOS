@@ -37,22 +37,22 @@ type QueueRunner interface {
 // ItemMetrics counts how each work item settles.
 type ItemMetrics interface {
 	// ItemRun records one item finishing, ok=false on a nak.
-	ItemRun(ok bool)
+	ItemRun(ctx context.Context, ok bool)
 	// ItemDeadLettered records an item exhausting its deliveries.
-	ItemDeadLettered()
+	ItemDeadLettered(ctx context.Context)
 	// ItemHeld records an item parked for re-authentication.
-	ItemHeld()
+	ItemHeld(ctx context.Context)
 	// ItemResumed records a held item returned to ready after its credential
 	// became valid again.
-	ItemResumed()
+	ItemResumed(ctx context.Context)
 }
 
 // SweepMetrics receives what the periodic sweep observes across the queue.
 type SweepMetrics interface {
 	// LeaseReclaimed records a crashed-worker lease the sweep returned to ready.
-	LeaseReclaimed(count int)
+	LeaseReclaimed(ctx context.Context, count int)
 	// Depth reports the queue-depth snapshot after a sweep.
-	Depth(stats QueueStats)
+	Depth(ctx context.Context, stats QueueStats)
 }
 
 // QueueMetrics receives the worker's counters so a telemetry adapter can export
@@ -134,8 +134,7 @@ type Worker struct {
 	pollInterval  time.Duration
 	maxAge        time.Duration
 	sweepInterval time.Duration
-	maxDeliveries int
-	backoff       time.Duration
+	retry         RetryPolicy
 	prefetch      int
 	concurrency   int
 }
@@ -189,13 +188,15 @@ func NewWorker(cfg *WorkerConfig) *Worker {
 	}
 
 	return &Worker{
-		queue:         cfg.Queue,
-		runner:        cfg.Runner,
-		concurrency:   orDefault(cfg.Concurrency, defaultConcurrency),
-		prefetch:      orDefault(cfg.Prefetch, defaultPrefetch),
-		ackWait:       orDefaultDuration(cfg.AckWait, defaultAckWait),
-		backoff:       orDefaultDuration(cfg.Backoff, defaultBackoff),
-		maxDeliveries: orDefault(cfg.MaxDeliveries, defaultMaxDeliveries),
+		queue:       cfg.Queue,
+		runner:      cfg.Runner,
+		concurrency: orDefault(cfg.Concurrency, defaultConcurrency),
+		prefetch:    orDefault(cfg.Prefetch, defaultPrefetch),
+		ackWait:     orDefaultDuration(cfg.AckWait, defaultAckWait),
+		retry: RetryPolicy{
+			Backoff:       orDefaultDuration(cfg.Backoff, defaultBackoff),
+			MaxDeliveries: orDefault(cfg.MaxDeliveries, defaultMaxDeliveries),
+		},
 		sweepInterval: orDefaultDuration(cfg.SweepInterval, defaultSweepInterval),
 		maxAge:        cfg.MaxAge, // zero means never purge dead items
 		pollInterval:  orDefaultDuration(cfg.PollInterval, defaultWorkerPoll),
@@ -317,7 +318,7 @@ func (w *Worker) process(ctx context.Context, item *WorkItem) {
 			w.logger.Error("worker ack", "item", item.ID, "error", err)
 		}
 
-		w.report(true)
+		w.report(ctx, true)
 
 		return
 	}
@@ -364,7 +365,7 @@ func (w *Worker) holdItem(ctx context.Context, item *WorkItem, runErr error) {
 		"item", item.ID, "dedup", item.DedupKey, "hold_key", holdKey, "error", runErr)
 
 	if w.metrics != nil {
-		w.metrics.ItemHeld()
+		w.metrics.ItemHeld(ctx)
 	}
 
 	// Notify last and only after the hold succeeded: a held job is already safe,
@@ -378,21 +379,21 @@ func (w *Worker) holdItem(ctx context.Context, item *WorkItem, runErr error) {
 // settleFailure naks a failed item and logs whether it was requeued or
 // dead-lettered, so a deferral is visible on the dashboard and in the log.
 func (w *Worker) settleFailure(ctx context.Context, item *WorkItem, runErr error) {
-	state, err := w.queue.Nak(ctx, item.ID, w.clock(), w.backoff, w.maxDeliveries)
+	state, err := w.queue.Nak(ctx, item.ID, w.clock(), w.retry)
 	if err != nil {
 		w.logger.Error("worker nak", "item", item.ID, "error", err)
 
 		return
 	}
 
-	w.report(false)
+	w.report(ctx, false)
 
 	if state == WorkDead {
 		w.logger.Error("work item dead-lettered after retries",
 			"item", item.ID, "dedup", item.DedupKey, "deliveries", item.Deliveries, "error", runErr)
 
 		if w.metrics != nil {
-			w.metrics.ItemDeadLettered()
+			w.metrics.ItemDeadLettered(ctx)
 		}
 
 		// Notify last and only on the terminal dead-letter: the item is already
@@ -407,7 +408,7 @@ func (w *Worker) settleFailure(ctx context.Context, item *WorkItem, runErr error
 
 	w.logger.Warn("work item deferred for retry",
 		"item", item.ID, "dedup", item.DedupKey, "deliveries", item.Deliveries,
-		"backoff", w.backoff, "error", runErr)
+		"backoff", w.retry.Backoff, "error", runErr)
 }
 
 // renewLoop keeps the leases of this worker's in-flight items alive until ctx
@@ -468,7 +469,7 @@ func (w *Worker) sweepLoop(ctx context.Context) {
 func (w *Worker) sweepOnce(ctx context.Context) {
 	now := w.clock()
 
-	reclaimed, dead, err := w.queue.SweepExpired(ctx, now, w.maxDeliveries)
+	reclaimed, dead, err := w.queue.SweepExpired(ctx, now, w.retry.MaxDeliveries)
 	if err != nil {
 		w.logger.Error("worker sweep", "error", err)
 
@@ -479,7 +480,7 @@ func (w *Worker) sweepOnce(ctx context.Context) {
 		w.logger.Warn("reclaimed expired leases", "reclaimed", reclaimed, "dead_lettered", dead)
 
 		if w.metrics != nil {
-			w.metrics.LeaseReclaimed(reclaimed)
+			w.metrics.LeaseReclaimed(ctx, reclaimed)
 		}
 	}
 
@@ -540,7 +541,7 @@ func (w *Worker) resumeItem(ctx context.Context, item *WorkItem) {
 		"item", item.ID, "dedup", item.DedupKey, "provider", item.HoldKey)
 
 	if w.metrics != nil {
-		w.metrics.ItemResumed()
+		w.metrics.ItemResumed(ctx)
 	}
 }
 
@@ -575,13 +576,13 @@ func (w *Worker) publishDepth(ctx context.Context, now time.Time) {
 		return
 	}
 
-	w.metrics.Depth(stats)
+	w.metrics.Depth(ctx, stats)
 }
 
 // report forwards a run outcome to the metrics sink when one is wired.
-func (w *Worker) report(ok bool) {
+func (w *Worker) report(ctx context.Context, ok bool) {
 	if w.metrics != nil {
-		w.metrics.ItemRun(ok)
+		w.metrics.ItemRun(ctx, ok)
 	}
 }
 

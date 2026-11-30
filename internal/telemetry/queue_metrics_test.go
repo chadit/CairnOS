@@ -2,9 +2,12 @@ package telemetry_test
 
 import (
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/chadit/CairnOS/internal/scheduler"
 )
 
 // TestQueueMetricsRecorded drives the work-queue recorder methods through the
@@ -22,15 +25,15 @@ func TestQueueMetricsRecorded(t *testing.T) {
 	rec.QueueHeld(ctx)
 	rec.QueueResumed(ctx)
 	rec.QueueLeaseReclaimed(ctx, 2)
-	rec.QueueDepth(ctx, 3, 1, 0, 2, 5)
+	rec.QueueDepth(ctx, scheduler.QueueStats{Ready: 3, Leased: 1, Dead: 2, OldestReadyAge: 5 * time.Second})
 
 	data := collect(t, reader)
 
-	if got := sumIntFiltered(t, &data, "cairnos_queue_runs_total", "outcome", "ok"); got != 1 {
+	if got := sumIntFiltered(t, &data, "cairnos_queue_runs_total", attribute.String("outcome", "ok")); got != 1 {
 		t.Errorf("ok runs = %d, want 1", got)
 	}
 
-	if got := sumIntFiltered(t, &data, "cairnos_queue_runs_total", "outcome", "failed"); got != 1 {
+	if got := sumIntFiltered(t, &data, "cairnos_queue_runs_total", attribute.String("outcome", "failed")); got != 1 {
 		t.Errorf("failed runs = %d, want 1", got)
 	}
 
@@ -50,23 +53,23 @@ func TestQueueMetricsRecorded(t *testing.T) {
 		t.Errorf("reclaimed = %d, want 2", got)
 	}
 
-	if got := floatGaugeWithAttr(t, &data, "cairnos_queue_depth", "state", "ready"); got != 3 {
+	if got := floatGaugeWithAttr(t, &data, "cairnos_queue_depth", attribute.String("state", "ready")); got != 3 {
 		t.Errorf("ready depth = %v, want 3", got)
 	}
 
-	if got := floatGaugeWithAttr(t, &data, "cairnos_queue_depth", "state", "dead"); got != 2 {
+	if got := floatGaugeWithAttr(t, &data, "cairnos_queue_depth", attribute.String("state", "dead")); got != 2 {
 		t.Errorf("dead depth = %v, want 2", got)
 	}
 
-	if got := floatGaugeWithAttr(t, &data, "cairnos_queue_oldest_age_seconds", "", ""); got != 5 {
+	if got := floatGaugeWithAttr(t, &data, "cairnos_queue_oldest_age_seconds", attribute.KeyValue{}); got != 5 {
 		t.Errorf("oldest ready age = %v, want 5", got)
 	}
 }
 
 // floatGaugeWithAttr reads one datapoint off a float64 gauge, optionally
-// filtered to the point whose key attribute equals value. An empty key returns
-// the first point.
-func floatGaugeWithAttr(t *testing.T, data *metricdata.ResourceMetrics, name, key, value string) float64 {
+// filtered to the point carrying the match attribute. A match with an empty key
+// returns the first point.
+func floatGaugeWithAttr(t *testing.T, data *metricdata.ResourceMetrics, name string, match attribute.KeyValue) float64 {
 	t.Helper()
 
 	item, found := findMetric(data, name)
@@ -80,17 +83,17 @@ func floatGaugeWithAttr(t *testing.T, data *metricdata.ResourceMetrics, name, ke
 	}
 
 	for _, point := range gauge.DataPoints {
-		if key == "" {
+		if match.Key == "" {
 			return point.Value
 		}
 
-		attr, present := point.Attributes.Value(attribute.Key(key))
-		if present && attr.AsString() == value {
+		attr, present := point.Attributes.Value(match.Key)
+		if present && attr.Type() == match.Value.Type() && attr.String() == match.Value.String() {
 			return point.Value
 		}
 	}
 
-	t.Fatalf("gauge %s has no datapoint with %s=%s", name, key, value)
+	t.Fatalf("gauge %s has no datapoint with %s=%s", name, match.Key, match.Value.AsString())
 
 	return 0
 }

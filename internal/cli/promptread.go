@@ -78,7 +78,7 @@ func askAgainOnEmpty(ctx context.Context, read func() (string, error)) (string, 
 		}
 
 		line, err := read()
-		if err != nil || trimLineEnd(line) != "" {
+		if err != nil || strings.TrimRight(line, lineBreaks) != "" {
 			return line, err
 		}
 	}
@@ -113,12 +113,6 @@ func awaitRead[T any](ctx context.Context, interrupts <-chan os.Signal, read fun
 	case <-ctx.Done():
 		return zero, errInterrupted
 	}
-}
-
-// trimLineEnd drops the line terminator and nothing else, so a secret keeps
-// any spaces at its edges.
-func trimLineEnd(line string) string {
-	return strings.TrimRight(line, "\r\n")
 }
 
 // The bytes a terminal sends for its erase key, and the one that opens the

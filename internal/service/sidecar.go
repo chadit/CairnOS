@@ -188,7 +188,7 @@ func planSidecarSystemd(host *Host, opts SidecarOptions) Plan {
 // previous job first so a re-run replaces rather than collides.
 func planSidecarLaunchd(host *Host, opts SidecarOptions) Plan {
 	plistPath := sidecarPlistPath(host)
-	logPath := sidecarLogPath(opts.Home)
+	logPath := filepath.Join(opts.Home, "logs", sidecarLogName)
 	shellLine := "exec " + sidecarShellCommand(opts)
 
 	return Plan{
@@ -303,9 +303,4 @@ func sidecarPlistPath(host *Host) string {
 // sidecarLaunchdTarget names the job inside the user's GUI domain.
 func sidecarLaunchdTarget(host *Host) string {
 	return "gui/" + host.UID + "/" + sidecarLaunchdLabel
-}
-
-// sidecarLogPath is where launchd sends the server's merged output.
-func sidecarLogPath(home string) string {
-	return filepath.Join(home, "logs", sidecarLogName)
 }

@@ -23,38 +23,32 @@ var (
 	errWorkflowNotFound = errors.New("workflow not found")
 )
 
-// fakeStore is an in-memory store.Store. The engine writing against this
-// fake proves the interface seam: nothing in the engine may depend on the
-// SQLite implementation.
+// fakeStore is an in-memory stand-in for the store roles the engine takes and
+// the pause and spend reads its governance gate makes. The engine writing
+// against this fake proves the interface seam: nothing in the engine may
+// depend on the SQLite implementation.
 type fakeStore struct {
 	runs        map[string]*store.Run
 	results     map[string]map[string]*store.ActionResult
 	transitions map[string][]store.ActionStatus
-	agentSteps  map[string][]*store.AgentStep
-	suggestions map[string]*store.Suggestion
 	pauses      map[string]*store.WorkflowPause
 	approvals   map[string]*store.Approval
-	audit       []*store.AuditEntry
 	mu          sync.Mutex
 }
-
-var _ store.Store = (*fakeStore)(nil)
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		runs:        map[string]*store.Run{},
 		results:     map[string]map[string]*store.ActionResult{},
 		transitions: map[string][]store.ActionStatus{},
-		agentSteps:  map[string][]*store.AgentStep{},
-		suggestions: map[string]*store.Suggestion{},
 		pauses:      map[string]*store.WorkflowPause{},
 		approvals:   map[string]*store.Approval{},
 	}
 }
 
-// CreateRun implements store.Store. It honors cancellation the way the sqlite
-// and postgres stores do, so a caller that passes a canceled context here fails
-// in tests exactly as it would against a real database.
+// CreateRun implements store.RunWriter. It honors cancellation the way the
+// sqlite and postgres stores do, so a caller that passes a canceled context
+// here fails in tests exactly as it would against a real database.
 func (f *fakeStore) CreateRun(ctx context.Context, run *store.Run) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("insert run %s: %w", run.ID, err)
@@ -69,7 +63,7 @@ func (f *fakeStore) CreateRun(ctx context.Context, run *store.Run) error {
 	return nil
 }
 
-// UpdateRunStatus implements store.Store, stamping timestamps the way the
+// UpdateRunStatus implements store.RunWriter, stamping timestamps the way the
 // real store does.
 func (f *fakeStore) UpdateRunStatus(_ context.Context, id string, status store.RunStatus, runErr *cairnerr.Error) error {
 	f.mu.Lock()
@@ -94,7 +88,7 @@ func (f *fakeStore) UpdateRunStatus(_ context.Context, id string, status store.R
 	return nil
 }
 
-// GetRun implements store.Store.
+// GetRun implements store.RunReader.
 func (f *fakeStore) GetRun(_ context.Context, id string) (*store.Run, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -109,7 +103,7 @@ func (f *fakeStore) GetRun(_ context.Context, id string) (*store.Run, error) {
 	return &copied, nil
 }
 
-// ListRuns implements store.Store.
+// ListRuns implements store.RunReader.
 func (f *fakeStore) ListRuns(_ context.Context, filter store.ListFilter) ([]*store.Run, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -133,7 +127,7 @@ func (f *fakeStore) ListRuns(_ context.Context, filter store.ListFilter) ([]*sto
 	return out, nil
 }
 
-// UpsertActionResult implements store.Store, recording every transition so
+// UpsertActionResult implements store.RunWriter, recording every transition so
 // tests can assert the full lifecycle was persisted.
 func (f *fakeStore) UpsertActionResult(_ context.Context, result *store.ActionResult) error {
 	f.mu.Lock()
@@ -154,7 +148,7 @@ func (f *fakeStore) UpsertActionResult(_ context.Context, result *store.ActionRe
 	return nil
 }
 
-// ListActionResults implements store.Store, sorted by action name.
+// ListActionResults implements store.RunReader, sorted by action name.
 func (f *fakeStore) ListActionResults(_ context.Context, runID string) ([]*store.ActionResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -171,148 +165,8 @@ func (f *fakeStore) ListActionResults(_ context.Context, runID string) ([]*store
 	return out, nil
 }
 
-// AppendAgentStep implements store.Store.
-func (f *fakeStore) AppendAgentStep(_ context.Context, step *store.AgentStep) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	key := step.RunID + "/" + step.ActionName
-	copied := *step
-	f.agentSteps[key] = append(f.agentSteps[key], &copied)
-
-	return nil
-}
-
-// ListAgentSteps implements store.Store.
-func (f *fakeStore) ListAgentSteps(_ context.Context, runID, actionName string) ([]*store.AgentStep, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	stored := f.agentSteps[runID+"/"+actionName]
-
-	out := make([]*store.AgentStep, 0, len(stored))
-
-	for _, step := range stored {
-		copied := *step
-		out = append(out, &copied)
-	}
-
-	return out, nil
-}
-
-// SaveSuggestion implements store.Store.
-func (f *fakeStore) SaveSuggestion(_ context.Context, suggestion *store.Suggestion) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	copied := *suggestion
-	f.suggestions[suggestion.ID] = &copied
-
-	return nil
-}
-
-// GetSuggestion implements store.Store.
-func (f *fakeStore) GetSuggestion(_ context.Context, id string) (*store.Suggestion, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	suggestion, exists := f.suggestions[id]
-	if !exists {
-		return nil, fmt.Errorf("%w: %s", store.ErrSuggestionNotFound, id)
-	}
-
-	copied := *suggestion
-
-	return &copied, nil
-}
-
-// ListSuggestions implements store.Store.
-func (f *fakeStore) ListSuggestions(_ context.Context, filter store.SuggestionFilter) ([]*store.Suggestion, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	out := make([]*store.Suggestion, 0, len(f.suggestions))
-
-	for _, id := range slices.Sorted(maps.Keys(f.suggestions)) {
-		suggestion := f.suggestions[id]
-		if filter.Status != "" && suggestion.Status != filter.Status {
-			continue
-		}
-
-		if filter.Kind != "" && suggestion.Kind != filter.Kind {
-			continue
-		}
-
-		copied := *suggestion
-		out = append(out, &copied)
-	}
-
-	return out, nil
-}
-
-// UpdateSuggestionStatus implements store.Store.
-func (f *fakeStore) UpdateSuggestionStatus(_ context.Context, id string, status store.SuggestionStatus) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	suggestion, exists := f.suggestions[id]
-	if !exists {
-		return fmt.Errorf("%w: %s", store.ErrSuggestionNotFound, id)
-	}
-
-	suggestion.Status = status
-
-	return nil
-}
-
-// SaveWorkflowVersion implements store.Store. The engine never captures
-// versions, so the fake just accepts the call.
-func (*fakeStore) SaveWorkflowVersion(_ context.Context, _ *store.WorkflowVersion) error {
-	return nil
-}
-
-// GetWorkflowVersion implements store.Store.
-func (*fakeStore) GetWorkflowVersion(_ context.Context, hash string) (*store.WorkflowVersion, error) {
-	return nil, fmt.Errorf("%w: %s", store.ErrWorkflowVersionNotFound, hash)
-}
-
-// ListWorkflowVersions implements store.Store.
-func (*fakeStore) ListWorkflowVersions(_ context.Context, _ string) ([]*store.WorkflowVersion, error) {
-	return nil, nil
-}
-
-// AppendAudit implements store.Store, recording the row so governance tests
-// can assert what was logged.
-func (f *fakeStore) AppendAudit(_ context.Context, entry *store.AuditEntry) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	copied := *entry
-	f.audit = append(f.audit, &copied)
-
-	return nil
-}
-
-// ListAudit implements store.Store, newest-first.
-func (f *fakeStore) ListAudit(_ context.Context, filter store.AuditFilter) ([]*store.AuditEntry, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	out := make([]*store.AuditEntry, 0, len(f.audit))
-
-	for _, entry := range slices.Backward(f.audit) {
-		if filter.Limit > 0 && len(out) >= filter.Limit {
-			break
-		}
-
-		copied := *entry
-		out = append(out, &copied)
-	}
-
-	return out, nil
-}
-
-// SetWorkflowPause implements store.Store.
+// SetWorkflowPause records a pause flag so a governance test can pause a
+// workflow the way the pause command does.
 func (f *fakeStore) SetWorkflowPause(_ context.Context, pause *store.WorkflowPause) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -323,7 +177,7 @@ func (f *fakeStore) SetWorkflowPause(_ context.Context, pause *store.WorkflowPau
 	return nil
 }
 
-// ClearWorkflowPause implements store.Store.
+// ClearWorkflowPause removes a pause flag the way the resume command does.
 func (f *fakeStore) ClearWorkflowPause(_ context.Context, workflowName string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -334,8 +188,8 @@ func (f *fakeStore) ClearWorkflowPause(_ context.Context, workflowName string) (
 	return existed, nil
 }
 
-// GetWorkflowPause implements store.Store, reporting whether the workflow is
-// paused for the engine's pause check.
+// GetWorkflowPause implements engine.PauseChecker, reporting whether the
+// workflow is paused for the engine's pause check.
 func (f *fakeStore) GetWorkflowPause(_ context.Context, workflowName string) (*store.WorkflowPause, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -350,23 +204,8 @@ func (f *fakeStore) GetWorkflowPause(_ context.Context, workflowName string) (*s
 	return &copied, true, nil
 }
 
-// ListWorkflowPauses implements store.Store.
-func (f *fakeStore) ListWorkflowPauses(_ context.Context) ([]*store.WorkflowPause, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	out := make([]*store.WorkflowPause, 0, len(f.pauses))
-
-	for _, name := range slices.Sorted(maps.Keys(f.pauses)) {
-		copied := *f.pauses[name]
-		out = append(out, &copied)
-	}
-
-	return out, nil
-}
-
-// SpendSince implements store.Store, summing cost across this fake's action
-// rows whose run was created at or after since.
+// SpendSince implements engine.BudgetChecker, summing cost across this fake's
+// action rows whose run was created at or after since.
 func (f *fakeStore) SpendSince(_ context.Context, workflowName string, since time.Time) (float64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -387,43 +226,13 @@ func (f *fakeStore) SpendSince(_ context.Context, workflowName string, since tim
 	return spend, nil
 }
 
-// CreateSession implements store.Store; the engine never touches chat.
-func (*fakeStore) CreateSession(_ context.Context, _ *store.ChatSession) error {
-	return nil
-}
-
-// GetSession implements store.Store.
-func (*fakeStore) GetSession(_ context.Context, id string) (*store.ChatSession, error) {
-	return nil, fmt.Errorf("%w: %s", store.ErrChatSessionNotFound, id)
-}
-
-// ListSessions implements store.Store.
-func (*fakeStore) ListSessions(_ context.Context, _ store.ChatSessionFilter) ([]*store.ChatSession, error) {
-	return nil, nil
-}
-
-// AppendMessage implements store.Store.
-func (*fakeStore) AppendMessage(_ context.Context, _ *store.ChatMessage) error {
-	return nil
-}
-
-// ListMessages implements store.Store.
-func (*fakeStore) ListMessages(_ context.Context, _ string) ([]*store.ChatMessage, error) {
-	return nil, nil
-}
-
-// SearchMessages implements store.Store.
-func (*fakeStore) SearchMessages(_ context.Context, _ store.ChatSearchQuery) ([]*store.ChatMessage, error) {
-	return nil, nil
-}
-
 // approvalKey keys one gate by run and action.
 func approvalKey(runID, actionName string) string {
 	return runID + "/" + actionName
 }
 
-// CreateApproval implements store.Store, defaulting workspace, status, and
-// timestamp the way the real backends do.
+// CreateApproval implements store.ApprovalStore, defaulting workspace, status,
+// and timestamp the way the real backends do.
 func (f *fakeStore) CreateApproval(ctx context.Context, approval *store.Approval) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -447,7 +256,7 @@ func (f *fakeStore) CreateApproval(ctx context.Context, approval *store.Approval
 	return nil
 }
 
-// GetApproval implements store.Store, scoped to the request workspace.
+// GetApproval implements store.ApprovalStore, scoped to the request workspace.
 func (f *fakeStore) GetApproval(ctx context.Context, runID, actionName string) (*store.Approval, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -462,7 +271,7 @@ func (f *fakeStore) GetApproval(ctx context.Context, runID, actionName string) (
 	return &copied, nil
 }
 
-// ListPendingApprovals implements store.Store, ordered by action name.
+// ListPendingApprovals implements store.ApprovalStore, ordered by action name.
 func (f *fakeStore) ListPendingApprovals(ctx context.Context, runID string) ([]*store.Approval, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -484,8 +293,8 @@ func (f *fakeStore) ListPendingApprovals(ctx context.Context, runID string) ([]*
 	return out, nil
 }
 
-// DecideApproval implements store.Store, moving a pending gate once.
-func (f *fakeStore) DecideApproval(ctx context.Context, runID, actionName string, status store.ApprovalStatus, actor, comment string) error {
+// DecideApproval implements store.ApprovalStore, moving a pending gate once.
+func (f *fakeStore) DecideApproval(ctx context.Context, runID, actionName string, decision store.Decision) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -494,48 +303,11 @@ func (f *fakeStore) DecideApproval(ctx context.Context, runID, actionName string
 		return fmt.Errorf("%w: %s/%s", store.ErrApprovalNotFound, runID, actionName)
 	}
 
-	approval.Status = status
-	approval.Actor = actor
-	approval.Comment = comment
+	approval.Status = decision.Status
+	approval.Actor = decision.Actor
+	approval.Comment = decision.Comment
 	approval.DecidedAt = time.Now()
 
-	return nil
-}
-
-// BindBridgeSession implements store.Store; the engine never touches the
-// messaging bridge.
-func (*fakeStore) BindBridgeSession(_ context.Context, _, _, _ string) error {
-	return nil
-}
-
-// LookupBridgeSession implements store.Store.
-func (*fakeStore) LookupBridgeSession(_ context.Context, transport, chatKey string) (string, error) {
-	return "", fmt.Errorf("%w: %s/%s", store.ErrBridgeSessionNotFound, transport, chatKey)
-}
-
-// BindMessageThread implements store.Store.
-func (*fakeStore) BindMessageThread(_ context.Context, _, _, _, _ string) error {
-	return nil
-}
-
-// LookupMessageThread implements store.Store.
-func (*fakeStore) LookupMessageThread(_ context.Context, _, _, key string) (string, error) {
-	return "", fmt.Errorf("%w: %s", store.ErrMessageThreadNotFound, key)
-}
-
-// ReconcileInterrupted implements store.Store; the fake never has
-// interrupted runs to reconcile.
-func (*fakeStore) ReconcileInterrupted(_ context.Context) (int, error) {
-	return 0, nil
-}
-
-// Prune implements store.Store as a no-op.
-func (*fakeStore) Prune(_ context.Context, _ store.PruneOptions) (store.PruneStats, error) {
-	return store.PruneStats{}, nil
-}
-
-// Close implements store.Store.
-func (*fakeStore) Close() error {
 	return nil
 }
 
@@ -592,12 +364,11 @@ type eventSink struct {
 	mu   sync.Mutex
 }
 
-//nolint:gocritic // hugeParam: the signature is fixed by the Config.OnEvent hook contract
-func (s *eventSink) collect(evt engine.Event) {
+func (s *eventSink) collect(evt *engine.Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.seen = append(s.seen, evt)
+	s.seen = append(s.seen, *evt)
 }
 
 func (s *eventSink) events() []engine.Event {

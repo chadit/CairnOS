@@ -4,7 +4,9 @@ import (
 	"context"
 	"flag"
 	"strings"
+	"text/tabwriter"
 
+	"github.com/chadit/CairnOS/internal/commalist"
 	"github.com/chadit/CairnOS/internal/memory"
 )
 
@@ -49,7 +51,7 @@ func (a *App) cmdMemoryAdd(ctx context.Context, args []string) int {
 	contentFlag := flags.String("content", "", "entry text")
 	importanceFlag := flags.Int("importance", defaultImportance, "0..100 ordering weight")
 	tagsFlag := flags.String("tags", "", "comma-separated tags")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -61,7 +63,7 @@ func (a *App) cmdMemoryAdd(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	mem, _, code, proceed := openAt(ctx, a, "memory add", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, storeCommand{label: "memory add", dir: *dirFlag}, memoryBackends())
 	if !proceed {
 		return code
 	}
@@ -71,7 +73,7 @@ func (a *App) cmdMemoryAdd(ctx context.Context, args []string) int {
 		Scope:      *scopeFlag,
 		Content:    *contentFlag,
 		Importance: *importanceFlag,
-		Tags:       splitTags(*tagsFlag),
+		Tags:       commalist.Split(*tagsFlag),
 	}
 
 	id, err := mem.Add(ctx, entry)
@@ -90,7 +92,7 @@ func (a *App) cmdMemoryGet(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("memory get", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	id, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -103,7 +105,7 @@ func (a *App) cmdMemoryGet(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	mem, _, code, proceed := openAt(ctx, a, "memory get", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, storeCommand{label: "memory get", dir: *dirFlag}, memoryBackends())
 	if !proceed {
 		return code
 	}
@@ -125,7 +127,7 @@ func (a *App) cmdMemoryRemove(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("memory rm", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	id, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -138,7 +140,7 @@ func (a *App) cmdMemoryRemove(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	mem, _, code, proceed := openAt(ctx, a, "memory rm", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, storeCommand{label: "memory rm", dir: *dirFlag}, memoryBackends())
 	if !proceed {
 		return code
 	}
@@ -161,7 +163,7 @@ func (a *App) cmdMemorySearch(ctx context.Context, args []string) int {
 
 	textFlag := flags.String("text", "", "text to search for")
 	scopeFlag := flags.String("scope", "", "restrict results to one scope")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -173,7 +175,7 @@ func (a *App) cmdMemorySearch(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	mem, _, code, proceed := openAt(ctx, a, "memory search", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, storeCommand{label: "memory search", dir: *dirFlag}, memoryBackends())
 	if !proceed {
 		return code
 	}
@@ -186,7 +188,7 @@ func (a *App) cmdMemorySearch(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ID\tSCOPE\tIMPORTANCE\tCONTENT\n")
 
@@ -208,7 +210,7 @@ func (a *App) cmdMemoryExport(ctx context.Context, args []string) int {
 
 	outFlag := flags.String("out", "", "directory to write <id>.md files into")
 	scopeFlag := flags.String("scope", "", "restrict export to one scope (default all)")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -220,7 +222,7 @@ func (a *App) cmdMemoryExport(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	mem, _, code, proceed := openAt(ctx, a, "memory export", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, storeCommand{label: "memory export", dir: *dirFlag}, memoryBackends())
 	if !proceed {
 		return code
 	}
@@ -243,7 +245,7 @@ func (a *App) cmdMemoryImport(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	fromFlag := flags.String("from", "", "directory of <id>.md files to import")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -255,7 +257,7 @@ func (a *App) cmdMemoryImport(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	mem, _, code, proceed := openAt(ctx, a, "memory import", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, storeCommand{label: "memory import", dir: *dirFlag}, memoryBackends())
 	if !proceed {
 		return code
 	}
@@ -282,23 +284,4 @@ func (a *App) printEntry(entry *memory.Entry) {
 	a.printOutf("Created:    %s\n", formatTableTime(entry.CreatedAt))
 	a.printOutf("Updated:    %s\n", formatTableTime(entry.UpdatedAt))
 	a.printOutf("Content:    %s\n", entry.Content)
-}
-
-// splitTags turns a comma-separated flag into clean tag values.
-func splitTags(raw string) []string {
-	if raw == "" {
-		return nil
-	}
-
-	parts := strings.Split(raw, ",")
-	tags := make([]string, 0, len(parts))
-
-	for _, part := range parts {
-		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			tags = append(tags, trimmed)
-		}
-	}
-
-	return tags
 }

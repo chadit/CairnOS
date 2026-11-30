@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -64,7 +65,7 @@ func (s *Store) GetSuggestion(ctx context.Context, id string) (*store.Suggestion
 		id, store.WorkspaceFromContext(ctx))
 
 	suggestion, err := scanSuggestion(row)
-	if isNoRows(err) {
+	if errors.Is(err, errNoRows) {
 		return nil, fmt.Errorf("%w: %s", store.ErrSuggestionNotFound, id)
 	}
 
@@ -189,7 +190,7 @@ func scanSuggestion(row rowScanner) (*store.Suggestion, error) {
 	err := row.Scan(&suggestion.ID, &kind, &suggestion.Target, &status, &suggestion.Rationale,
 		&evidence, &proposed, &savings, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and suggestion id
+		return nil, fmt.Errorf("scan suggestion: %w", err)
 	}
 
 	suggestion.Kind = store.SuggestionKind(kind)

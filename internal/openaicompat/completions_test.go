@@ -173,7 +173,7 @@ func TestExpiredTokenUnauthorized(t *testing.T) {
 	fix := startFixture(t, fixtureOptions{authEnabled: true, agent: answerAgent()})
 	token := fix.token(t, auth.ScopeChatSession)
 
-	fix.clock.advance(2 * time.Hour) // past the one-hour TTL
+	fix.clock.Advance(2 * time.Hour) // past the one-hour TTL
 
 	status, data := fix.post(t, token, simpleUserBody)
 	if status != http.StatusUnauthorized {

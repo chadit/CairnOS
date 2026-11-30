@@ -38,7 +38,6 @@ const (
 	codeExecDenied   = builtins.ExecName + ".denied"
 	codeExecExit     = builtins.ExecName + ".exit"
 	codeExecTimeout  = builtins.ExecName + ".timeout"
-	codeExecCanceled = builtins.ExecName + ".canceled"
 	codeExecNotFound = builtins.ExecName + ".not_found"
 	codeExecBadArgs  = builtins.ExecName + ".bad_args"
 )
@@ -274,7 +273,7 @@ func TestExecFactoryRejectsBadConfig(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := builtins.ExecFactory()(tt.cfg)
+			_, err := builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{})(tt.cfg)
 			if !errors.Is(err, builtins.ErrConfigValue) {
 				t.Fatalf("error %v does not wrap ErrConfigValue", err)
 			}
@@ -294,13 +293,17 @@ func TestExecFactoryRejectsBadConfig(t *testing.T) {
 func TestExecConfigErrorNamesRunner(t *testing.T) {
 	t.Parallel()
 
-	_, err := builtins.ExecFactory()(execConfig(map[string]any{envKey: int64(1)}))
+	_, err := builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{})(execConfig(map[string]any{envKey: int64(1)}))
 	if err == nil {
-		t.Fatal("ExecFactory accepted a non-table env, want a config error")
+		t.Fatal("the exec factory accepted a non-table env, want a config error")
 	}
 
-	if want := "configure " + builtins.ExecName + ": "; !strings.HasPrefix(err.Error(), want) {
-		t.Fatalf("error %q does not start with %q", err, want)
+	// The operator reads which block is wrong from the text, which errors.Is
+	// cannot answer.
+	text := err.Error()
+
+	if want := "configure " + builtins.ExecName + ": "; !strings.HasPrefix(text, want) {
+		t.Fatalf("error %q does not start with %q", text, want)
 	}
 }
 
@@ -312,7 +315,7 @@ func TestExecBuildsWithoutAConfigBlock(t *testing.T) {
 	t.Parallel()
 
 	for _, cfg := range []map[string]any{nil, {}} {
-		instance, err := builtins.ExecFactory()(cfg)
+		instance, err := builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{})(cfg)
 		if err != nil {
 			t.Fatalf("factory rejected an unconfigured block: %v", err)
 		}
@@ -412,7 +415,7 @@ func TestExecTimeoutKillsTheProcess(t *testing.T) {
 	_, err := newExec(t, execConfig(map[string]any{cfgTimeout: int64(1)})).
 		Execute(t.Context(), execTask(map[string]any{cmdKey: sleeper}))
 
-	requireStopError(t, err, codeExecTimeout, runner.ClassTransient)
+	requireTimeoutError(t, err, codeExecTimeout, runner.ClassTransient)
 
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("errors.Is(%v, context.DeadlineExceeded) = false", err)
@@ -420,6 +423,98 @@ func TestExecTimeoutKillsTheProcess(t *testing.T) {
 
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("kill took %v, want the 1s timeout to bound it", elapsed)
+	}
+}
+
+// callerDeadline is how long the caller-deadline cases let a run go before
+// their deadline ends it, well inside the 30-second config timeout.
+const callerDeadline = 200 * time.Millisecond
+
+// deadlineCase is one deadline that ends a run before the command finishes.
+// taskDeadline and ctxTimeout are offsets from the start of the case, and a
+// zero leaves that deadline unset. ownTimeout marks the case the config timeout
+// ends.
+type deadlineCase struct {
+	name         string
+	timeout      int64
+	taskDeadline time.Duration
+	ctxTimeout   time.Duration
+	ownTimeout   bool
+}
+
+// deadlineCases lists the config timeout ahead of a later Task.Deadline, then
+// the caller's deadline on Task.Deadline at launch, on Task.Deadline mid-run,
+// and on the caller's context.
+func deadlineCases() []deadlineCase {
+	return []deadlineCase{
+		{name: "config timeout", timeout: 1, taskDeadline: time.Minute, ownTimeout: true},
+		{name: "task deadline spent at launch", timeout: 30, taskDeadline: -time.Second},
+		{name: "task deadline mid-run", timeout: 30, taskDeadline: callerDeadline},
+		{name: "context deadline mid-run", timeout: 30, ctxTimeout: callerDeadline},
+	}
+}
+
+// runUntilDeadline applies one case's deadlines to task, runs it on rnr, and
+// returns the run's error.
+func runUntilDeadline(t *testing.T, tt deadlineCase, rnr runner.Runner, task *runner.Task) error {
+	t.Helper()
+
+	ctx := t.Context()
+
+	if tt.ctxTimeout != 0 {
+		var cancel context.CancelFunc
+
+		ctx, cancel = context.WithTimeout(ctx, tt.ctxTimeout)
+		defer cancel()
+	}
+
+	if tt.taskDeadline != 0 {
+		task.Deadline = time.Now().Add(tt.taskDeadline)
+	}
+
+	_, err := rnr.Execute(ctx, task)
+
+	return err
+}
+
+// requireDeadlineOutcome checks what a deadline case returned: the runner's
+// transient timeout code for its own config timeout, and the caller's
+// unclassified context error for any other deadline.
+func requireDeadlineOutcome(t *testing.T, tt deadlineCase, err error, wantCode string) {
+	t.Helper()
+
+	if !tt.ownTimeout {
+		requireCallerStop(t, err, context.DeadlineExceeded)
+
+		return
+	}
+
+	requireTimeoutError(t, err, wantCode, runner.ClassTransient)
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("errors.Is(%v, context.DeadlineExceeded) = false", err)
+	}
+}
+
+// TestExecClassifiesOnlyItsOwnTimeout covers each deadline that can end a run.
+// The config timeout is the runner's own, a transient exec.timeout that a retry
+// under a fresh limit can clear. A deadline of the caller's comes back
+// unclassified with the context's error kept, so no retry starts a command after
+// the caller's deadline has passed.
+func TestExecClassifiesOnlyItsOwnTimeout(t *testing.T) {
+	sleeper := writeShim(t, t.TempDir(), "sleeper", "exec sleep 30")
+
+	t.Parallel()
+
+	for _, tt := range deadlineCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			exe := newExec(t, execConfig(map[string]any{cfgTimeout: tt.timeout}))
+			err := runUntilDeadline(t, tt, exe, execTask(map[string]any{cmdKey: sleeper}))
+
+			requireDeadlineOutcome(t, tt, err, codeExecTimeout)
+		})
 	}
 }
 
@@ -467,11 +562,7 @@ func TestExecCancelKillsAForkedChild(t *testing.T) {
 	err := <-runErr
 	elapsed := time.Since(canceledAt)
 
-	requireStopError(t, err, codeExecCanceled, runner.ClassPermanent)
-
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("errors.Is(%v, context.Canceled) = false", err)
-	}
+	requireCallerStop(t, err, context.Canceled)
 
 	if bound := execWaitDelay + pipeHolderSlack; elapsed > bound {
 		t.Fatalf("run returned %v after the cancel, want under %v: the forked child held stdout", elapsed, bound)
@@ -756,11 +847,12 @@ done`)
 	}
 }
 
-// TestExecCancelBeforeStartSaysCanceled covers a cancel that lands before the
+// TestExecCancelBeforeStartIsUnclassified covers a cancel that lands before the
 // command launches. The start path builds its own error, apart from the wait
-// path the other cancel cases reach, and a cancel there is permanent too, so no
-// retry starts the command the caller stopped.
-func TestExecCancelBeforeStartSaysCanceled(t *testing.T) {
+// path the other cancel cases reach, and a cancel there comes back unclassified
+// too, which readers treat as permanent, so no retry starts the command the
+// caller stopped.
+func TestExecCancelBeforeStartIsUnclassified(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -768,5 +860,5 @@ func TestExecCancelBeforeStartSaysCanceled(t *testing.T) {
 
 	_, err := newExec(t, execConfig(nil)).Execute(ctx, execTask(map[string]any{cmdKey: binTrue}))
 
-	requireStopError(t, err, codeExecCanceled, runner.ClassPermanent)
+	requireCallerStop(t, err, context.Canceled)
 }

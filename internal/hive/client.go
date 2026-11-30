@@ -21,25 +21,6 @@ const DefaultRequestTimeout = 30 * time.Second
 // server would accept.
 const defaultMinObservations = 5
 
-// Client is the node's side of the hive API. Subscribe is always safe: the node
-// receives tips and sends nothing. Publish is gated and off by default, because
-// publishing is the part that risks a content leak and waits on the privacy
-// review and the hosting decision.
-type Client interface {
-	// Subscribe pulls tips for the given categories. It is receive-only, so it
-	// is safe regardless of the publish gate. A category outside the fixed set
-	// is dropped before the request.
-	Subscribe(ctx context.Context, categories []Category) ([]Tip, error)
-
-	// Publish sends one content-free tip, after the gate checks. It errors with
-	// ErrPublishDisabled when publish_enabled is false and with
-	// ErrBelowMinObservations when the node has seen the pattern fewer than its
-	// local floor. observations is how many independent times this node saw the
-	// pattern, which the client checks against min_observations before the
-	// server's k-anonymity floor ever sees the tip.
-	Publish(ctx context.Context, tip Tip, observations int) error
-}
-
 // Config holds the [hive] settings. The node pseudonym is a rotating id, never
 // a stable instance name, so a tip cannot be traced back to one node across
 // publishes.
@@ -90,7 +71,7 @@ type HTTPHiveClient struct {
 	// one under the shared cluster key. Nil keeps the plaintext wire
 	// format, the no-key mode the composition root chooses on SQLite or when no
 	// key is configured.
-	sealer Sealer
+	sealer *AESSealer
 
 	encode func(any) ([]byte, error)
 	cfg    Config
@@ -101,7 +82,7 @@ type Option func(*HTTPHiveClient)
 
 // WithSealer turns on shared-key sealing: outbound tips are encrypted before
 // they leave the node and received envelopes are opened on the way in.
-func WithSealer(sealer Sealer) Option {
+func WithSealer(sealer *AESSealer) Option {
 	return func(c *HTTPHiveClient) { c.sealer = sealer }
 }
 
@@ -140,10 +121,12 @@ type sealedSubscribeResponse struct {
 
 // NewHTTPClient builds an HTTP hive client from the config and an injected
 // HTTP doer. A disabled config or missing endpoint fails here rather than at
-// first request. A nil doer falls back to a bounded *http.Client.
-//
-//nolint:gocritic // hugeParam: Config is copied once per process, so the value pass is deliberate
-func NewHTTPClient(cfg Config, doer HTTPClient, opts ...Option) (*HTTPHiveClient, error) {
+// first request. A nil doer falls back to a bounded *http.Client. The client
+// keeps its own copy of config with the defaults filled in, so the caller's
+// struct is never written.
+func NewHTTPClient(config *Config, doer HTTPClient, opts ...Option) (*HTTPHiveClient, error) {
+	cfg := *config
+
 	if !cfg.Enabled {
 		return nil, ErrHiveDisabled
 	}
@@ -202,9 +185,7 @@ func (c *HTTPHiveClient) Subscribe(ctx context.Context, categories []Category) (
 // Publish sends one tip after the gate checks. The disabled gate and the local
 // observation floor both refuse before any bytes leave the node, so a gated
 // node never makes a request.
-//
-//nolint:gocritic // hugeParam: tip is a value to satisfy the Client interface contract
-func (c *HTTPHiveClient) Publish(ctx context.Context, tip Tip, observations int) error {
+func (c *HTTPHiveClient) Publish(ctx context.Context, tip *Tip, observations int) error {
 	if !c.cfg.PublishEnabled {
 		return ErrPublishDisabled
 	}
@@ -240,14 +221,12 @@ func (c *HTTPHiveClient) Publish(ctx context.Context, tip Tip, observations int)
 // encodePublishBody marshals the outbound publish body, sealing the tip first
 // when a shared key is configured. Without a sealer it falls back to the
 // plaintext wire shape, the no-key mode for SQLite or an unconfigured key.
-//
-//nolint:gocritic // hugeParam: tip stays a value to keep the content-free tip immutable, matching Publish
-func (c *HTTPHiveClient) encodePublishBody(tip Tip, observations int) ([]byte, error) {
+func (c *HTTPHiveClient) encodePublishBody(tip *Tip, observations int) ([]byte, error) {
 	if c.sealer == nil {
 		encoded, err := c.encode(publishRequest{
 			NodePseudonym: c.cfg.NodePseudonym,
 			Observations:  observations,
-			Tip:           tip,
+			Tip:           *tip,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("hive publish: encode tip: %w", err)

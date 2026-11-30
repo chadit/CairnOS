@@ -224,11 +224,9 @@ runner = "mock"
 params = { output = "tick" }
 `
 
-// requiredInput declares a required string input, appending extraKeys such as
-// a default to its table.
-func requiredInput(name, extraKeys string) string {
-	return fmt.Sprintf("[workflow.inputs.%s]\ntype = \"string\"\nrequired = true\n%s\n", name, extraKeys)
-}
+// requiredInputTable declares a required string input named at the first slot,
+// with extra keys such as a default at the second.
+const requiredInputTable = "[workflow.inputs.%s]\ntype = \"string\"\nrequired = true\n%s\n"
 
 // writeInputsWorkflow writes an inputsWorkflow built from tables into a fresh
 // data dir and returns the dir and the workflow path.
@@ -255,17 +253,17 @@ func TestScheduleAddRejectsInputsNoFireSupplies(t *testing.T) {
 		{
 			name:    "plain schedule with a required input",
 			missing: unemittedInputName,
-			tables:  []string{requiredInput(unemittedInputName, "")},
+			tables:  []string{fmt.Sprintf(requiredInputTable, unemittedInputName, "")},
 		},
 		{
 			name:    "plain schedule names every missing input sorted",
 			missing: "alpha, zeta",
-			tables:  []string{requiredInput("zeta", ""), requiredInput("alpha", "")},
+			tables:  []string{fmt.Sprintf(requiredInputTable, "zeta", ""), fmt.Sprintf(requiredInputTable, "alpha", "")},
 		},
 		{
 			name:    "poll source never emits the input",
 			missing: unemittedInputName,
-			tables:  []string{requiredInput(emittedInputName, ""), requiredInput(unemittedInputName, ""), githubIssuesPoll},
+			tables:  []string{fmt.Sprintf(requiredInputTable, emittedInputName, ""), fmt.Sprintf(requiredInputTable, unemittedInputName, ""), githubIssuesPoll},
 		},
 	}
 
@@ -305,7 +303,7 @@ func TestScheduleAddAcceptsInputsAFireFills(t *testing.T) {
 	}{
 		{
 			name:   "required input with a default",
-			tables: []string{requiredInput(unemittedInputName, `default = "owner/repo"`)},
+			tables: []string{fmt.Sprintf(requiredInputTable, unemittedInputName, `default = "owner/repo"`)},
 		},
 		{
 			name:   "optional input with no default",
@@ -313,11 +311,11 @@ func TestScheduleAddAcceptsInputsAFireFills(t *testing.T) {
 		},
 		{
 			name:   "poll source emits the input",
-			tables: []string{requiredInput(emittedInputName, ""), githubIssuesPoll},
+			tables: []string{fmt.Sprintf(requiredInputTable, emittedInputName, ""), githubIssuesPoll},
 		},
 		{
 			name:   "unknown poll source is not checked",
-			tables: []string{requiredInput(unemittedInputName, ""), "[workflow.poll]\nsource = \"not_a_real_source\"\n"},
+			tables: []string{fmt.Sprintf(requiredInputTable, unemittedInputName, ""), "[workflow.poll]\nsource = \"not_a_real_source\"\n"},
 		},
 	}
 

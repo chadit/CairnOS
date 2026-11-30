@@ -277,22 +277,27 @@ type cancelAfterFailedCall struct {
 	cancel context.CancelFunc
 }
 
-func (cancelAfterFailedCall) RunStarted(ctx context.Context, _ *store.Run) (context.Context, func(*store.Run)) {
-	return ctx, func(*store.Run) {}
+func (cancelAfterFailedCall) InRun(ctx context.Context, _ *store.Run, work func(context.Context)) {
+	work(ctx)
 }
 
-func (cancelAfterFailedCall) ActionStarted(ctx context.Context, _ *workflow.Action) (context.Context, func(*store.ActionResult)) {
-	return ctx, func(*store.ActionResult) {}
+func (cancelAfterFailedCall) InAction(
+	ctx context.Context, _ *workflow.Action, work func(context.Context) *store.ActionResult,
+) *store.ActionResult {
+	return work(ctx)
 }
 
 func (cancelAfterFailedCall) ActionSettled(context.Context, *store.ActionResult) {}
 
-func (c cancelAfterFailedCall) CallStarted(ctx context.Context, _ *engine.Call) (context.Context, func(runner.Usage, error)) {
-	return ctx, func(_ runner.Usage, err error) {
-		if err != nil {
-			c.cancel()
-		}
+func (c cancelAfterFailedCall) InCall(
+	ctx context.Context, _ *engine.Call, work func(context.Context) (runner.Result, error),
+) (runner.Result, error) {
+	result, err := work(ctx)
+	if err != nil {
+		c.cancel()
 	}
+
+	return result, err
 }
 
 func (cancelAfterFailedCall) BudgetSpend(context.Context, string, float64, float64) {}

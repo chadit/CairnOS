@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -38,7 +39,7 @@ func (s *Store) LookupBridgeSession(ctx context.Context, transport, chatKey stri
 	err := s.pool.QueryRow(ctx,
 		"SELECT session_id FROM bridge_sessions WHERE workspace_id = $1 AND transport = $2 AND chat_key = $3",
 		store.WorkspaceFromContext(ctx), transport, chatKey).Scan(&sessionID)
-	if isNoRows(err) {
+	if errors.Is(err, errNoRows) {
 		return "", fmt.Errorf("%w: %s/%s", store.ErrBridgeSessionNotFound, transport, chatKey)
 	}
 

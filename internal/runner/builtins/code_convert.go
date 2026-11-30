@@ -81,30 +81,45 @@ func putStarlark(value any, put func(starlark.Value) error) error {
 	}
 }
 
-// fromStarlarkValue maps one Starlark value back to a JSON-shaped Go value. A
-// value outside the contract table (function, set, builtin, module) or an int
-// outside int64 is a permanent output error.
-func fromStarlarkValue(value starlark.Value) (any, error) {
+// fromStarlarkValue maps one Starlark value back to a JSON-shaped Go value and
+// stores it in out, the way json.Unmarshal fills a destination, because None
+// maps to Go nil. A value outside the contract table (function, set, builtin,
+// module) or an int outside int64 is a permanent output error and leaves out
+// untouched.
+func fromStarlarkValue(value starlark.Value, out *any) error {
+	var (
+		converted any
+		err       error
+	)
+
 	switch typed := value.(type) {
 	case starlark.NoneType:
-		return nil, nil //nolint:nilnil // Starlark None maps to Go nil; the nil here is the value, not an error
+		converted = nil
 	case starlark.Bool:
-		return bool(typed), nil
+		converted = bool(typed)
 	case starlark.Int:
-		return fromStarlarkInt(typed)
+		converted, err = fromStarlarkInt(typed)
 	case starlark.Float:
-		return float64(typed), nil
+		converted = float64(typed)
 	case starlark.String:
-		return string(typed), nil
+		converted = string(typed)
 	case *starlark.List:
-		return fromStarlarkElems(slices.Collect(typed.Elements()))
+		converted, err = fromStarlarkElems(slices.Collect(typed.Elements()))
 	case starlark.Tuple:
-		return fromStarlarkElems(typed)
+		converted, err = fromStarlarkElems(typed)
 	case *starlark.Dict:
-		return fromStarlarkDict(typed)
+		converted, err = fromStarlarkDict(typed)
 	default:
-		return nil, fmt.Errorf("%w: %s is not a data value", errBadOutput, value.Type())
+		err = fmt.Errorf("%w: %s is not a data value", errBadOutput, value.Type())
 	}
+
+	if err != nil {
+		return err
+	}
+
+	*out = converted
+
+	return nil
 }
 
 // fromStarlarkInt converts a Starlark int, rejecting anything outside int64
@@ -124,8 +139,8 @@ func fromStarlarkElems(elems []starlark.Value) (any, error) {
 	out := make([]any, 0, len(elems))
 
 	for _, elem := range elems {
-		converted, err := fromStarlarkValue(elem)
-		if err != nil {
+		var converted any
+		if err := fromStarlarkValue(elem, &converted); err != nil {
 			return nil, err
 		}
 
@@ -147,8 +162,8 @@ func fromStarlarkDict(dict *starlark.Dict) (any, error) {
 			return nil, fmt.Errorf("%w: dict key of type %s is not a string", errBadOutput, key.Type())
 		}
 
-		converted, err := fromStarlarkValue(value)
-		if err != nil {
+		var converted any
+		if err := fromStarlarkValue(value, &converted); err != nil {
 			return nil, err
 		}
 

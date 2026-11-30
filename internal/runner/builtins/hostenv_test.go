@@ -112,7 +112,7 @@ func TestCLIPassesHostTableToChild(t *testing.T) {
 
 	t.Parallel()
 
-	built, err := builtins.CLIFactory(builtins.CodexName, builtins.CLITool{Binary: shim}, hostTable(), nil)(nil)
+	built, err := builtins.CLIFactory(builtins.CodexName, builtins.CLITool{Binary: shim}, builtins.CLIEnv{Hosts: hostTable()})(nil)
 	if err != nil {
 		t.Fatalf("build cli with a host table: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestCLIWithoutHostTableStillInheritsServeEnvironment(t *testing.T) {
 
 	t.Parallel()
 
-	built, err := builtins.CLIFactory(builtins.CodexName, builtins.CLITool{Binary: shim}, nil, serveEnv())(nil)
+	built, err := builtins.CLIFactory(builtins.CodexName, builtins.CLITool{Binary: shim}, builtins.CLIEnv{Inherited: serveEnv()})(nil)
 	if err != nil {
 		t.Fatalf("build cli without a host table: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestCLIWithHostTableKeepsInheritedEnvironment(t *testing.T) {
 
 	t.Parallel()
 
-	built, err := builtins.CLIFactory(builtins.CodexName, builtins.CLITool{Binary: shim}, hostTable(), serveEnv())(nil)
+	built, err := builtins.CLIFactory(builtins.CodexName, builtins.CLITool{Binary: shim}, builtins.CLIEnv{Hosts: hostTable(), Inherited: serveEnv()})(nil)
 	if err != nil {
 		t.Fatalf("build cli with a host table: %v", err)
 	}
@@ -182,11 +182,11 @@ func TestCLIWithHostTableKeepsInheritedEnvironment(t *testing.T) {
 // the exception: nothing the runner builds passes a variable across that
 // boundary.
 func TestSandboxArgvCarriesNoHostTable(t *testing.T) {
-	dir, argvFile := stageRecordingStub(t)
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
-	argv := executeRecording(t, dir, sandboxConfig(nil), sandboxTask(), argvFile)
+	argv := executeRecording(t, dir, sandboxConfig(nil), sandboxTaskRun(testRunID))
 
 	for index, arg := range argv {
 		if arg == "-e" || arg == "--env" {
@@ -222,7 +222,7 @@ func TestHostEnvFactoriesBuildTheRightRunners(t *testing.T) {
 
 	assertRunnerName(t, execRunner, builtins.ExecName)
 
-	cliRunner, err := builtins.CLIFactory(builtins.CodexName, builtins.CLITool{Binary: binTrue}, hostTable(), nil)(nil)
+	cliRunner, err := builtins.CLIFactory(builtins.CodexName, builtins.CLITool{Binary: binTrue}, builtins.CLIEnv{Hosts: hostTable()})(nil)
 	if err != nil {
 		t.Fatalf("build cli: %v", err)
 	}

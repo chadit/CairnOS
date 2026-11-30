@@ -104,14 +104,14 @@ func TestCLIFailureRetriesByClass(t *testing.T) {
 			t.Parallel()
 
 			eng, db := newEngineWithRunners(t, baseConfig(), map[string]runner.Factory{
-				builtins.ClaudeName: builtins.CLIFactory(builtins.ClaudeName, builtins.CLITool{Binary: tt.binary}, nil, nil),
+				builtins.ClaudeName: builtins.CLIFactory(builtins.ClaudeName, builtins.CLITool{Binary: tt.binary}, builtins.CLIEnv{}),
 			})
 
 			run := mustRun(t, eng, parseFlow(t, fmt.Sprintf(cliRetryTOML, tt.idempotent)), nil)
 
 			wantRunStatus(t, run, tt.wantRun)
 
-			result := wantActionStatus(t, db, run.ID, "ask", tt.wantAction)
+			result := db.wantActionStatus(t, run.ID, "ask", tt.wantAction)
 
 			if result.Attempt != tt.wantAttempt {
 				t.Fatalf("attempt = %d, want %d", result.Attempt, tt.wantAttempt)

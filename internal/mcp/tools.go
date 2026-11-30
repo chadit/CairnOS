@@ -88,7 +88,7 @@ func (s *Service) runWorkflowHandler(token string) mcp.ToolHandlerFor[runWorkflo
 		// Stamp the caller's workspace so the run lands in their tenant and the
 		// budget check sums against their spend, not the default workspace.
 		// awaitRun keeps the raw ctx since it only watches for cancellation.
-		handle, err := s.manager.StartRun(store.ContextWithWorkspace(ctx, workspace), flow, input.Inputs, false, triggerMCP)
+		handle, err := s.manager.StartRun(store.ContextWithWorkspace(ctx, workspace), flow, input.Inputs, triggerMCP)
 		if err != nil {
 			return nil, runWorkflowOutput{}, fmt.Errorf("start run: %w", err)
 		}

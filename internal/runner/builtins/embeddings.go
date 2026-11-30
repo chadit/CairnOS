@@ -62,16 +62,18 @@ func NewOpenAIEmbedder(model, baseURL string, client *http.Client, lookup enviro
 // Embed returns the embedding vector for text. The API key reads at call time
 // from CAIRNOS_RUNNER_OPENAI_API_KEY, so a rotation needs no restart.
 func (e *OpenAIEmbedder) Embed(ctx context.Context, text string) ([]float64, error) {
-	response, err := sendJSON(ctx, e.client, embeddingsCodePrefix,
-		e.baseURL+embeddingsPath, e.authHeaders(),
-		openaiEmbeddingRequest{Model: e.model, Input: text})
+	response, err := sendJSON(ctx, e.client, embeddingsCodePrefix, jsonPost{
+		endpoint: e.baseURL + embeddingsPath,
+		headers:  e.authHeaders(),
+		payload:  openaiEmbeddingRequest{Model: e.model, Input: text},
+	})
 	if err != nil {
 		return nil, err
 	}
 
 	defer func() { _ = response.Body.Close() }()
 
-	return decodeEmbedding(response.Body)
+	return decodeEmbedding(ctx, response.Body)
 }
 
 // authHeaders builds the per-call auth header from the same env var the openai
@@ -82,13 +84,10 @@ func (e *OpenAIEmbedder) authHeaders() map[string]string {
 
 // decodeEmbedding reads one embeddings response and returns the first vector,
 // enforcing the at-least-one-vector contract.
-func decodeEmbedding(body io.Reader) ([]float64, error) {
+func decodeEmbedding(ctx context.Context, body io.Reader) ([]float64, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxCapturedOutput))
 	if err != nil {
-		return nil, &runner.Error{
-			Class: runner.ClassTransient, Code: embeddingsCodePrefix + codeSuffixRead,
-			Message: "read embeddings response: " + err.Error(), Cause: err,
-		}
+		return nil, classifyBodyRead(ctx, embeddingsCodePrefix, err)
 	}
 
 	var decoded openaiEmbeddingResponse
@@ -100,8 +99,7 @@ func decodeEmbedding(body io.Reader) ([]float64, error) {
 	}
 
 	if len(decoded.Data) == 0 || len(decoded.Data[0].Embedding) == 0 {
-		return nil, taskError(runner.ClassPermanent,
-			embeddingsCodePrefix+codeSuffixBadResponse, "embeddings response carried no vector")
+		return nil, permanentError(embeddingsCodePrefix+codeSuffixBadResponse, "embeddings response carried no vector")
 	}
 
 	return decoded.Data[0].Embedding, nil

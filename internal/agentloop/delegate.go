@@ -55,13 +55,6 @@ var (
 	_ runner.Describer = (*DelegateTool)(nil)
 )
 
-// NewDelegateTool exposes the delegate descriptor as a runner so the bypass
-// guarantee (Execute refuses outside the loop's interception) is testable and
-// the descriptor is reachable for tooling.
-func NewDelegateTool() *DelegateTool {
-	return &DelegateTool{}
-}
-
 // Name implements runner.Runner.
 func (*DelegateTool) Name() string {
 	return DelegateToolName
@@ -75,7 +68,7 @@ func (*DelegateTool) Validate(task *runner.Task) error {
 
 	goal, _ := task.Params[argGoal].(string)
 	if goal == "" {
-		return refusal(DelegateToolName+".missing_goal", "delegate requires a non-empty goal")
+		return fmt.Errorf("validate delegate call: %w", runner.NewError(runner.ClassPermanent, DelegateToolName+".missing_goal", "delegate requires a non-empty goal"))
 	}
 
 	return nil
@@ -87,11 +80,11 @@ func (*DelegateTool) Validate(task *runner.Task) error {
 // unwalled child.
 func (*DelegateTool) Execute(ctx context.Context, _ *runner.Task) (runner.Result, error) {
 	if err := ctx.Err(); err != nil {
-		return runner.Result{}, runner.Wrapf(err, runner.ClassTransient, DelegateToolName+".canceled", "%v", err)
+		return runner.Result{}, fmt.Errorf("execute delegate: %w", err)
 	}
 
-	return runner.Result{}, refusal(CodeDelegateBypassed,
-		"delegate must go through the agent loop's interception; direct execution is refused")
+	return runner.Result{}, fmt.Errorf("execute delegate: %w", runner.NewError(runner.ClassPermanent, CodeDelegateBypassed,
+		"delegate must go through the agent loop's interception; direct execution is refused"))
 }
 
 // Describe implements runner.Describer. The description tells the driver the
@@ -144,7 +137,7 @@ func (r *loopRun) runDelegate(ctx context.Context, dec *decision) error {
 
 	goal, _ := dec.arguments[argGoal].(string)
 	if goal == "" {
-		r.recordDelegateFailure(ctx, dec, "delegate requires a non-empty goal")
+		r.recordDelegateFailure(ctx, dec, errDelegateNoGoal)
 
 		return nil
 	}
@@ -152,7 +145,7 @@ func (r *loopRun) runDelegate(ctx context.Context, dec *decision) error {
 	remaining := r.action.BudgetUSD - r.usage.CostUSD
 	if remaining <= 0 {
 		r.recordDelegateFailure(ctx, dec,
-			fmt.Sprintf("no budget headroom remains ($%.4f of $%.2f already spent)", r.usage.CostUSD, r.action.BudgetUSD))
+			fmt.Errorf("%w ($%.4f of $%.2f already spent)", errDelegateNoBudget, r.usage.CostUSD, r.action.BudgetUSD))
 
 		return nil
 	}
@@ -200,11 +193,13 @@ func (r *loopRun) spawnChild(ctx context.Context, dec *decision, goal string, re
 	})
 	r.appendNote(fmt.Sprintf("[driver] called tool %q with arguments %s", DelegateToolName, renderValue(dec.arguments)))
 
-	callCtx, finishCall := r.loop.instr.ToolCall(ctx, r.task.ActionName, DelegateToolName)
-	childResult, childErr := child.run(callCtx)
-	finishCall(childResult.Usage, childErr)
+	outcome := r.loop.instr.InToolCall(ctx, r.task.ActionName, DelegateToolName, func(callCtx context.Context) ToolOutcome {
+		childResult, childErr := child.run(callCtx)
 
-	r.usage = addUsage(r.usage, childResult.Usage)
+		return ToolOutcome{Output: childResult.Output, Err: childErr, Usage: childResult.Usage}
+	})
+
+	r.usage = addUsage(r.usage, outcome.Usage)
 
 	step := &store.AgentStep{
 		Kind:  store.StepToolCall,
@@ -212,25 +207,25 @@ func (r *loopRun) spawnChild(ctx context.Context, dec *decision, goal string, re
 		Input: dec.arguments,
 	}
 
-	if childErr != nil {
-		step.Output = classifiedFailure(childErr)
-		r.appendNote(fmt.Sprintf("[tool %s] failed (%s): %v", DelegateToolName, failureClass(childErr), childErr))
+	if outcome.Err != nil {
+		step.Output = classifiedFailure(outcome.Err)
+		r.appendNote(fmt.Sprintf("[tool %s] failed (%s): %v", DelegateToolName, failureClass(outcome.Err), outcome.Err))
 		r.persistStep(ctx, step)
 
 		return
 	}
 
-	step.Output = childResult.Output
-	r.appendNote(fmt.Sprintf("[tool %s] returned: %s", DelegateToolName, renderValue(childResult.Output)))
+	step.Output = outcome.Output
+	r.appendNote(fmt.Sprintf("[tool %s] returned: %s", DelegateToolName, renderValue(outcome.Output)))
 	r.persistStep(ctx, step)
 }
 
 // recordDelegateFailure records a delegate call that failed before any child
 // spawned (a malformed ask or exhausted budget) in runTool's failure shape:
-// the requesting driver turn, then a delegate tool_call carrying the
-// classified error. No child spawns and delegations is untouched, so a bad ask
-// never burns the one allowed delegation.
-func (r *loopRun) recordDelegateFailure(ctx context.Context, dec *decision, reason string) {
+// the requesting driver turn, then a delegate tool_call carrying the error,
+// which reads as permanent. No child spawns and delegations is untouched, so a
+// bad ask never burns the one allowed delegation.
+func (r *loopRun) recordDelegateFailure(ctx context.Context, dec *decision, err error) {
 	r.persistStep(ctx, &store.AgentStep{
 		Kind:   store.StepDriverCall,
 		Output: dec.output,
@@ -238,7 +233,6 @@ func (r *loopRun) recordDelegateFailure(ctx context.Context, dec *decision, reas
 	})
 	r.appendNote(fmt.Sprintf("[driver] called tool %q with arguments %s", DelegateToolName, renderValue(dec.arguments)))
 
-	err := runner.NewError(runner.ClassPermanent, DelegateToolName+".rejected", reason)
 	r.appendNote(fmt.Sprintf("[tool %s] failed (%s): %v", DelegateToolName, failureClass(err), err))
 	r.persistStep(ctx, &store.AgentStep{
 		Kind:   store.StepToolCall,

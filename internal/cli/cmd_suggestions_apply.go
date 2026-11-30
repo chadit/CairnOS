@@ -7,7 +7,6 @@ import (
 
 	"github.com/chadit/CairnOS/internal/autonomic"
 	"github.com/chadit/CairnOS/internal/config"
-	"github.com/chadit/CairnOS/internal/store"
 )
 
 // cmdSuggestionsApply applies an approved, output-neutral suggestion to its
@@ -20,7 +19,7 @@ func (a *App) cmdSuggestionsApply(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("suggestions apply", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	id, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -33,13 +32,15 @@ func (a *App) cmdSuggestionsApply(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "suggestions apply", *dirFlag, runStoreBackends())
+	cmd := storeCommand{label: "suggestions apply", dir: *dirFlag}
+
+	db, cfg, code, proceed := openAt(ctx, a, cmd, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	applier, code, proceed := a.buildApplier(db, &cfg, *dirFlag, "suggestions apply")
+	applier, code, proceed := a.buildApplier(db, &cfg, cmd)
 	if !proceed {
 		return code
 	}
@@ -66,7 +67,7 @@ func (a *App) cmdSuggestionsRevert(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("suggestions revert", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	workflowName, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -79,7 +80,9 @@ func (a *App) cmdSuggestionsRevert(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "suggestions revert", *dirFlag, runStoreBackends())
+	cmd := storeCommand{label: "suggestions revert", dir: *dirFlag}
+
+	db, cfg, code, proceed := openAt(ctx, a, cmd, runStoreBackends())
 	if !proceed {
 		return code
 	}
@@ -87,7 +90,7 @@ func (a *App) cmdSuggestionsRevert(ctx context.Context, args []string) int {
 
 	// Revert is not gated on auto_apply_enabled: undoing a change must always be
 	// available, even after the operator turns auto-apply back off.
-	applier, code, proceed := a.buildApplier(db, &cfg, *dirFlag, "suggestions revert")
+	applier, code, proceed := a.buildApplier(db, &cfg, cmd)
 	if !proceed {
 		return code
 	}
@@ -110,17 +113,17 @@ func (a *App) cmdSuggestionsRevert(ctx context.Context, args []string) int {
 }
 
 // buildApplier wires the autonomic applier from the store, config, and the
-// workflows directory under the CairnOS home. The label prefixes any directory
-// resolution error.
-func (a *App) buildApplier(db store.Store, cfg *config.Config, dirFlagValue, label string) (*autonomic.Applier, int, bool) {
-	home, err := resolveDir(dirFlagValue, a.envLookup())
+// workflows directory under the CairnOS home cmd's --dir value names. cmd's
+// label prefixes any directory resolution error.
+func (a *App) buildApplier(db *runStores, cfg *config.Config, cmd storeCommand) (*autonomic.Applier, int, bool) {
+	home, err := resolveDir(cmd.dir, a.envLookup())
 	if err != nil {
-		a.printErrf("%s: %v\n", label, err)
+		a.printErrf("%s: %v\n", cmd.label, err)
 
 		return nil, ExitFailure, false
 	}
 
-	applier := autonomic.New(db, autonomic.Config{
+	applier := autonomic.New(autonomic.Stores{WorkflowVersionStore: db.versions, SuggestionStore: db.suggestions, AuditLog: db.audit}, autonomic.Config{
 		AutoApplyEnabled: cfg.Autonomic.AutoApplyEnabled,
 		WorkflowsDir:     filepath.Join(home, workflowsDirName),
 		Actor:            triggerCLI,

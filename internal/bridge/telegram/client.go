@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -13,9 +14,9 @@ import (
 const (
 	// DefaultBaseURL is the public Bot API host and the only base URL the
 	// production path uses: New passes it to NewClientOver whenever Config.API
-	// is nil. NewClient also takes the base URL as a parameter so the client's own
-	// tests can point at an httptest server; it is never read from config or an
-	// env var (doc.go, token-exfiltration rationale).
+	// is nil. ClientConfig also carries the base URL so the client's own tests can
+	// point at an httptest server; it is never read from config or an env var
+	// (doc.go, token-exfiltration rationale).
 	DefaultBaseURL = "https://api.telegram.org"
 
 	// redactedToken replaces the bot token wherever a string might carry it.
@@ -110,30 +111,29 @@ type Client struct {
 	timeout time.Duration
 }
 
-// NewClient builds the Bot API client. baseURL is DefaultBaseURL on every
-// production call; it is a parameter only so the client's own suite can point
-// somewhere else (doc.go). sendTimeout bounds each non-poll call via its
-// context, while the http.Client's Timeout is the long-poll ceiling that stops a
-// hung connection.
-func NewClient(token, baseURL string, sendTimeout, pollTimeout time.Duration) *Client {
-	return NewClientOver(token, baseURL, sendTimeout, pollTimeout, nil)
+// ClientConfig is what a Bot API client is built from. BaseURL is
+// DefaultBaseURL on every production call; it is a field only so the client's
+// own suite can point somewhere else (doc.go). SendTimeout bounds each non-poll
+// call via its context, while PollTimeout sets the http.Client's long-poll
+// ceiling that stops a hung connection.
+type ClientConfig struct {
+	Token       string
+	BaseURL     string
+	SendTimeout time.Duration
+	PollTimeout time.Duration
 }
 
-// NewClientOver is NewClient over a caller-supplied round tripper. A nil
-// transport takes the shared default, which is every production call. The
-// suite passes a handler-backed tripper so its round trips open no socket: a
-// loopback dial can land on an ephemeral port whose conntrack entries from an
-// earlier listener have not aged out, and the SYN comes back EHOSTUNREACH.
-func NewClientOver(
-	token, baseURL string,
-	sendTimeout, pollTimeout time.Duration,
-	transport http.RoundTripper,
-) *Client {
+// NewClientOver builds a Client over a round tripper. A nil transport takes the
+// shared default, which is every production call. The suite passes a
+// handler-backed tripper so its round trips open no socket: a loopback dial can
+// land on an ephemeral port whose conntrack entries from an earlier listener
+// have not aged out, and the SYN comes back EHOSTUNREACH.
+func NewClientOver(cfg ClientConfig, transport http.RoundTripper) *Client {
 	return &Client{
-		http:    &http.Client{Timeout: pollTimeout + pollDeadlineMargin, Transport: transport},
-		token:   token,
-		baseURL: baseURL,
-		timeout: sendTimeout,
+		http:    &http.Client{Timeout: cfg.PollTimeout + pollDeadlineMargin, Transport: transport},
+		token:   cfg.Token,
+		baseURL: cfg.BaseURL,
+		timeout: cfg.SendTimeout,
 	}
 }
 
@@ -241,21 +241,21 @@ func (c *Client) redact(text string) string {
 func (c *Client) call(ctx context.Context, method string, body, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return errf(CodeTelegramAPI, "telegram %s: marshal request: %s", method, c.redact(err.Error()))
+		return fmt.Errorf("%w: telegram %s: marshal request: %s", errBotAPI, method, c.redact(err.Error()))
 	}
 
 	endpoint := c.baseURL + "/bot" + c.token + "/" + method
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return errf(CodeTelegramAPI, "telegram %s: build request: %s", method, c.redact(err.Error()))
+		return fmt.Errorf("%w: telegram %s: build request: %s", errBotAPI, method, c.redact(err.Error()))
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return errf(CodeTelegramAPI, "telegram %s: %s", method, c.redact(err.Error()))
+		return fmt.Errorf("%w: telegram %s: %s", errBotAPI, method, c.redact(err.Error()))
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -268,20 +268,20 @@ func (c *Client) call(ctx context.Context, method string, body, out any) error {
 func (c *Client) decode(method string, resp *http.Response, out any) error {
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return errf(CodeTelegramAPI, "telegram %s: read response: %s", method, c.redact(err.Error()))
+		return fmt.Errorf("%w: telegram %s: read response: %s", errBotAPI, method, c.redact(err.Error()))
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return errf(CodeTelegramAPI, "telegram %s: http %d", method, resp.StatusCode)
+		return fmt.Errorf("%w: telegram %s: http %d", errBotAPI, method, resp.StatusCode)
 	}
 
 	var envelope apiResponse
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return errf(CodeTelegramAPI, "telegram %s: decode response: %s", method, c.redact(err.Error()))
+		return fmt.Errorf("%w: telegram %s: decode response: %s", errBotAPI, method, c.redact(err.Error()))
 	}
 
 	if !envelope.OK {
-		return errf(CodeTelegramAPI, "telegram %s: %s", method, c.redact(envelope.Description))
+		return fmt.Errorf("%w: telegram %s: %s", errBotAPI, method, c.redact(envelope.Description))
 	}
 
 	if out == nil {
@@ -289,7 +289,7 @@ func (c *Client) decode(method string, resp *http.Response, out any) error {
 	}
 
 	if err := json.Unmarshal(envelope.Result, out); err != nil {
-		return errf(CodeTelegramAPI, "telegram %s: decode result: %s", method, c.redact(err.Error()))
+		return fmt.Errorf("%w: telegram %s: decode result: %s", errBotAPI, method, c.redact(err.Error()))
 	}
 
 	return nil

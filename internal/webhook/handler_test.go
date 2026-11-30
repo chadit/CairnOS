@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
+	"github.com/chadit/CairnOS/internal/outputtest"
 	"github.com/chadit/CairnOS/internal/secrets"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/webhook"
@@ -45,29 +46,6 @@ const (
 	hdrNativeTS       = "X-Cairnos-Timestamp"
 	hdrNativeNonce    = "X-Cairnos-Nonce"
 )
-
-// syncBuffer is a concurrency-safe log sink, so the background drain goroutine
-// and the test's log assertions never race on the underlying buffer.
-type syncBuffer struct {
-	buf bytes.Buffer
-	mu  sync.Mutex
-}
-
-func (s *syncBuffer) Write(data []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	written, _ := s.buf.Write(data)
-
-	return written, nil
-}
-
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.buf.String()
-}
 
 // frozen is an injectable clock the limiters, replay cache, and native-signature
 // timestamp check all read, so rate windows and freshness stay repeatable
@@ -245,7 +223,7 @@ type testRig struct {
 	pauses  *fakePauseChecker
 	secrets *fakeSecrets
 	mux     *http.ServeMux
-	logs    *syncBuffer
+	logs    *outputtest.SyncBuffer
 	clock   *frozen
 }
 
@@ -254,7 +232,7 @@ type testRig struct {
 func newRig(t *testing.T, mutate func(*webhook.HandlerConfig)) *testRig {
 	t.Helper()
 
-	logs := &syncBuffer{}
+	logs := &outputtest.SyncBuffer{}
 	clock := &frozen{at: time.Now()}
 	backing := newFakeStore()
 	runs := &fakeRunStarter{
@@ -304,19 +282,17 @@ func newRig(t *testing.T, mutate func(*webhook.HandlerConfig)) *testRig {
 func (env *testRig) post(t *testing.T, path string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	return env.do(t, http.MethodPost, path, body, headers)
-}
-
-// do drives one request of any method through the routed mux, so the method
-// gate can be exercised with the same fakes the POST cases use.
-func (env *testRig) do(t *testing.T, method, path string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
-	t.Helper()
-
-	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(body))
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
 
+	return env.do(req)
+}
+
+// do drives one request of any method through the routed mux, so the method
+// gate can be exercised with the same fakes the POST cases use.
+func (env *testRig) do(req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	env.mux.ServeHTTP(rec, req)
 
@@ -328,8 +304,8 @@ func (env *testRig) do(t *testing.T, method, path string, body []byte, headers m
 func register(t *testing.T, env *testRig, mutate func(*webhook.Registration)) (string, string) {
 	t.Helper()
 
-	prodToken, prodHash := mint(t)
-	testToken, testHash := mint(t)
+	prodToken, prodHash := webhook.MintToken()
+	testToken, testHash := webhook.MintToken()
 
 	reg := &webhook.Registration{
 		ID:            defaultRegID,
@@ -347,17 +323,6 @@ func register(t *testing.T, env *testRig, mutate func(*webhook.Registration)) (s
 	env.store.putHash(testHash, reg, webhook.EndpointTest)
 
 	return prodToken, testToken
-}
-
-func mint(t *testing.T) (string, string) {
-	t.Helper()
-
-	token, hash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint token: %v", err)
-	}
-
-	return token, hash
 }
 
 // errBody and okBody decode the two response envelope shapes.
@@ -427,7 +392,7 @@ func TestUnknownTokenReturns404(t *testing.T) {
 	t.Parallel()
 
 	env := newRig(t, nil)
-	token, _ := mint(t)
+	token, _ := webhook.MintToken()
 
 	rec := env.post(t, prodPrefix+token, []byte(sampleJSON), nil)
 
@@ -507,7 +472,7 @@ func TestNonPostMethodStartsNoRun(t *testing.T) {
 	}
 
 	for _, tt := range cases {
-		rec := env.do(t, tt.method, tt.path, []byte(sampleJSON), nil)
+		rec := env.do(httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, strings.NewReader(sampleJSON)))
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s: status = %d, want 405", tt.method, rec.Code)
 		}
@@ -796,7 +761,7 @@ func TestHandlerNeverLogsTokenOrPath(t *testing.T) {
 		t.Parallel()
 
 		env := newRig(t, nil)
-		token, _ := mint(t)
+		token, _ := webhook.MintToken()
 		path := prodPrefix + token
 
 		rec := env.post(t, path, []byte(sampleJSON), nil)

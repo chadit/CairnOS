@@ -58,7 +58,7 @@ func (a *App) cmdAllowActionAdd(args []string) int {
 	flags := flag.NewFlagSet(allowActionAdd, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -80,7 +80,7 @@ func (a *App) cmdAllowActionAdd(args []string) int {
 
 	path, src, mode, err := a.readConfigFile(*dirFlag)
 	if err != nil {
-		a.printCmdErr(allowActionAdd, err)
+		a.printErrf("%s: %v\n", allowActionAdd, err)
 
 		return ExitFailure
 	}
@@ -99,7 +99,7 @@ func (a *App) cmdAllowActionAdd(args []string) int {
 	}
 
 	if err := a.writeFileAtomic(path, edited, mode); err != nil {
-		a.printCmdErr(allowActionAdd, err)
+		a.printErrf("%s: %v\n", allowActionAdd, err)
 
 		return ExitFailure
 	}
@@ -117,7 +117,7 @@ func (a *App) cmdAllowActionList(args []string) int {
 	flags := flag.NewFlagSet(allowActionList, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -131,7 +131,7 @@ func (a *App) cmdAllowActionList(args []string) int {
 
 	path, src, _, err := a.readConfigFile(*dirFlag)
 	if err != nil {
-		a.printCmdErr(allowActionList, err)
+		a.printErrf("%s: %v\n", allowActionList, err)
 
 		return ExitFailure
 	}

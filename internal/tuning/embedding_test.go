@@ -169,7 +169,7 @@ func embeddingReplayEngine(target runner.Runner, comparator tuning.Comparator) *
 	cfg.Runners = soleRunner(target)
 	cfg.Comparator = comparator
 
-	return tuning.New(nil, cfg)
+	return tuning.New(nil, &cfg)
 }
 
 func TestReplayEmbeddingRecordsCalibrationScores(t *testing.T) {

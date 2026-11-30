@@ -274,7 +274,7 @@ func scanWorkspace(row scanner) (*Workspace, error) {
 
 	err := row.Scan(&workspace.ID, &workspace.Name, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with the query's identity, including the sql.ErrNoRows translation
+		return nil, fmt.Errorf("scan workspace: %w", err)
 	}
 
 	workspace.CreatedAt = createdAt.Time
@@ -291,7 +291,7 @@ func scanMember(row scanner) (*Member, error) {
 
 	err := row.Scan(&member.WorkspaceID, &member.Subject, &member.Role, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with the query's identity
+		return nil, fmt.Errorf("scan member: %w", err)
 	}
 
 	member.CreatedAt = createdAt.Time

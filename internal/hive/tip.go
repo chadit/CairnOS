@@ -32,21 +32,16 @@ const (
 	CategoryGeneral    Category = "general"
 )
 
-// validCategories is the membership set the transform and the config validator
-// check a category against. A category not in this set never rides on a tip.
-var validCategories = map[Category]struct{}{ //nolint:gochecknoglobals // a fixed lookup set, the content-free counterpart to an enum; it carries no state
-	CategoryJobSearch:  {},
-	CategoryCodeGen:    {},
-	CategoryResearch:   {},
-	CategoryAutomation: {},
-	CategoryGeneral:    {},
-}
-
 // ValidCategory reports whether tag is one of the fixed, shareable categories.
+// The transform and the config validator both check a category here, so a
+// category outside this set never rides on a tip.
 func ValidCategory(tag Category) bool {
-	_, ok := validCategories[tag]
-
-	return ok
+	switch tag {
+	case CategoryJobSearch, CategoryCodeGen, CategoryResearch, CategoryAutomation, CategoryGeneral:
+		return true
+	default:
+		return false
+	}
 }
 
 // RunnerType is the coarse runner kind a tip names, an enum rather than a

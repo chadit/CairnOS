@@ -16,7 +16,25 @@ const (
 	versionTOMLAfter = "name = \"alpha-workflow\"\nversion = \"2\"\n"
 )
 
-func testWorkflowVersionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+// versionSuite is what the workflow-version cases call, prune included.
+type versionSuite interface {
+	store.WorkflowVersionStore
+	store.Maintainer
+}
+
+// VersionSuite binds the workflow-version cases to openFn.
+func VersionSuite[S versionSuite](openFn OpenFunc[S]) Suite {
+	return bind(suiteVersions, openFn, []conformanceCase[S]{
+		{name: "WorkflowVersionRoundTrip", run: testWorkflowVersionRoundTrip},
+		{name: "WorkflowVersionSaveStampsTime", run: testWorkflowVersionSaveStampsTime},
+		{name: "WorkflowVersionReSaveKeepsOriginal", run: testWorkflowVersionReSaveKeepsOriginal},
+		{name: "WorkflowVersionNotFound", run: testWorkflowVersionNotFound},
+		{name: "WorkflowVersionListNewestFirst", run: testWorkflowVersionListNewestFirst},
+		{name: "PruneLeavesWorkflowVersions", run: testPruneLeavesWorkflowVersions},
+	})
+}
+
+func testWorkflowVersionRoundTrip[S versionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -47,7 +65,7 @@ func testWorkflowVersionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S
 	}
 }
 
-func testWorkflowVersionSaveStampsTime[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testWorkflowVersionSaveStampsTime[S versionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -72,7 +90,7 @@ func testWorkflowVersionSaveStampsTime[S store.Store](t *testing.T, openFn OpenF
 	}
 }
 
-func testWorkflowVersionReSaveKeepsOriginal[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testWorkflowVersionReSaveKeepsOriginal[S versionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -109,7 +127,7 @@ func testWorkflowVersionReSaveKeepsOriginal[S store.Store](t *testing.T, openFn 
 	}
 }
 
-func testWorkflowVersionNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testWorkflowVersionNotFound[S versionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -120,7 +138,7 @@ func testWorkflowVersionNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]
 	}
 }
 
-func testWorkflowVersionListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testWorkflowVersionListNewestFirst[S versionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -160,7 +178,7 @@ func testWorkflowVersionListNewestFirst[S store.Store](t *testing.T, openFn Open
 	}
 }
 
-func testPruneLeavesWorkflowVersions[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testPruneLeavesWorkflowVersions[S versionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)

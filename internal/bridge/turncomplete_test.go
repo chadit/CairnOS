@@ -97,7 +97,7 @@ func TestCoreSignalsCompletionAfterReply(t *testing.T) {
 	rig := newFixture(t, grantChat())
 	out := newCompletingOut()
 
-	inbound := rig.message(msgGo)
+	inbound := rig.messageFrom(testSenderID, msgGo)
 	inbound.Out = out
 
 	rig.core.Handle(t.Context(), inbound)
@@ -126,7 +126,7 @@ func TestCoreSignalsCompletionAfterDecision(t *testing.T) {
 	rig.chat.ProposeOn(msgPropose)
 
 	proposeOut := newCompletingOut()
-	propose := rig.message(msgPropose)
+	propose := rig.messageFrom(testSenderID, msgPropose)
 	propose.Out = proposeOut
 
 	rig.core.Handle(t.Context(), propose)
@@ -160,7 +160,7 @@ func TestCoreSignalsCompletionOnDrainedDrop(t *testing.T) {
 	rig.core.Drain()
 
 	out := newCompletingOut()
-	inbound := rig.message(msgGo)
+	inbound := rig.messageFrom(testSenderID, msgGo)
 	inbound.Out = out
 
 	rig.core.Handle(t.Context(), inbound)
@@ -184,7 +184,7 @@ func TestCoreHandlesOutboundWithoutCompletionHook(t *testing.T) {
 
 	rig := newFixture(t, grantChat())
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
 	bridgetest.WaitFor(t, func() bool { return rig.out.HasText(bridgetest.ReplyText) })
 }
@@ -201,18 +201,18 @@ func TestCoreSignalsCompletionOnFullInbox(t *testing.T) {
 	rig := newFixture(t, grantChat())
 	rig.chat.GateOn(blockText)
 
-	rig.handle(t, rig.message(blockText))
+	rig.handle(t, rig.messageFrom(testSenderID, blockText))
 
 	// The blocked turn has to be off the inbox and running before the fill
 	// starts, or the fill would be short by one and nothing would overflow.
 	bridgetest.WaitFor(t, func() bool { return len(rig.chat.Turns()) == 1 })
 
 	for range testInboxSize {
-		rig.handle(t, rig.message(msgGo))
+		rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 	}
 
 	out := newCompletingOut()
-	overflowing := rig.message(msgGo)
+	overflowing := rig.messageFrom(testSenderID, msgGo)
 	overflowing.Out = out
 
 	rig.core.Handle(t.Context(), overflowing)
@@ -222,7 +222,7 @@ func TestCoreSignalsCompletionOnFullInbox(t *testing.T) {
 		t.Errorf("sends landed before completion = %d, want 0 for a dropped inbound", got)
 	}
 
-	if got := rig.updateCount(bridge.OutcomeError); got != 1 {
+	if got := rig.metrics.UpdateCount(testTransport, testIdentity, bridge.OutcomeError); got != 1 {
 		t.Errorf("overflow count = %d, want 1", got)
 	}
 

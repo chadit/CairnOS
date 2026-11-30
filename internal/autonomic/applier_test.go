@@ -44,7 +44,7 @@ prompt = "hello"
 // minimal workflow, returning the applier under examination and the workflow
 // path so each case can inspect the file after apply or revert.
 type fixture struct {
-	db           store.Store
+	db           *sqlite.Store
 	applier      *autonomic.Applier
 	workflowPath string
 }
@@ -77,7 +77,7 @@ func newFixture(t *testing.T, enabled bool) *fixture {
 		}
 	})
 
-	applier := autonomic.New(db, autonomic.Config{
+	applier := autonomic.New(autonomic.Stores{WorkflowVersionStore: db, SuggestionStore: db, AuditLog: db}, autonomic.Config{
 		AutoApplyEnabled: enabled,
 		WorkflowsDir:     workflowsDir,
 		Actor:            "test",
@@ -110,7 +110,7 @@ func fixedClock() func() time.Time {
 
 // seedApproved stores an approved suggestion of the given kind targeting the
 // minimal workflow, the precondition Apply needs.
-func seedApproved(t *testing.T, db store.Store, id string, kind store.SuggestionKind) {
+func seedApproved(t *testing.T, db store.SuggestionStore, id string, kind store.SuggestionKind) {
 	t.Helper()
 
 	err := db.SaveSuggestion(t.Context(), &store.Suggestion{
@@ -175,7 +175,7 @@ func TestApplyCachingRecordsRollbackAndAnnotates(t *testing.T) {
 	}
 
 	// An audit row records the apply.
-	audits, err := fix.db.ListAudit(t.Context(), store.AuditFilter{})
+	audits, err := fix.db.ListAudit(t.Context(), 0)
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestRevertRestoresPriorVersion(t *testing.T) {
 		t.Errorf("revert result = %+v, want the stored hash back for a workflow with no includes", restored)
 	}
 
-	audits, err := fix.db.ListAudit(t.Context(), store.AuditFilter{})
+	audits, err := fix.db.ListAudit(t.Context(), 0)
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestRevertReportsTheHashTheRestoredWorkflowHas(t *testing.T) {
 		t.Fatalf("revert result = %+v, want stored %s and current %s", restored, applied.PriorHash, reloaded.Hash)
 	}
 
-	audits, err := fix.db.ListAudit(t.Context(), store.AuditFilter{})
+	audits, err := fix.db.ListAudit(t.Context(), 0)
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}

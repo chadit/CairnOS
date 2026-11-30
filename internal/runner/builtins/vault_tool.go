@@ -90,7 +90,9 @@ func validateVaultTags(task *runner.Task) error {
 func (v *VaultQuery) Execute(ctx context.Context, task *runner.Task) (runner.Result, error) {
 	start := time.Now()
 
-	result, err := v.store.Query(ctx, v.queryFrom(task))
+	query := v.queryFrom(task)
+
+	result, err := v.store.Query(ctx, &query)
 	if err != nil {
 		return runner.Result{}, storeFailure("query vault", err)
 	}

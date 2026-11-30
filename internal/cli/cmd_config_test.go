@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/cli"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 const (
@@ -156,9 +157,7 @@ func TestConfigAllowActionAddKeepsModeAndSymlink(t *testing.T) {
 	home := t.TempDir()
 	link := filepath.Join(home, cli.ConfigFileName)
 
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+	symlinktest.Link(t, target, link)
 
 	code, _, stderr := runCLI(t, configCmd, allowActionCmd, "add", allowedName, flagDirArg, home)
 	if code != cli.ExitOK {

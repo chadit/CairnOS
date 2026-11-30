@@ -205,7 +205,7 @@ func scanSuggestion(row rowScanner) (*store.Suggestion, error) {
 	err := row.Scan(&suggestion.ID, &kind, &suggestion.Target, &status, &suggestion.Rationale,
 		&evidence, &proposed, &savings, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and suggestion id
+		return nil, fmt.Errorf("scan suggestion: %w", err)
 	}
 
 	suggestion.Kind = store.SuggestionKind(kind)

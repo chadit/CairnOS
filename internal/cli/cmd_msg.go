@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"text/tabwriter"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -246,7 +247,7 @@ func (a *App) printIdentities(identities []*cairnosv1.Identity) {
 		return
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "NAME\tTRANSPORT\tUSERNAME\tDISPLAY\tURL\n")
 

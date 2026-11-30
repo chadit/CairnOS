@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/config"
+	"github.com/chadit/CairnOS/internal/environ"
 )
 
 // credRunnerName is the runner block most cases here name, and zaiKeyEnv the
@@ -183,7 +184,7 @@ func TestLoadRefusesRunnerNamesThatShareOneKey(t *testing.T) {
 	toml := "[runner.z-ai]\ntype = \"openai\"\nmodel = \"glm\"\n\n" +
 		"[runner.z_ai]\ntype = \"openai\"\nmodel = \"glm\"\n"
 
-	_, err := config.Load(writeConfig(t, toml))
+	_, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("load error = %v, want one wrapping ErrInvalidConfig", err)
 	}
@@ -205,7 +206,7 @@ func TestLoadKeepsRunnerNamesThatDiffer(t *testing.T) {
 	toml := "[runner.zai]\ntype = \"openai\"\nmodel = \"glm\"\n\n" +
 		"[runner.openai]\nmodel = \"gpt\"\n"
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}

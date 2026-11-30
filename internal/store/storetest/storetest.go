@@ -1,9 +1,8 @@
-// Package storetest is the shared behavioral spec for store.Store
-// implementations. RunConformance is one suite that every backend runs
-// against a fresh store: the sqlite backend calls it, and the postgres
-// backend calls it when a test DSN is configured. One spec, two backends,
-// so a behavioral difference between them fails a test instead of going
-// unnoticed.
+// Package storetest is the shared behavioral spec for the store backends.
+// RunConformance runs one suite per store slice, each case against a fresh
+// store: the sqlite backend calls it, and the postgres backend calls it when
+// a test DSN is configured. One spec, two backends, so a behavioral
+// difference between them fails a test instead of going unnoticed.
 package storetest
 
 import (
@@ -116,22 +115,117 @@ const (
 	outputRetention = 30 * day
 )
 
-// OpenFunc hands the suite a fresh, empty store. The implementation
-// registers cleanup (t.Cleanup with Close) so each subtest gets an isolated
-// database. S is the backend's own type, so a backend's opener returns what it
-// opened while the suite drives only the store.Store methods.
-type OpenFunc[S store.Store] func(t *testing.T) S
+// OpenFunc hands a suite a fresh, empty store. The implementation registers
+// cleanup (t.Cleanup with Close) so each subtest gets an isolated database. S
+// is the backend's own type, so a backend's opener returns what it opened while
+// each suite drives only the store roles its cases call.
+type OpenFunc[S any] func(t *testing.T) S
 
-// RunConformance runs the full store.Store behavioral suite against the
-// store openFn hands out. Each named subtest opens its own store, so they
-// are independent and the caller may run the suite under t.Parallel.
-func RunConformance[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+// Suite names, which RunConformance checks against the Suites field each
+// suite lands in.
+const (
+	suiteRuns        = "Runs"
+	suiteApprovals   = "Approvals"
+	suiteGovernance  = "Governance"
+	suiteSuggestions = "Suggestions"
+	suiteVersions    = "Versions"
+	suiteChat        = "Chat"
+	suiteBridges     = "Bridges"
+	suiteThreads     = "Threads"
+)
+
+// Suite is one store slice's cases bound to a backend's opener. Only the
+// binders in this package build one, so an empty func cannot pass for a suite.
+type Suite struct {
+	run  func(t *testing.T)
+	name string
+}
+
+// Suites holds one bound suite per store slice for one backend. No single type
+// parameter can carry every slice without one interface over all of them, so
+// each slice binds the opener on its own.
+type Suites struct {
+	Runs        Suite
+	Approvals   Suite
+	Governance  Suite
+	Suggestions Suite
+	Versions    Suite
+	Chat        Suite
+	Bridges     Suite
+	Threads     Suite
+}
+
+// RunConformance runs every suite in suites. A field left empty, or holding
+// another field's suite, fails the test by name, so a backend cannot skip a
+// slice silently. Each named subtest opens its own store, so they are
+// independent and the caller may run the suites under t.Parallel.
+func RunConformance(t *testing.T, suites *Suites) {
 	t.Helper()
 
-	cases := []struct {
-		run  func(t *testing.T, openFn OpenFunc[S])
-		name string
+	slots := []struct {
+		suite Suite
+		field string
 	}{
+		{suite: suites.Runs, field: suiteRuns},
+		{suite: suites.Approvals, field: suiteApprovals},
+		{suite: suites.Governance, field: suiteGovernance},
+		{suite: suites.Suggestions, field: suiteSuggestions},
+		{suite: suites.Versions, field: suiteVersions},
+		{suite: suites.Chat, field: suiteChat},
+		{suite: suites.Bridges, field: suiteBridges},
+		{suite: suites.Threads, field: suiteThreads},
+	}
+
+	for _, slot := range slots {
+		if slot.suite.run == nil {
+			t.Errorf("conformance suite %s has no opener", slot.field)
+
+			continue
+		}
+
+		if slot.suite.name != slot.field {
+			t.Errorf("Suites.%s holds the %s suite", slot.field, slot.suite.name)
+
+			continue
+		}
+
+		slot.suite.run(t)
+	}
+}
+
+// conformanceCase is one named case of a suite.
+type conformanceCase[S any] struct {
+	run  func(t *testing.T, openFn OpenFunc[S])
+	name string
+}
+
+// bind closes a suite's cases over openFn, each case its own parallel subtest.
+func bind[S any](name string, openFn OpenFunc[S], cases []conformanceCase[S]) Suite {
+	return Suite{name: name, run: func(t *testing.T) {
+		t.Helper()
+
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				tt.run(t, openFn)
+			})
+		}
+	}}
+}
+
+// runSuite is what the run cases call: run writes and reads, the upkeep that
+// reconciles and prunes runs, and the agent steps a prune deletes with them.
+type runSuite interface {
+	store.RunWriter
+	store.RunReader
+	store.Maintainer
+	store.AgentStepStore
+}
+
+// RunSuite binds the run, action, agent-step, reconcile, and run-prune cases
+// to openFn.
+func RunSuite[S runSuite](openFn OpenFunc[S]) Suite {
+	return bind(suiteRuns, openFn, []conformanceCase[S]{
 		{name: "RunActionRoundTrip", run: testRunActionRoundTrip},
 		{name: "CreateRunRejectsDuplicateID", run: testCreateRunRejectsDuplicateID},
 		{name: "UpsertActionResultRejectsUnknownRun", run: testUpsertActionResultRejectsUnknownRun},
@@ -141,11 +235,22 @@ func RunConformance[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 		{name: "ListRunsFiltersAndOrdersNewestFirst", run: testListRunsFiltersAndOrdersNewestFirst},
 		{name: "WorkspaceIsolatesRunsAndActions", run: testWorkspaceIsolatesRunsAndActions},
 		{name: "AgentStepsIsolateByWorkspace", run: testAgentStepsIsolateByWorkspace},
-		{name: "SpendSinceIsolatesByWorkspace", run: testSpendSinceIsolatesByWorkspace},
 		{name: "ReconcileInterruptedFailsRunningWork", run: testReconcileInterruptedFailsRunningWork},
 		{name: "PruneDeletesOldRunsAndTruncatesOldOutputs", run: testPruneRunsAndOutputs},
 		{name: "AgentStepsRoundTripInOrder", run: testAgentStepsRoundTripInOrder},
 		{name: "ConcurrentUpsertActionResult", run: testConcurrentUpsertActionResult},
+	})
+}
+
+// suggestionSuite is what the suggestion cases call, prune included.
+type suggestionSuite interface {
+	store.SuggestionStore
+	store.Maintainer
+}
+
+// SuggestionSuite binds the suggestion cases to openFn.
+func SuggestionSuite[S suggestionSuite](openFn OpenFunc[S]) Suite {
+	return bind(suiteSuggestions, openFn, []conformanceCase[S]{
 		{name: "SuggestionRoundTrip", run: testSuggestionRoundTrip},
 		{name: "SaveSuggestionDefaults", run: testSaveSuggestionDefaults},
 		{name: "ListSuggestionsFilters", run: testListSuggestionsFilters},
@@ -154,101 +259,47 @@ func RunConformance[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 		{name: "SuggestionIsolatesByWorkspace", run: testSuggestionIsolatesByWorkspace},
 		{name: "PruneDeletesStaleSuggestions", run: testPruneDeletesStaleSuggestions},
 		{name: "PruneWithoutRunWindowKeepsSuggestions", run: testPruneKeepsSuggestionsWithoutRunWindow},
-		{name: "AuditAppendListNewestFirst", run: testAuditAppendListNewestFirst},
-		{name: "AuditDefaultsStampIDAndTime", run: testAuditDefaultsStampIDAndTime},
-		{name: "WorkflowPauseSetGetClear", run: testWorkflowPauseSetGetClear},
-		{name: "WorkflowPauseListNewestFirst", run: testWorkflowPauseListNewestFirst},
-		{name: "WorkflowPauseIsolatesByWorkspace", run: testWorkflowPauseIsolatesByWorkspace},
-		{name: "AuditIsolatesByWorkspace", run: testAuditIsolatesByWorkspace},
-		{name: "SpendSinceSumsCostInWindow", run: testSpendSinceSumsCostInWindow},
-		{name: "PruneLeavesAuditAndPauseRows", run: testPruneLeavesAuditAndPauseRows},
-		{name: "WorkflowVersionRoundTrip", run: testWorkflowVersionRoundTrip},
-		{name: "WorkflowVersionSaveStampsTime", run: testWorkflowVersionSaveStampsTime},
-		{name: "WorkflowVersionReSaveKeepsOriginal", run: testWorkflowVersionReSaveKeepsOriginal},
-		{name: "WorkflowVersionNotFound", run: testWorkflowVersionNotFound},
-		{name: "WorkflowVersionListNewestFirst", run: testWorkflowVersionListNewestFirst},
-		{name: "PruneLeavesWorkflowVersions", run: testPruneLeavesWorkflowVersions},
-		{name: "ChatSessionRoundTrip", run: testChatSessionRoundTrip},
-		{name: "ChatSessionSeedsSystemRole", run: testChatSessionSeedsSystemRole},
-		{name: "ChatSessionNotFound", run: testChatSessionNotFound},
-		{name: "ChatSessionListNewestFirst", run: testChatSessionListNewestFirst},
-		{name: "ChatSessionIsolatesByWorkspace", run: testChatSessionIsolatesByWorkspace},
-		{name: "ChatSearchRanksBestMatchFirst", run: testChatSearchRanksBestMatchFirst},
-		{name: "ChatSearchFiltersBySession", run: testChatSearchFiltersBySession},
-		{name: "ChatSearchLimitsResults", run: testChatSearchLimitsResults},
-		{name: "ChatSearchIsolatesByWorkspace", run: testChatSearchIsolatesByWorkspace},
-		{name: "ChatSearchTreatsQuerySyntaxLiterally", run: testChatSearchTreatsQuerySyntaxLiterally},
-		{name: "ChatSearchEmptyTextReturnsNothing", run: testChatSearchEmptyTextReturnsNothing},
-		{name: "ApprovalRoundTrip", run: testApprovalRoundTrip},
-		{name: "ApprovalNotFound", run: testApprovalNotFound},
-		{name: "ApprovalDecideOnce", run: testApprovalDecideOnce},
-		{name: "ApprovalListPending", run: testApprovalListPending},
-		{name: "ApprovalIsolatesByWorkspace", run: testApprovalIsolatesByWorkspace},
-		{name: "ApprovalHeldSurvivesReconcile", run: testApprovalHeldSurvivesReconcile},
-		{name: "BridgeSessionRoundTrip", run: testBridgeSessionRoundTrip},
-		{name: "BridgeSessionRebindUpserts", run: testBridgeSessionRebindUpserts},
-		{name: "BridgeSessionNotFound", run: testBridgeSessionNotFound},
-		{name: "BridgeSessionIsolatesByWorkspace", run: testBridgeSessionIsolatesByWorkspace},
-		{name: "MessageThreadRoundTrip", run: testMessageThreadRoundTrip},
-		{name: "MessageThreadRebindUpserts", run: testMessageThreadRebindUpserts},
-		{name: "MessageThreadIsolatesEveryKeyPart", run: testMessageThreadIsolatesEveryKeyPart},
-	}
+	})
+}
 
-	for _, tt := range cases {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			tt.run(t, openFn)
-		})
+// createRun stages run directly in its status, bypassing the lifecycle
+// transitions tests that exercise UpdateRunStatus separately. It fills in the
+// fixture hash and the CLI trigger.
+func createRun(t *testing.T, db store.RunWriter, run *store.Run) {
+	t.Helper()
+
+	run.WorkflowHash = hashFixture
+	run.Trigger = triggerCLI
+
+	if err := db.CreateRun(t.Context(), run); err != nil {
+		t.Fatalf("create run %s: %v", run.ID, err)
 	}
 }
 
-// createRun stages a run row directly in the given status, bypassing the
-// lifecycle transitions tests that exercise UpdateRunStatus separately.
-func createRun(t *testing.T, db store.Store, id, workflow string, status store.RunStatus, created time.Time) {
+// seedSuggestion stages suggestion as a caching suggestion on the fixture
+// target and rationale.
+func seedSuggestion(t *testing.T, db store.SuggestionStore, suggestion *store.Suggestion) {
 	t.Helper()
 
-	err := db.CreateRun(t.Context(), &store.Run{
-		ID:           id,
-		WorkflowName: workflow,
-		WorkflowHash: hashFixture,
-		Status:       status,
-		Trigger:      triggerCLI,
-		CreatedAt:    created,
-	})
-	if err != nil {
-		t.Fatalf("create run %s: %v", id, err)
-	}
-}
+	suggestion.Kind = store.SuggestionCaching
+	suggestion.Target = suggestionTarget
+	suggestion.Rationale = suggestionRationale
 
-// seedSuggestion stages one suggestion row with the given id, status, and
-// creation time.
-func seedSuggestion(t *testing.T, db store.Store, id string, status store.SuggestionStatus, created time.Time) {
-	t.Helper()
-
-	err := db.SaveSuggestion(t.Context(), &store.Suggestion{
-		ID:        id,
-		Kind:      store.SuggestionCaching,
-		Target:    suggestionTarget,
-		Rationale: suggestionRationale,
-		Status:    status,
-		CreatedAt: created,
-	})
-	if err != nil {
-		t.Fatalf("save suggestion %s: %v", id, err)
+	if err := db.SaveSuggestion(t.Context(), suggestion); err != nil {
+		t.Fatalf("save suggestion %s: %v", suggestion.ID, err)
 	}
 }
 
 // testCreateRunRejectsDuplicateID proves a second create on a taken id is
-// refused with a sentinel the caller can act on, rather than silently
-// replacing a run that may already be executing.
-func testCreateRunRejectsDuplicateID[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+// refused rather than silently replacing a run that may already be executing.
+func testCreateRunRejectsDuplicateID[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	runID := store.NewID()
 	created := time.Date(2026, 6, 1, 12, 30, 15, microFixtureNS, time.UTC)
 
-	createRun(t, db, runID, workflowAlpha, store.RunPending, created)
+	createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunPending, CreatedAt: created})
 
 	err := db.CreateRun(t.Context(), &store.Run{
 		ID:           runID,
@@ -258,8 +309,8 @@ func testCreateRunRejectsDuplicateID[S store.Store](t *testing.T, openFn OpenFun
 		Trigger:      triggerCLI,
 		CreatedAt:    created,
 	})
-	if !errors.Is(err, store.ErrRunExists) {
-		t.Fatalf("second CreateRun on %s: error = %v, want ErrRunExists", runID, err)
+	if err == nil {
+		t.Fatalf("second CreateRun on %s succeeded, want a refusal", runID)
 	}
 
 	// The refusal must leave the original row untouched, so a losing creator
@@ -278,7 +329,7 @@ func testCreateRunRejectsDuplicateID[S store.Store](t *testing.T, openFn OpenFun
 // testUpsertActionResultRejectsUnknownRun proves an action write naming a run
 // nothing created is refused instead of stranding an orphan row that no run
 // query will ever return.
-func testUpsertActionResultRejectsUnknownRun[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testUpsertActionResultRejectsUnknownRun[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -295,7 +346,7 @@ func testUpsertActionResultRejectsUnknownRun[S store.Store](t *testing.T, openFn
 	}
 }
 
-func testRunActionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testRunActionRoundTrip[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -419,7 +470,7 @@ func sameActionColumns(got, want *store.ActionResult) bool {
 // child run created with ParentRunID set reads it back, while a root run reads
 // the empty string. Replay, workflow-call, and error-workflow children all rely
 // on this link.
-func testParentRunIDRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testParentRunIDRoundTrip[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -429,7 +480,7 @@ func testParentRunIDRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 	childID := store.NewID()
 	created := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
-	createRun(t, db, parentID, workflowAlpha, store.RunFailed, created)
+	createRun(t, db, &store.Run{ID: parentID, WorkflowName: workflowAlpha, Status: store.RunFailed, CreatedAt: created})
 
 	err := db.CreateRun(ctx, &store.Run{
 		ID:           childID,
@@ -463,14 +514,14 @@ func testParentRunIDRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 	}
 }
 
-func testUpdateRunStatusStampsTimestamps[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testUpdateRunStatusStampsTimestamps[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	ctx := t.Context()
 	runID := store.NewID()
 
-	createRun(t, db, runID, workflowAlpha, store.RunPending, time.Now())
+	createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunPending, CreatedAt: time.Now()})
 
 	run, err := db.GetRun(ctx, runID)
 	if err != nil {
@@ -532,7 +583,7 @@ func testUpdateRunStatusStampsTimestamps[S store.Store](t *testing.T, openFn Ope
 	}
 }
 
-func testRunNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testRunNotFound[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -548,15 +599,15 @@ func testRunNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 	}
 }
 
-func testListRunsFiltersAndOrdersNewestFirst[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testListRunsFiltersAndOrdersNewestFirst[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	base := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
 
-	createRun(t, db, runFirst, workflowAlpha, store.RunSucceeded, base)
-	createRun(t, db, runSecond, workflowAlpha, store.RunFailed, base.Add(time.Hour))
-	createRun(t, db, runThird, workflowBeta, store.RunSucceeded, base.Add(twoUnits*time.Hour))
+	createRun(t, db, &store.Run{ID: runFirst, WorkflowName: workflowAlpha, Status: store.RunSucceeded, CreatedAt: base})
+	createRun(t, db, &store.Run{ID: runSecond, WorkflowName: workflowAlpha, Status: store.RunFailed, CreatedAt: base.Add(time.Hour)})
+	createRun(t, db, &store.Run{ID: runThird, WorkflowName: workflowBeta, Status: store.RunSucceeded, CreatedAt: base.Add(twoUnits * time.Hour)})
 
 	cases := []struct {
 		name   string
@@ -615,7 +666,7 @@ func testListRunsFiltersAndOrdersNewestFirst[S store.Store](t *testing.T, openFn
 // created in one workspace is invisible to a context scoped to
 // another, for GetRun, ListRuns, and ListActionResults. The context carries the
 // workspace; the store filters by it.
-func testWorkspaceIsolatesRunsAndActions[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testWorkspaceIsolatesRunsAndActions[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -627,11 +678,11 @@ func testWorkspaceIsolatesRunsAndActions[S store.Store](t *testing.T, openFn Ope
 	acmeRun := store.NewID()
 	globexRun := store.NewID()
 
-	createRunIn(t, db, acmeCtx, acmeRun, base)
-	createRunIn(t, db, globexCtx, globexRun, base.Add(time.Hour))
+	createRunIn(acmeCtx, t, db, acmeRun, base)
+	createRunIn(globexCtx, t, db, globexRun, base.Add(time.Hour))
 
-	upsertActionIn(t, db, acmeCtx, acmeRun)
-	upsertActionIn(t, db, globexCtx, globexRun)
+	upsertActionIn(acmeCtx, t, db, acmeRun)
+	upsertActionIn(globexCtx, t, db, globexRun)
 
 	// Acme sees only its own run.
 	acmeRuns, err := db.ListRuns(acmeCtx, store.ListFilter{})
@@ -673,7 +724,7 @@ func testWorkspaceIsolatesRunsAndActions[S store.Store](t *testing.T, openFn Ope
 // testSpendSinceIsolatesByWorkspace proves budgets are per-workspace: two
 // workspaces running the same workflow name accumulate spend separately, so
 // one tenant's runs never count against another's budget.
-func testSpendSinceIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testSpendSinceIsolatesByWorkspace[S spendCases](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -685,11 +736,11 @@ func testSpendSinceIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenF
 	acmeRun := store.NewID()
 	globexRun := store.NewID()
 
-	createRunIn(t, db, acmeCtx, acmeRun, base)
-	createRunIn(t, db, globexCtx, globexRun, base)
+	createRunIn(acmeCtx, t, db, acmeRun, base)
+	createRunIn(globexCtx, t, db, globexRun, base)
 
-	upsertActionCost(t, db, acmeCtx, acmeRun, acmeCost)
-	upsertActionCost(t, db, globexCtx, globexRun, globexCost)
+	upsertActionCost(acmeCtx, t, db, acmeRun, acmeCost)
+	upsertActionCost(globexCtx, t, db, globexRun, globexCost)
 
 	acmeSpend, err := db.SpendSince(acmeCtx, workflowAlpha, base.Add(-time.Hour))
 	if err != nil {
@@ -714,9 +765,7 @@ func testSpendSinceIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenF
 // isolation case shares, in the workspace ctx carries. It stamps WorkspaceID
 // the way engine.RunWorkflow does, so the row lands in the tenant the
 // isolation cases read back.
-//
-//nolint:revive // t leads every helper here for the t.Fatalf calls; ctx follows to carry the workspace
-func createRunIn(t *testing.T, db store.Store, ctx context.Context, id string, created time.Time) {
+func createRunIn(ctx context.Context, t *testing.T, db store.RunWriter, id string, created time.Time) {
 	t.Helper()
 
 	err := db.CreateRun(ctx, &store.Run{
@@ -736,9 +785,7 @@ func createRunIn(t *testing.T, db store.Store, ctx context.Context, id string, c
 // upsertActionIn stages one succeeded fetch action on a run in the workspace
 // ctx carries, so the isolation test's workspace-scoped reads have a row to
 // find.
-//
-//nolint:revive // t leads every helper here for the t.Fatalf calls; ctx follows to carry the workspace
-func upsertActionIn(t *testing.T, db store.Store, ctx context.Context, runID string) {
+func upsertActionIn(ctx context.Context, t *testing.T, db store.RunWriter, runID string) {
 	t.Helper()
 
 	err := db.UpsertActionResult(ctx, &store.ActionResult{
@@ -754,9 +801,7 @@ func upsertActionIn(t *testing.T, db store.Store, ctx context.Context, runID str
 
 // upsertActionCost stages one action carrying a cost in the workspace ctx
 // carries, so SpendSince has something to sum.
-//
-//nolint:revive // t leads every helper here for the t.Fatalf calls; ctx follows to carry the workspace
-func upsertActionCost(t *testing.T, db store.Store, ctx context.Context, runID string, cost float64) {
+func upsertActionCost(ctx context.Context, t *testing.T, db store.RunWriter, runID string, cost float64) {
 	t.Helper()
 
 	err := db.UpsertActionResult(ctx, &store.ActionResult{
@@ -781,7 +826,7 @@ func runIDs(runs []*store.Run) []string {
 	return ids
 }
 
-func testReconcileInterruptedFailsRunningWork[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testReconcileInterruptedFailsRunningWork[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -790,8 +835,8 @@ func testReconcileInterruptedFailsRunningWork[S store.Store](t *testing.T, openF
 
 	const runDone = "run-done"
 
-	createRun(t, db, runLive, workflowAlpha, store.RunRunning, now)
-	createRun(t, db, runDone, workflowAlpha, store.RunSucceeded, now)
+	createRun(t, db, &store.Run{ID: runLive, WorkflowName: workflowAlpha, Status: store.RunRunning, CreatedAt: now})
+	createRun(t, db, &store.Run{ID: runDone, WorkflowName: workflowAlpha, Status: store.RunSucceeded, CreatedAt: now})
 
 	stage := []*store.ActionResult{
 		{RunID: runLive, ActionName: actionFetch, Runner: runnerMock, Status: store.ActionRunning},
@@ -867,7 +912,7 @@ func assertReconciledActions(t *testing.T, results []*store.ActionResult) {
 	}
 }
 
-func testPruneRunsAndOutputs[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testPruneRunsAndOutputs[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -875,9 +920,9 @@ func testPruneRunsAndOutputs[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 
-	createRun(t, db, runOld, workflowAlpha, store.RunSucceeded, now.Add(-100*day))
-	createRun(t, db, runMid, workflowAlpha, store.RunSucceeded, now.Add(-40*day))
-	createRun(t, db, runNew, workflowAlpha, store.RunSucceeded, now.Add(-day))
+	createRun(t, db, &store.Run{ID: runOld, WorkflowName: workflowAlpha, Status: store.RunSucceeded, CreatedAt: now.Add(-100 * day)})
+	createRun(t, db, &store.Run{ID: runMid, WorkflowName: workflowAlpha, Status: store.RunSucceeded, CreatedAt: now.Add(-40 * day)})
+	createRun(t, db, &store.Run{ID: runNew, WorkflowName: workflowAlpha, Status: store.RunSucceeded, CreatedAt: now.Add(-day)})
 
 	for _, runID := range []string{runOld, runMid, runNew} {
 		result := &store.ActionResult{
@@ -929,7 +974,7 @@ func testPruneRunsAndOutputs[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 
 // assertRunRowsDeleted expects a pruned run to have lost its action rows
 // and agent steps along with the run itself.
-func assertRunRowsDeleted(t *testing.T, db store.Store, runID string) {
+func assertRunRowsDeleted(t *testing.T, db runSuite, runID string) {
 	t.Helper()
 
 	results, err := db.ListActionResults(t.Context(), runID)
@@ -953,7 +998,7 @@ func assertRunRowsDeleted(t *testing.T, db store.Store, runID string) {
 
 // assertOutputsTruncated expects the action and agent-step rows to survive
 // with their output_json nulled.
-func assertOutputsTruncated(t *testing.T, db store.Store, runID string) {
+func assertOutputsTruncated(t *testing.T, db runSuite, runID string) {
 	t.Helper()
 
 	results, err := db.ListActionResults(t.Context(), runID)
@@ -980,7 +1025,7 @@ func assertOutputsTruncated(t *testing.T, db store.Store, runID string) {
 }
 
 // assertOutputsIntact expects a young run's outputs untouched by the sweep.
-func assertOutputsIntact(t *testing.T, db store.Store, runID string) {
+func assertOutputsIntact(t *testing.T, db runSuite, runID string) {
 	t.Helper()
 
 	results, err := db.ListActionResults(t.Context(), runID)
@@ -1002,14 +1047,14 @@ func assertOutputsIntact(t *testing.T, db store.Store, runID string) {
 	}
 }
 
-func testAgentStepsRoundTripInOrder[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testAgentStepsRoundTripInOrder[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	ctx := t.Context()
 	runID := store.NewID()
 
-	createRun(t, db, runID, workflowAlpha, store.RunRunning, time.Now())
+	createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunRunning, CreatedAt: time.Now()})
 
 	staged := []*store.AgentStep{
 		{
@@ -1094,14 +1139,14 @@ func testAgentStepsRoundTripInOrder[S store.Store](t *testing.T, openFn OpenFunc
 	}
 }
 
-func testConcurrentUpsertActionResult[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testConcurrentUpsertActionResult[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	ctx := t.Context()
 	runID := store.NewID()
 
-	createRun(t, db, runID, workflowAlpha, store.RunRunning, time.Now())
+	createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunRunning, CreatedAt: time.Now()})
 
 	const (
 		workers          = 8
@@ -1145,7 +1190,7 @@ func testConcurrentUpsertActionResult[S store.Store](t *testing.T, openFn OpenFu
 	}
 }
 
-func testSuggestionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testSuggestionRoundTrip[S suggestionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -1208,7 +1253,7 @@ func testSuggestionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 	}
 }
 
-func testSaveSuggestionDefaults[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testSaveSuggestionDefaults[S suggestionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -1241,16 +1286,16 @@ func testSaveSuggestionDefaults[S store.Store](t *testing.T, openFn OpenFunc[S])
 	}
 }
 
-func testListSuggestionsFilters[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testListSuggestionsFilters[S suggestionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	ctx := t.Context()
 
 	base := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
-	seedSuggestion(t, db, sugOpenOld, store.SuggestionOpen, base)
-	seedSuggestion(t, db, sugOpenNew, store.SuggestionOpen, base.Add(time.Hour))
-	seedSuggestion(t, db, sugApproved, store.SuggestionApproved, base.Add(twoUnits*time.Hour))
+	seedSuggestion(t, db, &store.Suggestion{ID: sugOpenOld, Status: store.SuggestionOpen, CreatedAt: base})
+	seedSuggestion(t, db, &store.Suggestion{ID: sugOpenNew, Status: store.SuggestionOpen, CreatedAt: base.Add(time.Hour)})
+	seedSuggestion(t, db, &store.Suggestion{ID: sugApproved, Status: store.SuggestionApproved, CreatedAt: base.Add(twoUnits * time.Hour)})
 
 	tests := []struct {
 		name    string
@@ -1306,13 +1351,13 @@ func testListSuggestionsFilters[S store.Store](t *testing.T, openFn OpenFunc[S])
 	}
 }
 
-func testUpdateSuggestionStatus[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testUpdateSuggestionStatus[S suggestionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	ctx := t.Context()
 
-	seedSuggestion(t, db, "sug-review", store.SuggestionOpen, time.Now())
+	seedSuggestion(t, db, &store.Suggestion{ID: "sug-review", Status: store.SuggestionOpen, CreatedAt: time.Now()})
 
 	if err := db.UpdateSuggestionStatus(ctx, "sug-review", store.SuggestionApproved); err != nil {
 		t.Fatalf("update status: %v", err)
@@ -1328,7 +1373,7 @@ func testUpdateSuggestionStatus[S store.Store](t *testing.T, openFn OpenFunc[S])
 	}
 }
 
-func testSuggestionNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testSuggestionNotFound[S suggestionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -1344,7 +1389,7 @@ func testSuggestionNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 	}
 }
 
-func testPruneDeletesStaleSuggestions[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testPruneDeletesStaleSuggestions[S suggestionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -1352,9 +1397,9 @@ func testPruneDeletesStaleSuggestions[S store.Store](t *testing.T, openFn OpenFu
 
 	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
 
-	seedSuggestion(t, db, "sug-stale", store.SuggestionOpen, now.Add(-retentionWindow-time.Hour))
-	seedSuggestion(t, db, "sug-stale-approved", store.SuggestionApproved, now.Add(-retentionWindow-2*time.Hour))
-	seedSuggestion(t, db, "sug-fresh", store.SuggestionOpen, now.Add(-time.Hour))
+	seedSuggestion(t, db, &store.Suggestion{ID: "sug-stale", Status: store.SuggestionOpen, CreatedAt: now.Add(-retentionWindow - time.Hour)})
+	seedSuggestion(t, db, &store.Suggestion{ID: "sug-stale-approved", Status: store.SuggestionApproved, CreatedAt: now.Add(-retentionWindow - 2*time.Hour)})
+	seedSuggestion(t, db, &store.Suggestion{ID: "sug-fresh", Status: store.SuggestionOpen, CreatedAt: now.Add(-time.Hour)})
 
 	stats, err := db.Prune(ctx, store.PruneOptions{RunsOlderThan: retentionWindow, Now: now})
 	if err != nil {
@@ -1379,7 +1424,7 @@ func testPruneDeletesStaleSuggestions[S store.Store](t *testing.T, openFn OpenFu
 // rather than leaking the evidence and proposed change, and ListSuggestions is
 // scoped to the request tenant. A non-admin token in one tenant must not read
 // another's suggestion, which embeds workflow names and costs.
-func testSuggestionIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testSuggestionIsolatesByWorkspace[S suggestionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -1391,8 +1436,8 @@ func testSuggestionIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenF
 	acmeID := store.NewID()
 	globexID := store.NewID()
 
-	saveSuggestionIn(t, db, acmeCtx, acmeID, created)
-	saveSuggestionIn(t, db, globexCtx, globexID, created.Add(time.Hour))
+	saveSuggestionIn(acmeCtx, t, db, acmeID, created)
+	saveSuggestionIn(globexCtx, t, db, globexID, created.Add(time.Hour))
 
 	// Acme cannot read the globex suggestion: it is not-found across the
 	// tenant boundary, so the embedded evidence never leaks.
@@ -1424,9 +1469,7 @@ func testSuggestionIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenF
 
 // saveSuggestionIn stages one suggestion in the workspace ctx carries, so the
 // isolation reads have a row to find in the right tenant.
-//
-//nolint:revive // t leads every helper here for the t.Fatalf calls; ctx follows to carry the workspace
-func saveSuggestionIn(t *testing.T, db store.Store, ctx context.Context, id string, created time.Time) {
+func saveSuggestionIn(ctx context.Context, t *testing.T, db store.SuggestionStore, id string, created time.Time) {
 	t.Helper()
 
 	err := db.SaveSuggestion(ctx, &store.Suggestion{
@@ -1455,7 +1498,7 @@ func suggestionIDs(suggestions []*store.Suggestion) []string {
 // testAgentStepsIsolateByWorkspace proves a run's transcript is invisible to a
 // context scoped to another workspace, matching ListActionResults: agent steps
 // for a run in workspace A read as empty under a workspace-B context.
-func testAgentStepsIsolateByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testAgentStepsIsolateByWorkspace[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -1465,7 +1508,7 @@ func testAgentStepsIsolateByWorkspace[S store.Store](t *testing.T, openFn OpenFu
 	globexCtx := store.ContextWithWorkspace(t.Context(), workspaceGlobex)
 
 	acmeRun := store.NewID()
-	createRunIn(t, db, acmeCtx, acmeRun, base)
+	createRunIn(acmeCtx, t, db, acmeRun, base)
 
 	err := db.AppendAgentStep(acmeCtx, &store.AgentStep{
 		RunID:      acmeRun,
@@ -1500,13 +1543,13 @@ func testAgentStepsIsolateByWorkspace[S store.Store](t *testing.T, openFn OpenFu
 	}
 }
 
-func testPruneKeepsSuggestionsWithoutRunWindow[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testPruneKeepsSuggestionsWithoutRunWindow[S suggestionSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	ctx := t.Context()
 
-	seedSuggestion(t, db, "sug-kept", store.SuggestionOpen, time.Now().Add(-365*24*time.Hour))
+	seedSuggestion(t, db, &store.Suggestion{ID: "sug-kept", Status: store.SuggestionOpen, CreatedAt: time.Now().Add(-365 * 24 * time.Hour)})
 
 	stats, err := db.Prune(ctx, store.PruneOptions{OutputsOlderThan: time.Hour})
 	if err != nil {

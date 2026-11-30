@@ -56,7 +56,7 @@ const (
 	// authTestSecret meets the 32-byte HS256 floor.
 	authTestSecret = "0123456789abcdef0123456789abcdef"
 	// hs256EnvName is the variable the authenticator reads its secret from.
-	hs256EnvName = "CAIRNOS_AUTH_HS256_SECRET" //nolint:gosec // environment variable name, not a credential
+	hs256EnvName = "CAIRNOS_AUTH_HS256_SECRET"
 )
 
 // fakeAgent is an in-test ChatAgent that scripts one turn's events and records
@@ -177,29 +177,6 @@ func (f *fakeStore) count() int {
 	return len(f.appended)
 }
 
-// fakeClock is an advanceable clock injected as the authenticator's Now, so the
-// expiry test moves time past a token's exp without sleeping.
-type fakeClock struct {
-	now time.Time
-	mu  sync.Mutex
-}
-
-// Now implements the auth.Config Now contract.
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.now
-}
-
-// advance moves the clock forward.
-func (c *fakeClock) advance(step time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.now = c.now.Add(step)
-}
-
 // fixtureOptions tunes the service the fixture builds.
 type fixtureOptions struct {
 	agent        *fakeAgent
@@ -215,7 +192,7 @@ type fixture struct {
 	store     *fakeStore
 	authStore *auth.SQLite
 	authn     *auth.Authenticator
-	clock     *fakeClock
+	clock     *authtest.Clock
 }
 
 // startFixture builds the adapter over the fakes, wiring a real authenticator
@@ -342,7 +319,7 @@ func getBody(t *testing.T, server *nettest.Fake, path string) string {
 
 // wireAuth opens an auth store and authenticator when the fixture asks for
 // enforcement, injecting an advanceable clock so the expiry test controls time.
-func wireAuth(t *testing.T, opts fixtureOptions, cfg *openaicompat.Config) (*auth.SQLite, *auth.Authenticator, *fakeClock) {
+func wireAuth(t *testing.T, opts fixtureOptions, cfg *openaicompat.Config) (*auth.SQLite, *auth.Authenticator, *authtest.Clock) {
 	t.Helper()
 
 	if !opts.authEnabled {
@@ -367,7 +344,7 @@ func wireAuth(t *testing.T, opts fixtureOptions, cfg *openaicompat.Config) (*aut
 		t.Fatalf("load material: %v", err)
 	}
 
-	clock := &fakeClock{now: time.Date(2026, 7, 3, 12, 0, 0, 0, time.UTC)}
+	clock := authtest.NewClock(time.Date(2026, 7, 3, 12, 0, 0, 0, time.UTC))
 
 	authn := auth.New(authStore, material, auth.Config{
 		HashCost:   authtest.FloorHashCost(),
@@ -396,13 +373,10 @@ func (f *fixture) token(t *testing.T, scopes ...string) string {
 func (f *fixture) workspaceToken(t *testing.T, workspace string, scopes ...string) string {
 	t.Helper()
 
-	key, plaintext, err := auth.NewKey("fixture", scopes, workspace, f.clock.Now(), authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: "fixture", Workspace: workspace, Scopes: scopes}, f.clock.Now(), authtest.FloorHashCost())
 
-	if innerErr := f.authStore.CreateKey(t.Context(), key); innerErr != nil {
-		t.Fatalf("CreateKey: %v", innerErr)
+	if err := f.authStore.CreateKey(t.Context(), key); err != nil {
+		t.Fatalf("CreateKey: %v", err)
 	}
 
 	tokenStr, _, err := f.authn.Login(t.Context(), plaintext)

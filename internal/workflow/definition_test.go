@@ -32,7 +32,7 @@ func TestGitBlobIDMatchesGit(t *testing.T) {
 func TestLoadRecordsDefinitionFiles(t *testing.T) {
 	t.Parallel()
 
-	flowText := includeFlow(`"./notes/digest.md"`)
+	flowText := includeFlowOn("exec", `"./notes/digest.md"`)
 	path := stageWorkflow(t, flowText, map[string]string{"notes/digest.md": promptText})
 
 	flow, err := workflow.Load(path)

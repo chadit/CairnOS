@@ -64,12 +64,12 @@ func TestConfirmApproveGrantedRunsAndRelays(t *testing.T) {
 	scriptSingles(
 		rig.tg,
 		messageUpdate(testUserID, testChatID, msgPropose),
-		callbackUpdate(2, testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
+		callbackUpdate(testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
 	)
 
 	runBridge(t, rig.br)
 
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmApproved) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(transportName, identityName, confirmApproved) == 1 })
 
 	calls := rig.chat.Confirms()
 	if len(calls) != 1 || calls[0].SessionID != bridgetest.FirstSessionID || !calls[0].Approve {
@@ -98,12 +98,12 @@ func TestConfirmDenyCallsConfirmActionFalse(t *testing.T) {
 	scriptSingles(
 		rig.tg,
 		messageUpdate(testUserID, testChatID, msgPropose),
-		callbackUpdate(2, testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionDeny)),
+		callbackUpdate(testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionDeny)),
 	)
 
 	runBridge(t, rig.br)
 
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmDenied) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(transportName, identityName, confirmDenied) == 1 })
 
 	calls := rig.chat.Confirms()
 	if len(calls) != 1 || calls[0].Approve {
@@ -129,26 +129,26 @@ func TestConfirmApproveWithoutGrantRefused(t *testing.T) {
 	scriptSingles(
 		rig.tg,
 		messageUpdate(testUserID, testChatID, msgPropose),
-		callbackUpdate(2, testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
-		callbackUpdate(3, testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionDeny)),
+		callbackUpdate(testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
+		callbackUpdate(testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionDeny)),
 	)
 
 	runBridge(t, rig.br)
 
 	// The follow-up Deny only resolves if the refused Approve left the proposal
 	// pending, so a single denied confirm is the observable proof it stayed.
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmDenied) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(transportName, identityName, confirmDenied) == 1 })
 
 	calls := rig.chat.Confirms()
 	if len(calls) != 1 || calls[0].Approve {
 		t.Fatalf("confirm calls = %+v, want a single deny (the approve was refused, not run)", calls)
 	}
 
-	if got := rig.confirmCount(confirmRefused); got != 1 {
+	if got := rig.metrics.ConfirmCount(transportName, identityName, confirmRefused); got != 1 {
 		t.Errorf("refused count = %d, want 1", got)
 	}
 
-	if got := rig.confirmCount(confirmApproved); got != 0 {
+	if got := rig.metrics.ConfirmCount(transportName, identityName, confirmApproved); got != 0 {
 		t.Errorf("approved count = %d, want 0", got)
 	}
 
@@ -173,20 +173,20 @@ func TestConfirmNonOpenerRefused(t *testing.T) {
 	scriptSingles(
 		rig.tg,
 		messageUpdate(testUserID, testChatID, msgPropose),
-		callbackUpdate(2, otherUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
-		callbackUpdate(3, testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionDeny)),
+		callbackUpdate(otherUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
+		callbackUpdate(testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionDeny)),
 	)
 
 	runBridge(t, rig.br)
 
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmDenied) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(transportName, identityName, confirmDenied) == 1 })
 
 	calls := rig.chat.Confirms()
 	if len(calls) != 1 || calls[0].Approve {
 		t.Fatalf("confirm calls = %+v, want a single deny (the non-opener approve refused)", calls)
 	}
 
-	if got := rig.confirmCount(confirmRefused); got != 1 {
+	if got := rig.metrics.ConfirmCount(transportName, identityName, confirmRefused); got != 1 {
 		t.Errorf("refused count = %d, want 1", got)
 	}
 
@@ -209,7 +209,7 @@ func TestConfirmTTLExpiresAsDeny(t *testing.T) {
 
 	runBridge(t, rig.br)
 
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmExpired) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(transportName, identityName, confirmExpired) == 1 })
 
 	calls := rig.chat.Confirms()
 	if len(calls) != 1 || calls[0].Approve {
@@ -236,7 +236,7 @@ func TestConfirmStaleTapReplies(t *testing.T) {
 	users := map[int64]bridge.Grant{testUserID: {Workspace: wsDefault, AllowConfirm: true}}
 	rig := newFixture(t, users)
 
-	scriptSingles(rig.tg, callbackUpdate(1, testUserID, testChatID, confirmData("ghost", actionApprove)))
+	scriptSingles(rig.tg, callbackUpdate(testUserID, testChatID, confirmData("ghost", actionApprove)))
 
 	runBridge(t, rig.br)
 
@@ -264,7 +264,7 @@ func TestConfirmTapAfterGateClearedRepliesExpired(t *testing.T) {
 	scriptSingles(
 		rig.tg,
 		messageUpdate(testUserID, testChatID, msgPropose),
-		callbackUpdate(2, testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
+		callbackUpdate(testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
 	)
 
 	runBridge(t, rig.br)
@@ -280,7 +280,7 @@ func TestConfirmTapAfterGateClearedRepliesExpired(t *testing.T) {
 		t.Fatalf("confirm calls = %+v, want one approve", calls)
 	}
 
-	if got := rig.confirmCount(confirmApproved); got != 0 {
+	if got := rig.metrics.ConfirmCount(transportName, identityName, confirmApproved); got != 0 {
 		t.Errorf("approved count = %d, want 0 on a cleared gate", got)
 	}
 }
@@ -300,21 +300,21 @@ func TestConfirmExpiryTapRaceUnderRace(t *testing.T) {
 	scriptSingles(
 		rig.tg,
 		messageUpdate(testUserID, testChatID, msgPropose),
-		callbackUpdate(2, testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
+		callbackUpdate(testUserID, testChatID, confirmData(bridgetest.FirstSessionID, actionApprove)),
 	)
 
 	runBridge(t, rig.br)
 
 	bridgetest.WaitFor(t, func() bool {
-		return rig.confirmCount(confirmApproved)+rig.confirmCount(confirmExpired) == 1
+		return rig.metrics.ConfirmCount(transportName, identityName, confirmApproved)+rig.metrics.ConfirmCount(transportName, identityName, confirmExpired) == 1
 	})
 
-	won := rig.confirmCount(confirmApproved) + rig.confirmCount(confirmExpired)
+	won := rig.metrics.ConfirmCount(transportName, identityName, confirmApproved) + rig.metrics.ConfirmCount(transportName, identityName, confirmExpired)
 	if won != 1 {
 		t.Errorf("winners = %d, want exactly one (approved or expired)", won)
 	}
 
-	if got := rig.confirmCount(confirmRefused); got != 0 {
+	if got := rig.metrics.ConfirmCount(transportName, identityName, confirmRefused); got != 0 {
 		t.Errorf("refused count = %d, want 0 for an opener with grant", got)
 	}
 }

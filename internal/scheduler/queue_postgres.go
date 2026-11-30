@@ -169,9 +169,9 @@ func (q *PostgresQueue) Ack(ctx context.Context, id string) error {
 }
 
 // Nak returns a failed item to ready with a backoff delay, or dead-letters it
-// once Deliveries has reached maxDeliveries. The CASE decides in one statement
-// and RETURNING reports the resulting state.
-func (q *PostgresQueue) Nak(ctx context.Context, id string, now time.Time, backoff time.Duration, maxDeliveries int) (WorkState, error) {
+// once Deliveries has reached the policy's MaxDeliveries. The CASE decides in
+// one statement and RETURNING reports the resulting state.
+func (q *PostgresQueue) Nak(ctx context.Context, id string, now time.Time, policy RetryPolicy) (WorkState, error) {
 	var next string
 
 	err := q.pool.QueryRow(ctx,
@@ -181,7 +181,7 @@ func (q *PostgresQueue) Nak(ctx context.Context, id string, now time.Time, backo
 		     lease_until = NULL
 		 WHERE id = $5
 		 RETURNING state`,
-		maxDeliveries, string(WorkDead), string(WorkReady), now.Add(backoff).UTC(), id).Scan(&next)
+		policy.MaxDeliveries, string(WorkDead), string(WorkReady), now.Add(policy.Backoff).UTC(), id).Scan(&next)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", fmt.Errorf("%w: %s", ErrWorkItemNotFound, id)
@@ -197,9 +197,10 @@ func (q *PostgresQueue) Nak(ctx context.Context, id string, now time.Time, backo
 // recording holdKey (the re-auth provider) so a resume probe knows which
 // credential the item is waiting on.
 func (q *PostgresQueue) Hold(ctx context.Context, id, holdKey string) error {
-	return q.setState(ctx, "hold", id,
-		"UPDATE work_item SET state = $1, lease_until = NULL, hold_key = $2 WHERE id = $3",
-		string(WorkHeld), holdKey, id)
+	return q.setState(ctx, "hold", id, stateUpdate{
+		query: "UPDATE work_item SET state = $1, lease_until = NULL, hold_key = $2 WHERE id = $3",
+		args:  []any{string(WorkHeld), holdKey, id},
+	})
 }
 
 // Resume returns a held item to ready and clears its hold key. It leaves
@@ -207,9 +208,10 @@ func (q *PostgresQueue) Hold(ctx context.Context, id, holdKey string) error {
 // the past, which makes the resumed item immediately claimable without coupling
 // resume to a clock.
 func (q *PostgresQueue) Resume(ctx context.Context, id string) error {
-	return q.setState(ctx, "resume", id,
-		"UPDATE work_item SET state = $1, lease_until = NULL, hold_key = '' WHERE id = $2 AND state = $3",
-		string(WorkReady), id, string(WorkHeld))
+	return q.setState(ctx, "resume", id, stateUpdate{
+		query: "UPDATE work_item SET state = $1, lease_until = NULL, hold_key = '' WHERE id = $2 AND state = $3",
+		args:  []any{string(WorkReady), id, string(WorkHeld)},
+	})
 }
 
 // ListHeld returns every held item with its hold key, so a resume probe can
@@ -283,11 +285,17 @@ func (q *PostgresQueue) Stats(ctx context.Context, now time.Time) (QueueStats, e
 	return stats, nil
 }
 
+// stateUpdate is the UPDATE a hold or resume runs, with its bound arguments.
+type stateUpdate struct {
+	query string
+	args  []any
+}
+
 // setState runs a state-changing UPDATE and maps a zero-row result to
 // ErrWorkItemNotFound, so a hold or resume against a missing or wrong-state row
 // is legible rather than silent.
-func (q *PostgresQueue) setState(ctx context.Context, operation, id, query string, args ...any) error {
-	tag, err := q.pool.Exec(ctx, query, args...)
+func (q *PostgresQueue) setState(ctx context.Context, operation, id string, update stateUpdate) error {
+	tag, err := q.pool.Exec(ctx, update.query, update.args...)
 	if err != nil {
 		return fmt.Errorf("%s work item %s: %w", operation, id, err)
 	}

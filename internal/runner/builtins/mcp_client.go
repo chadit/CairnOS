@@ -69,7 +69,8 @@ type MCPClient struct {
 
 	// name is the registered identifier this instance answers to: the
 	// built-in registers as MCPClientName, while imported blocks
-	// (MCPClientFactoryFor) register one instance per block name.
+	// (MCPClientFactoryForWithCredentials) register one instance per block
+	// name.
 	name string
 
 	serverURL string
@@ -81,58 +82,30 @@ type MCPClient struct {
 	mu sync.Mutex
 }
 
-// NewMCPClient builds the runner from its config block with no credential
-// lookup. An empty block still builds (the registry constructs every built-in
-// at startup); Validate reports the missing settings when a workflow references
-// the runner. A credential key has no lookup to resolve against and fails the
-// build.
-func NewMCPClient(cfg map[string]any) (*MCPClient, error) {
-	return buildMCPClient(MCPClientName, cfg, nil, nil)
-}
-
-// NewMCPClientWithCredentials builds the runner with an optional credential
-// lookup. When the config sets a credential key, lookup must know it (Has) or
-// construction fails, and the streamable HTTP transport carries a bearer token
-// minted per request.
-func NewMCPClientWithCredentials(cfg map[string]any, lookup TokenLookup) (*MCPClient, error) {
-	return buildMCPClient(MCPClientName, cfg, lookup, nil)
-}
-
-// NewMCPClientOver is NewMCPClientWithCredentials over a caller-supplied round
-// tripper. A nil transport keeps the guarded default. The bearer wrapper still
-// goes on top, so a credential is minted the same way either side of the seam.
-func NewMCPClientOver(cfg map[string]any, lookup TokenLookup, transport http.RoundTripper) (*MCPClient, error) {
-	return buildMCPClient(MCPClientName, cfg, lookup, transport)
-}
-
-// buildMCPClient is the shared constructor. name is the registered identifier
-// the instance answers to; error codes and Meta always keep the mcp_client
-// prefix. lookup is nil on the no-credential path, transport on the guarded
-// one.
-func buildMCPClient(
-	name string,
-	cfg map[string]any,
-	lookup TokenLookup,
-	transport http.RoundTripper,
-) (*MCPClient, error) {
+// NewMCPClient builds the runner from its config block. An empty block builds,
+// since the registry builds every built-in at startup, and Validate reports what
+// is missing. A credential key the lookup lacks fails construction. A nil
+// transport keeps the guarded default under the bearer wrapper. Error codes and
+// Meta keys keep the mcp_client prefix after an imported block renames it.
+func NewMCPClient(cfg map[string]any, lookup TokenLookup, transport http.RoundTripper) (*MCPClient, error) {
 	serverURL, err := configValue(cfg, cfgKeyServerURL, "")
 	if err != nil {
-		return nil, &configError{runner: MCPClientName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, MCPClientName, err)
 	}
 
 	command, err := configStrings(cfg, cfgKeyCommand)
 	if err != nil {
-		return nil, &configError{runner: MCPClientName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, MCPClientName, err)
 	}
 
 	tool, err := configValue(cfg, cfgKeyTool, "")
 	if err != nil {
-		return nil, &configError{runner: MCPClientName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, MCPClientName, err)
 	}
 
 	allowPrivate, err := configValue(cfg, cfgKeyAllowPrivateTargets, false)
 	if err != nil {
-		return nil, &configError{runner: MCPClientName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, MCPClientName, err)
 	}
 
 	if serverURL != "" && len(command) > 0 {
@@ -141,7 +114,7 @@ func buildMCPClient(
 
 	credential, err := requireCredential(cfg, lookup)
 	if err != nil {
-		return nil, &configError{runner: MCPClientName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, MCPClientName, err)
 	}
 
 	// A credential targets a request Authorization header, which only the
@@ -152,7 +125,7 @@ func buildMCPClient(
 		return nil, fmt.Errorf("%w: credential requires server_url; a stdio command has no request headers for a bearer token", ErrConfigValue)
 	}
 
-	client := &MCPClient{name: name, serverURL: serverURL, command: command, tool: tool}
+	client := &MCPClient{name: MCPClientName, serverURL: serverURL, command: command, tool: tool}
 
 	if serverURL != "" {
 		// Timeout 0 is deliberate: streamable HTTP holds a stream open for
@@ -181,37 +154,32 @@ func buildMCPClient(
 	return client, nil
 }
 
-// MCPClientFactory adapts buildMCPClient to the registry contract with no
-// credential lookup. It is MCPClientFactoryWithCredentials with a nil lookup.
-func MCPClientFactory() runner.Factory {
-	return MCPClientFactoryWithCredentials(nil, nil)
-}
-
 // MCPClientFactoryWithCredentials returns a registry factory that wires lookup
 // into the built-in mcp_client instance, so a block with a credential key sends
 // Authorization: Bearer over the streamable HTTP transport. A nil transport
 // keeps the guarded default; a test passes one that answers in the process.
 func MCPClientFactoryWithCredentials(lookup TokenLookup, transport http.RoundTripper) runner.Factory {
 	return func(cfg map[string]any) (runner.Runner, error) {
-		return buildMCPClient(MCPClientName, cfg, lookup, transport)
+		return NewMCPClient(cfg, lookup, transport)
 	}
 }
 
-// MCPClientFactoryFor builds MCP client instances registered under name with no
-// credential lookup, the path CLI wiring takes for [runner.<name>] blocks with
-// type = "mcp_client" (the shape `cairnos mcp import` emits). Only the reported
-// Name changes; error codes and Meta keep the mcp_client prefix, matching the
-// other builtins' type-level codes.
-func MCPClientFactoryFor(name string) runner.Factory {
-	return MCPClientFactoryForWithCredentials(name, nil, nil)
-}
-
-// MCPClientFactoryForWithCredentials is MCPClientFactoryFor with a credential
-// lookup, so an imported mcp_client block can bind a credential too, and the
-// transport MCPClientFactoryWithCredentials takes.
+// MCPClientFactoryForWithCredentials builds MCP client instances registered
+// under name, the path CLI wiring takes for [runner.<name>] blocks with type =
+// "mcp_client" (the shape `cairnos mcp import` emits). Only the reported Name
+// changes; error codes and Meta keep the mcp_client prefix, matching the other
+// builtins' type-level codes. lookup and transport work as in
+// MCPClientFactoryWithCredentials.
 func MCPClientFactoryForWithCredentials(name string, lookup TokenLookup, transport http.RoundTripper) runner.Factory {
 	return func(cfg map[string]any) (runner.Runner, error) {
-		return buildMCPClient(name, cfg, lookup, transport)
+		client, err := NewMCPClient(cfg, lookup, transport)
+		if err != nil {
+			return nil, err
+		}
+
+		client.name = name
+
+		return client, nil
 	}
 }
 
@@ -227,12 +195,12 @@ func (m *MCPClient) Name() string {
 // runner's own config is checkable.
 func (m *MCPClient) Validate(_ *runner.Task) error {
 	if m.tool == "" {
-		return taskError(runner.ClassPermanent, codeMCPNotConfigured,
+		return permanentError(codeMCPNotConfigured,
 			"runner config must set tool")
 	}
 
 	if m.serverURL == "" && len(m.command) == 0 {
-		return taskError(runner.ClassPermanent, codeMCPNotConfigured,
+		return permanentError(codeMCPNotConfigured,
 			"runner config must set server_url or command")
 	}
 
@@ -331,13 +299,29 @@ func openSession(ctx context.Context, transport mcp.Transport) (*mcp.ClientSessi
 	return session, nil
 }
 
-// fetchSpec lists the server's tools and translates the configured one. The
-// Describer contract carries no context, so the fetch runs under its own
-// bounded one.
+// fetchSpec fetches the configured tool's spec. The Describer contract carries
+// no context, so the fetch runs under its own bounded one.
 func (m *MCPClient) fetchSpec() (runner.ToolSpec, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), describeTimeout)
 	defer cancel()
 
+	spec, err := m.listSpec(ctx)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// The limit is this runner's own, so only it can name the ending. It stays
+		// transient because a fetch under a fresh limit can pass.
+		return runner.ToolSpec{}, &runner.Error{
+			Class:   runner.ClassTransient,
+			Code:    MCPClientName + ".timeout",
+			Message: "call " + MCPClientName + " timed out",
+			Cause:   err,
+		}
+	}
+
+	return spec, err
+}
+
+// listSpec lists the server's tools and translates the configured one.
+func (m *MCPClient) listSpec(ctx context.Context) (runner.ToolSpec, error) {
 	session, err := m.connect(ctx)
 	if err != nil {
 		return runner.ToolSpec{}, err
@@ -359,7 +343,7 @@ func (m *MCPClient) fetchSpec() (runner.ToolSpec, error) {
 		}
 	}
 
-	return runner.ToolSpec{}, taskError(runner.ClassPermanent, MCPClientName+".unknown_tool",
+	return runner.ToolSpec{}, permanentError(MCPClientName+".unknown_tool",
 		"server does not list tool %q", m.tool)
 }
 
@@ -460,10 +444,10 @@ func classifyMCPError(ctx context.Context, err error) error {
 // message signals throttling.
 func classifyMCPToolError(message string) error {
 	if looksRateLimited(message) {
-		return taskError(runner.ClassRateLimited, MCPClientName+codeSuffixRateLimited, "%s", message)
+		return &runner.Error{Class: runner.ClassRateLimited, Code: MCPClientName + codeSuffixRateLimited, Message: message}
 	}
 
-	return taskError(runner.ClassPermanent, MCPClientName+".tool_error", "%s", message)
+	return permanentError(MCPClientName+".tool_error", "%s", message)
 }
 
 // looksRateLimited spots throttling language in a remote error message. MCP

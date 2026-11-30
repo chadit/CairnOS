@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/chadit/CairnOS/internal/source"
@@ -72,7 +73,7 @@ func resolveTarget(ctx context.Context, dir string) (checkoutTarget, bool) {
 	branch := currentBranch(ctx, dir)
 	remote := cmp.Or(trackedRemote(ctx, dir, branch), defaultRemote)
 
-	defaultRef, err := source.GitCommand(ctx, dir,
+	defaultRef, err := source.GitCommandWith(os.Environ())(ctx, dir,
 		"symbolic-ref", "--quiet", "--short", "refs/remotes/"+remote+"/"+headRef)
 	if err == nil {
 		return checkoutTarget{remote: remote, ref: defaultRef, branch: strings.TrimPrefix(defaultRef, remote+"/")}, true
@@ -89,7 +90,7 @@ func resolveTarget(ctx context.Context, dir string) (checkoutTarget, bool) {
 // currentBranch names the branch HEAD is on, empty for a detached HEAD, which
 // symbolic-ref answers with a non-zero exit.
 func currentBranch(ctx context.Context, dir string) string {
-	branch, err := source.GitCommand(ctx, dir, "symbolic-ref", "--quiet", "--short", headRef)
+	branch, err := source.GitCommandWith(os.Environ())(ctx, dir, "symbolic-ref", "--quiet", "--short", headRef)
 	if err != nil {
 		return ""
 	}
@@ -104,7 +105,7 @@ func trackedRemote(ctx context.Context, dir, branch string) string {
 		return ""
 	}
 
-	remote, err := source.GitCommand(ctx, dir, "config", "--get", "branch."+branch+".remote")
+	remote, err := source.GitCommandWith(os.Environ())(ctx, dir, "config", "--get", "branch."+branch+".remote")
 	if err != nil {
 		return ""
 	}
@@ -115,7 +116,7 @@ func trackedRemote(ctx context.Context, dir, branch string) string {
 // fetchTarget updates the remote-tracking refs of the target's remote and
 // nothing else, so learning what landed upstream never touches the working tree.
 func fetchTarget(ctx context.Context, dir string, target *checkoutTarget) error {
-	if _, err := source.GitCommand(ctx, dir, "fetch", "--quiet", "--", target.remote); err != nil {
+	if _, err := source.GitCommandWith(os.Environ())(ctx, dir, "fetch", "--quiet", "--", target.remote); err != nil {
 		return fmt.Errorf("fetch %s in %s: %w", target.remote, dir, err)
 	}
 
@@ -127,12 +128,12 @@ func fetchTarget(ctx context.Context, dir string, target *checkoutTarget) error 
 // header is what keeps the first change line's leading space, half of that
 // line's status code, intact.
 func readCheckoutState(ctx context.Context, dir string, target *checkoutTarget) (checkoutState, error) {
-	status, err := source.GitCommand(ctx, dir, "status", "--porcelain", "--branch", "--untracked-files=normal")
+	status, err := source.GitCommandWith(os.Environ())(ctx, dir, "status", "--porcelain", "--branch", "--untracked-files=normal")
 	if err != nil {
 		return checkoutState{}, fmt.Errorf("read the working tree state in %s: %w", dir, err)
 	}
 
-	counts, err := source.GitCommand(ctx, dir, "rev-list", "--left-right", "--count", headRef+"..."+target.ref)
+	counts, err := source.GitCommandWith(os.Environ())(ctx, dir, "rev-list", "--left-right", "--count", headRef+"..."+target.ref)
 	if err != nil {
 		return checkoutState{}, fmt.Errorf("count commits against %s in %s: %w", target.ref, dir, err)
 	}
@@ -170,7 +171,7 @@ func (a *App) alignCheckout(ctx context.Context, dir string, target *checkoutTar
 		return nil
 	}
 
-	if _, err := source.GitCommand(ctx, dir, "merge", "--ff-only", target.ref); err != nil {
+	if _, err := source.GitCommandWith(os.Environ())(ctx, dir, "merge", "--ff-only", target.ref); err != nil {
 		return fmt.Errorf("fast-forward %s onto %s: %w", dir, target.ref, err)
 	}
 
@@ -190,11 +191,11 @@ func (a *App) resetCheckout(ctx context.Context, dir string, target *checkoutTar
 		return err
 	}
 
-	if _, err := source.GitCommand(ctx, dir, "checkout", "-f", "--track", "-B", target.branch, target.ref); err != nil {
+	if _, err := source.GitCommandWith(os.Environ())(ctx, dir, "checkout", "-f", "--track", "-B", target.branch, target.ref); err != nil {
 		return fmt.Errorf("reset %s onto %s: %w", dir, target.ref, err)
 	}
 
-	if _, err := source.GitCommand(ctx, dir, "clean", "-f", "-d"); err != nil {
+	if _, err := source.GitCommandWith(os.Environ())(ctx, dir, "clean", "-f", "-d"); err != nil {
 		return fmt.Errorf("remove the untracked files in %s: %w", dir, err)
 	}
 
@@ -220,7 +221,7 @@ func droppedCommits(ctx context.Context, dir string, state *checkoutState, targe
 	}
 
 	local := "refs/heads/" + target.branch
-	if _, err := source.GitCommand(ctx, dir, "rev-parse", "--verify", "--quiet", local); err == nil {
+	if _, err := source.GitCommandWith(os.Environ())(ctx, dir, "rev-parse", "--verify", "--quiet", local); err == nil {
 		tips = append(tips, local)
 	}
 
@@ -231,7 +232,7 @@ func droppedCommits(ctx context.Context, dir string, state *checkoutState, targe
 	argv := append([]string{"log", "--format=%h %s"}, tips...)
 	argv = append(argv, "--not", target.ref, "--")
 
-	listing, err := source.GitCommand(ctx, dir, argv...)
+	listing, err := source.GitCommandWith(os.Environ())(ctx, dir, argv...)
 	if err != nil {
 		return nil, fmt.Errorf("list the commits a reset of %s drops: %w", dir, err)
 	}

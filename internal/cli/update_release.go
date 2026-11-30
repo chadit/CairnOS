@@ -420,11 +420,15 @@ func checksumFor(manifest, name string) (string, error) {
 	return "", fmt.Errorf("%w: %s", errNoChecksumLine, name)
 }
 
+// sha256sumFields is how many fields a sha256sum row holds: a digest and a
+// name.
+const sha256sumFields = 2
+
 // checksumLine reads one sha256sum row, answering with its digest when the row
 // names this file. The "*" marking a binary-mode entry is not part of the name.
 func checksumLine(line, name string) (string, bool) {
 	fields := strings.Fields(line)
-	if len(fields) != 2 { //nolint:mnd // a sha256sum row is a digest and a name
+	if len(fields) != sha256sumFields {
 		return "", false
 	}
 

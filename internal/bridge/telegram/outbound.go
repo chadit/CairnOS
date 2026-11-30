@@ -105,7 +105,7 @@ func (o outbound) Expired(ctx context.Context, addr *bridge.Address, ref string)
 
 	messageID, err := strconv.ParseInt(ref, idBase, 64)
 	if err != nil {
-		return errf(CodeTelegramAPI, "telegram expire: message reference %q is not a message id", ref)
+		return fmt.Errorf("telegram expire: message reference is not a message id: %w", err)
 	}
 
 	if err := o.api.EditMessageText(ctx, target, messageID, msgExpired); err != nil {
@@ -126,7 +126,7 @@ func (outbound) MaxChars() int {
 func parseChatID(addr *bridge.Address) (int64, error) {
 	target, err := strconv.ParseInt(addr.Channel, idBase, 64)
 	if err != nil {
-		return 0, errf(CodeTelegramAPI, "telegram send: channel %q is not a chat id", addr.Channel)
+		return 0, fmt.Errorf("telegram send: channel is not a chat id: %w", err)
 	}
 
 	return target, nil

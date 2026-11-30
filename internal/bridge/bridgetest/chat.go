@@ -143,7 +143,11 @@ func (c *Chat) CreateSession(ctx context.Context, personality string) (*store.Ch
 
 // GetSession returns a minted session. The bridge does not call it, but
 // bridge.ChatService requires it.
-func (c *Chat) GetSession(_ context.Context, id string) (*store.ChatSession, error) { //nolint:discardedcontext // a map lookup under the fake's mutex; nothing to cancel
+func (c *Chat) GetSession(ctx context.Context, id string) (*store.ChatSession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("bridgetest get session canceled: %w", err)
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -199,8 +203,14 @@ func (c *Chat) SendMessage(ctx context.Context, sessionID, userMessage string, o
 // under the lock, and either streams run events (approve) or a denial line (deny).
 // An unarmed session reports CodeNoPendingAction, so a concurrent decision and
 // expiry race exactly as chat.Agent does and the loser gets that code.
-func (c *Chat) ConfirmAction(_ context.Context, sessionID string, approve bool, out chan<- chat.Event) error { //nolint:discardedcontext // the fake streams canned events and returns; nothing to cancel
+func (c *Chat) ConfirmAction(ctx context.Context, sessionID string, approve bool, out chan<- chat.Event) error {
 	defer close(out)
+
+	// chat.Agent reads the session through ctx before it touches the pending
+	// proposal, so a canceled call leaves the proposal armed.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("bridgetest confirm canceled: %w", err)
+	}
 
 	c.mu.Lock()
 	armed := c.pending[sessionID]

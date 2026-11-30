@@ -6,8 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"path/filepath"
+	"text/tabwriter"
 
-	"github.com/chadit/CairnOS/internal/agentloop"
 	"github.com/chadit/CairnOS/internal/discover"
 	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/scheduler"
@@ -53,7 +53,7 @@ func (a *App) cmdScheduleAdd(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("schedule add", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	path, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -97,7 +97,7 @@ func (a *App) cmdScheduleAdd(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	scheds, _, code, proceed := openAt(ctx, a, "schedule add", *dirFlag, scheduleBackends())
+	scheds, _, code, proceed := openAt(ctx, a, storeCommand{label: "schedule add", dir: *dirFlag}, scheduleBackends())
 	if !proceed {
 		return code
 	}
@@ -123,13 +123,13 @@ func (a *App) cmdScheduleList(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("schedule list", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	scheds, _, code, proceed := openAt(ctx, a, "schedule list", *dirFlag, scheduleBackends())
+	scheds, _, code, proceed := openAt(ctx, a, storeCommand{label: "schedule list", dir: *dirFlag}, scheduleBackends())
 	if !proceed {
 		return code
 	}
@@ -142,7 +142,7 @@ func (a *App) cmdScheduleList(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ID\tNAME\tCRON\tLAST FIRED\tNEXT FIRE\n")
 
@@ -163,7 +163,7 @@ func (a *App) cmdScheduleRemove(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("schedule remove", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	key, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -176,7 +176,7 @@ func (a *App) cmdScheduleRemove(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	scheds, _, code, proceed := openAt(ctx, a, "schedule remove", *dirFlag, scheduleBackends())
+	scheds, _, code, proceed := openAt(ctx, a, storeCommand{label: "schedule remove", dir: *dirFlag}, scheduleBackends())
 	if !proceed {
 		return code
 	}
@@ -196,7 +196,7 @@ func (a *App) cmdScheduleRemove(ctx context.Context, args []string) int {
 // reconcileInterrupted clears runs a previous process left mid-flight and
 // reports whether the daemon can carry on. It runs first because the daemon may
 // be the first thing started after a crash.
-func (a *App) reconcileInterrupted(ctx context.Context, label string, db store.Store) bool {
+func (a *App) reconcileInterrupted(ctx context.Context, label string, db store.Maintainer) bool {
 	reconciled, err := db.ReconcileInterrupted(ctx)
 	if err != nil {
 		a.printErrf("%s: reconcile interrupted runs: %v\n", label, err)
@@ -222,31 +222,33 @@ func (a *App) cmdScheduleRun(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("schedule run", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "schedule run", *dirFlag, runStoreBackends())
+	cmd := storeCommand{label: "schedule run", dir: *dirFlag}
+
+	db, cfg, code, proceed := openAt(ctx, a, cmd, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	scheds, _, code, proceed := openAt(ctx, a, "schedule run", *dirFlag, scheduleBackends())
+	scheds, _, code, proceed := openAt(ctx, a, cmd, scheduleBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(scheds)
 
-	mem, _, code, proceed := openAt(ctx, a, "schedule run", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, cmd, memoryBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(mem)
 
-	if !a.reconcileInterrupted(ctx, "schedule run", db) {
+	if !a.reconcileInterrupted(ctx, "schedule run", db.upkeep) {
 		return ExitFailure
 	}
 
@@ -257,36 +259,15 @@ func (a *App) cmdScheduleRun(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	source, closeSource, err := a.buildSecretSource(ctx, dir, &cfg)
-	if err != nil {
-		a.printErrf("schedule run: %v\n", err)
-
-		return ExitFailure
+	eng, registry, cleanup, code, proceed := a.buildEngine(ctx, "schedule run", localEngine{
+		cfg: &cfg, db: db, mem: mem, workflowsDir: filepath.Join(dir, workflowsDirName),
+	})
+	if !proceed {
+		return code
 	}
-	defer a.runCloser("secret source", closeSource)
+	defer cleanup()
 
-	credManager, err := buildCredentialManager(ctx, &cfg, source)
-	if err != nil {
-		a.printErrf("schedule run: %v\n", err)
-
-		return ExitFailure
-	}
-
-	registry, err := newRegistry(ctx, cfg.Runners, sourcesFor(cfg.Sources), cfg.Hosts, a.envLookup(), mem, nil, credManager, nil,
-		nil, a.logger, a.runnerTransport)
-	if err != nil {
-		a.printErrf("schedule run: %v\n", err)
-
-		return ExitFailure
-	}
-	defer a.closeRegistry(registry)
-
-	engCfg := engineConfig(&cfg, source)
-	engCfg.AgentExecutor = agentloop.New(registry, mem, db, nil)
-
-	fireRunner := &engineFireRunner{
-		eng: engine.New(engCfg, registry, db),
-	}
+	fireRunner := &engineFireRunner{eng: eng}
 
 	queue, err := workQueueBackends(scheds).open(ctx, dir, &cfg)
 	if err != nil {
@@ -302,7 +283,9 @@ func (a *App) cmdScheduleRun(ctx context.Context, args []string) int {
 
 	monitor := newReachMonitor(fanout, a.logger)
 	enqueue := scheduler.NewSkipOverlapping(&scheduleEnqueueRunner{queue: queue, logger: a.logger}, queue, a.logger)
-	pollRunner := newPollAwareRunner(enqueue, queue, buildPollSources(registry), db, monitor, a.logger)
+	pollRunner := &PollAwareRunner{
+		inner: enqueue, queue: queue, sources: buildPollSources(registry), pauses: db.pauses, reach: monitor, logger: a.logger,
+	}
 
 	daemonCfg := scheduler.Config{Store: scheds, Runner: pollRunner, Logger: a.logger}
 	if coord := newCoordinator(scheds); coord != nil {
@@ -312,7 +295,13 @@ func (a *App) cmdScheduleRun(ctx context.Context, args []string) int {
 
 	daemon := scheduler.New(daemonCfg)
 
-	worker := newQueueWorker(queue, &QueueRunnerAdapter{fire: fireRunner, reach: monitor}, &cfg.Scheduler, nil, fanout, monitor, a.logger)
+	worker := newQueueWorker(&queueWorkerDeps{
+		queue:   queue,
+		runner:  &QueueRunnerAdapter{fire: fireRunner, reach: monitor},
+		cfg:     &cfg.Scheduler,
+		fanout:  fanout,
+		monitor: monitor,
+	}, a.logger)
 
 	a.printOutf("scheduler running; interrupt to stop\n")
 

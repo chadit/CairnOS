@@ -19,6 +19,7 @@ import (
 
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
 	"github.com/chadit/CairnOS/internal/cli"
+	"github.com/chadit/CairnOS/internal/outputtest"
 )
 
 // Shared fixture literals, named so goconst stays quiet and a typo fails in
@@ -224,32 +225,6 @@ func startScriptedChat(t *testing.T, script *scriptedChatServer) *serveFixture {
 	return serveInMemory(t, func(server *grpc.Server) {
 		cairnosv1.RegisterChatServiceServer(server, script)
 	})
-}
-
-// syncBuffer is a mutex-guarded buffer: the REPL's interrupt watcher prints
-// from its own goroutine, so the interrupt tests need synchronized writes.
-type syncBuffer struct {
-	buf bytes.Buffer
-	mu  sync.Mutex
-}
-
-func (b *syncBuffer) Write(data []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	count, err := b.buf.Write(data)
-	if err != nil {
-		return count, fmt.Errorf("buffer write: %w", err)
-	}
-
-	return count, nil
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return b.buf.String()
 }
 
 // failingReader makes every read fail so the scanner surfaces an error.
@@ -606,8 +581,8 @@ func TestChatInterruptMidTurnCancelsOnlyThatTurn(t *testing.T) {
 	chatServer := startScriptedChat(t, script)
 
 	stdinReader, stdinWriter := io.Pipe()
-	stdout := &syncBuffer{}
-	stderr := &syncBuffer{}
+	stdout := &outputtest.SyncBuffer{}
+	stderr := &outputtest.SyncBuffer{}
 	interrupts := make(chan os.Signal, oneShotChanSize)
 
 	app := cli.New(stdout, stderr).WithStdin(stdinReader).WithInterrupts(interrupts).WithServeDialer(chatServer.dial)
@@ -658,8 +633,8 @@ func TestChatInterruptAtPromptPrintsQuitHint(t *testing.T) {
 	chatServer := startScriptedChat(t, newScriptedChat())
 
 	stdinReader, stdinWriter := io.Pipe()
-	stdout := &syncBuffer{}
-	stderr := &syncBuffer{}
+	stdout := &outputtest.SyncBuffer{}
+	stderr := &outputtest.SyncBuffer{}
 
 	// Unbuffered: the send below returns only once the REPL's watcher has
 	// taken the signal, so the hint is committed before /quit goes in.

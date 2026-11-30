@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"time"
 
-	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -42,7 +41,7 @@ type Webhook struct {
 func NewWebhook(cfg map[string]any, client *http.Client) (*Webhook, error) {
 	url, err := configValue(cfg, paramURL, "")
 	if err != nil {
-		return nil, &configError{runner: WebhookName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, WebhookName, err)
 	}
 
 	return &Webhook{url: url, client: client}, nil
@@ -59,7 +58,7 @@ func WebhookFactory() runner.Factory {
 func guardedWebhook(cfg map[string]any) (*Webhook, error) {
 	allowPrivate, err := configValue(cfg, cfgKeyAllowPrivateTargets, false)
 	if err != nil {
-		return nil, &configError{runner: WebhookName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, WebhookName, err)
 	}
 
 	return NewWebhook(cfg, safeHTTPClient(WebhookName, defaultWebhookTimeout, allowPrivate))
@@ -74,7 +73,7 @@ func (*Webhook) Name() string {
 // URL must come from either params or config.
 func (w *Webhook) Validate(task *runner.Task) error {
 	if _, exists := task.Params[paramBody]; !exists {
-		return taskError(runner.ClassPermanent, WebhookName+".missing_body", "params must include body")
+		return permanentError(WebhookName+".missing_body", "params must include body")
 	}
 
 	if err := optionalStringParam(task, paramURL, WebhookName); err != nil {
@@ -83,7 +82,7 @@ func (w *Webhook) Validate(task *runner.Task) error {
 
 	target, _ := task.Params[paramURL].(string)
 	if target == "" && w.url == "" {
-		return taskError(runner.ClassPermanent, WebhookName+".missing_url",
+		return permanentError(WebhookName+".missing_url",
 			"set url in params or in the runner config")
 	}
 
@@ -128,7 +127,7 @@ func (w *Webhook) Execute(ctx context.Context, task *runner.Task) (runner.Result
 			return runner.Result{}, blocked
 		}
 
-		return runner.Result{}, classifyTransport(ctx, err)
+		return runner.Result{}, classifyAPITransport(ctx, WebhookName, err)
 	}
 
 	defer func() { _ = response.Body.Close() }()
@@ -168,27 +167,6 @@ func encodeBody(value any) ([]byte, string, error) {
 	}
 
 	return encoded, contentTypeJSON, nil
-}
-
-// classifyTransport maps a failed round trip. A call its context ended gets the
-// stop error that says whether it was canceled or timed out, and a client
-// timeout under a live context is a timeout too. Every other transport failure
-// stays transient because connection problems are the retryable case
-// notifications care about.
-func classifyTransport(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return stopcause.Wrap(ctx, err, WebhookName, "post webhook")
-	}
-
-	code := WebhookName + ".network"
-	if errors.Is(err, context.DeadlineExceeded) {
-		code = WebhookName + ".timeout"
-	}
-
-	return &runner.Error{
-		Class: runner.ClassTransient, Code: code,
-		Message: "post webhook: " + err.Error(), Cause: err,
-	}
 }
 
 // classifyStatus turns a non-2xx response into a classified error: 429 is

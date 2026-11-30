@@ -1,7 +1,6 @@
 package builtins_test
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -38,15 +37,9 @@ func remoteConfig() map[string]any {
 	return map[string]any{modelKey: testModel, baseURLKey: "https://api.z.ai/v1"}
 }
 
-// noKeys is the environment of a host that set neither variable.
-func noKeys() environ.Lookup {
-	return environ.Map(nil)
-}
-
 // validateNamed builds one named runner of each type over lookup and validates
-// a task, returning the runner's own error so a case can read the message it
-// carries.
-func validateNamed(t *testing.T, kind string, lookup environ.Lookup) *runner.Error {
+// a task, returning what Validate returned.
+func validateNamed(t *testing.T, kind string, lookup environ.Lookup) error {
 	t.Helper()
 
 	task := askTask()
@@ -58,7 +51,7 @@ func validateNamed(t *testing.T, kind string, lookup environ.Lookup) *runner.Err
 			t.Fatalf("new anthropic: %v", err)
 		}
 
-		return classified(t, llm.Validate(task))
+		return llm.Validate(task)
 	}
 
 	llm, err := builtins.NewOpenAIFor(namedBlock, remoteConfig(), client, lookup)
@@ -66,24 +59,7 @@ func validateNamed(t *testing.T, kind string, lookup environ.Lookup) *runner.Err
 		t.Fatalf("new openai: %v", err)
 	}
 
-	return classified(t, llm.Validate(task))
-}
-
-// classified narrows a validate failure to the runner's own error, so a case
-// reads the message field rather than the rendered string.
-func classified(t *testing.T, err error) *runner.Error {
-	t.Helper()
-
-	if err == nil {
-		return nil
-	}
-
-	structured, isStructured := errors.AsType[*runner.Error](err)
-	if !isStructured {
-		t.Fatalf("error %v is not a runner.Error", err)
-	}
-
-	return structured
+	return llm.Validate(task)
 }
 
 // TestNamedRunnerReadsItsOwnKey covers the first branch of the resolution
@@ -149,13 +125,15 @@ func TestNamedRunnerNamesBothKeysWhenNeitherIsSet(t *testing.T) {
 		t.Run(testCase.kind, func(t *testing.T) {
 			t.Parallel()
 
-			err := validateNamed(t, testCase.kind, noKeys())
+			err := validateNamed(t, testCase.kind, environ.Map(nil))
 			if err == nil {
 				t.Fatal("validate accepted a remote endpoint with no key set")
 			}
 
+			message := classifiedError(t, err).Message
+
 			for _, want := range []string{namedKeyEnv, testCase.keyEnv} {
-				if !strings.Contains(err.Message, want) {
+				if !strings.Contains(message, want) {
 					t.Fatalf("the error does not name %s: %v", want, err)
 				}
 			}
@@ -172,7 +150,7 @@ func TestLocalNamedRunnerNeedsNoKey(t *testing.T) {
 	llm, err := builtins.NewOpenAIFor("local", map[string]any{
 		modelKey:   testModel,
 		baseURLKey: "http://127.0.0.1:8089/v1",
-	}, &http.Client{Timeout: time.Second}, noKeys())
+	}, &http.Client{Timeout: time.Second}, environ.Map(nil))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -201,14 +179,14 @@ func TestTypeNamedRunnerNamesOneKey(t *testing.T) {
 		t.Run(testCase.kind, func(t *testing.T) {
 			t.Parallel()
 
-			err := classified(t, validateTypeNamed(t, testCase.kind, noKeys()))
+			err := validateTypeNamed(t, testCase.kind, environ.Map(nil))
 			if err == nil {
 				t.Fatal("validate accepted a remote endpoint with no key set")
 			}
 
 			want := "set the " + testCase.keyEnv + " environment variable"
-			if err.Message != want {
-				t.Fatalf("message = %q, want %q", err.Message, want)
+			if message := classifiedError(t, err).Message; message != want {
+				t.Fatalf("message = %q, want %q", message, want)
 			}
 		})
 	}
@@ -223,7 +201,7 @@ func validateTypeNamed(t *testing.T, kind string, lookup environ.Lookup) error {
 	client := &http.Client{Timeout: time.Second}
 
 	if kind == builtins.AnthropicName {
-		llm, err := builtins.NewAnthropic(remoteConfig(), client, lookup)
+		llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, remoteConfig(), client, lookup)
 		if err != nil {
 			t.Fatalf("new anthropic: %v", err)
 		}
@@ -231,7 +209,7 @@ func validateTypeNamed(t *testing.T, kind string, lookup environ.Lookup) error {
 		return llm.Validate(task)
 	}
 
-	llm, err := builtins.NewOpenAI(remoteConfig(), client, lookup)
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, remoteConfig(), client, lookup)
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}

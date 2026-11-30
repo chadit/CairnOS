@@ -1,4 +1,4 @@
-// Package sqlite is the default store.Store backend. It uses the pure-Go
+// Package sqlite is the default store backend. It uses the pure-Go
 // modernc.org/sqlite driver so CairnOS builds without CGo, opens the database
 // in WAL mode with a busy timeout so the engine's many goroutines can write
 // concurrently, and creates the schema on Open so a fresh path is immediately
@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/oklog/ulid/v2"
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
@@ -199,8 +198,8 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_workspace ON chat_sessions(workspac
 CREATE INDEX IF NOT EXISTS idx_run_approvals_pending ON run_approvals(workspace_id, run_id, status);
 `
 
-// Store is the SQLite-backed implementation of store.Store. It is safe for
-// concurrent use: database/sql pools connections, every connection carries
+// Store is the SQLite-backed implementation of every store role. It is safe
+// for concurrent use: database/sql pools connections, every connection carries
 // the WAL and busy_timeout pragmas from the DSN, and SQLite serializes the
 // single writer while readers proceed.
 type Store struct {
@@ -324,12 +323,6 @@ func runsHasParentColumn(ctx context.Context, db *sql.DB) (bool, error) {
 	return false, nil
 }
 
-// NewID returns a ULID: time-sortable so "list recent runs" is an index
-// walk, and coordination-free so concurrent producers never collide.
-func NewID() string {
-	return ulid.Make().String()
-}
-
 // Close releases the underlying database.
 func (s *Store) Close() error {
 	if err := s.db.Close(); err != nil {
@@ -412,11 +405,6 @@ func unmarshalJSON(column sql.NullString, target any) error {
 	}
 
 	return nil
-}
-
-// marshalError renders a run or action error for its error_json column.
-func marshalError(failure *cairnerr.Error) (sql.NullString, error) {
-	return marshalJSON(failure, failure == nil)
 }
 
 // unmarshalError reads a nullable error_json column into target, leaving a

@@ -29,12 +29,11 @@ const probeInterval = time.Second
 // ProbeTimeout bounds one probe request, separate from the overall wait.
 const ProbeTimeout = 5 * time.Second
 
-// BaseURL is the OpenAI-compatible endpoint of a managed server on port. It is
-// bound to loopback: the model runs for this machine's agents, and a server
-// with no authentication has no business on a routable address.
-func BaseURL(port int) string {
-	return fmt.Sprintf("http://127.0.0.1:%d/v1", port)
-}
+// BaseURLFormat formats a port into the OpenAI-compatible endpoint of a
+// managed server. It is bound to loopback: the model runs for this machine's
+// agents, and a server with no authentication has no business on a routable
+// address.
+const BaseURLFormat = "http://127.0.0.1:%d/v1"
 
 // Probe reports whether a server at baseURL answers its models endpoint.
 func Probe(ctx context.Context, client *http.Client, baseURL string) error {

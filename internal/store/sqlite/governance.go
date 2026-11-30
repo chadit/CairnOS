@@ -16,8 +16,8 @@ import (
 // order.
 const auditColumns = "id, actor, action, target, detail, created_at"
 
-// pauseColumns is the SELECT list every workflow-pause query shares, in
-// scanPause order.
+// pauseColumns is the SELECT list GetWorkflowPause reads, in scanPause
+// order.
 const pauseColumns = "workflow_name, actor, reason, paused_at"
 
 // AppendAudit persists one governance audit row. A zero ID gets a fresh ULID
@@ -46,19 +46,19 @@ func (s *Store) AppendAudit(ctx context.Context, entry *store.AuditEntry) error 
 	return nil
 }
 
-// ListAudit returns audit rows newest-first, narrowed by the filter, scoped to
+// ListAudit returns audit rows newest-first, capped at a positive limit, scoped to
 // the request workspace so a token bound to one tenant reads only its own
 // audit trail. The id breaks ties so rows written in the same instant still
 // list deterministically.
-func (s *Store) ListAudit(ctx context.Context, filter store.AuditFilter) ([]*store.AuditEntry, error) {
+func (s *Store) ListAudit(ctx context.Context, limit int) ([]*store.AuditEntry, error) {
 	query := "SELECT " + auditColumns + " FROM audit_log WHERE workspace_id = ? ORDER BY created_at DESC, id DESC"
 
 	args := []any{store.WorkspaceFromContext(ctx)}
 
-	if filter.Limit > 0 {
+	if limit > 0 {
 		query += limitClause
 
-		args = append(args, filter.Limit)
+		args = append(args, limit)
 	}
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -136,19 +136,6 @@ func (s *Store) GetWorkflowPause(ctx context.Context, workflowName string) (*sto
 	return pause, true, nil
 }
 
-// ListWorkflowPauses returns the request workspace's paused workflows, newest
-// pause first, so one tenant never sees another's pauses.
-func (s *Store) ListWorkflowPauses(ctx context.Context) ([]*store.WorkflowPause, error) {
-	rows, err := s.db.QueryContext(ctx,
-		"SELECT "+pauseColumns+" FROM workflow_pauses WHERE workspace_id = ? ORDER BY paused_at DESC, workflow_name ASC",
-		store.WorkspaceFromContext(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("list workflow pauses: %w", err)
-	}
-
-	return collectRows(rows, "list workflow pauses", scanPause)
-}
-
 // SpendSince sums estimated cost_usd across every action result of the named
 // workflow's runs created at or after since. A workflow with no runs in the
 // window sums to zero. COALESCE keeps an all-NULL sum from returning NULL.
@@ -179,7 +166,7 @@ func scanAudit(row rowScanner) (*store.AuditEntry, error) {
 
 	err := row.Scan(&entry.ID, &entry.Actor, &entry.Action, &entry.Target, &entry.Detail, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan audit entry: %w", err)
 	}
 
 	entry.CreatedAt = parseTime(createdAt)
@@ -196,7 +183,7 @@ func scanPause(row rowScanner) (*store.WorkflowPause, error) {
 
 	err := row.Scan(&pause.WorkflowName, &pause.Actor, &pause.Reason, &pausedAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan workflow pause: %w", err)
 	}
 
 	pause.PausedAt = parseTime(pausedAt)

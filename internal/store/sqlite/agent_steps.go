@@ -91,7 +91,7 @@ func scanAgentStep(row rowScanner) (*store.AgentStep, error) {
 	err := row.Scan(&step.RunID, &step.ActionName, &step.Step, &step.Kind, &tool,
 		&input, &output, &usage, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and run id
+		return nil, fmt.Errorf("scan agent step: %w", err)
 	}
 
 	step.Tool = tool.String

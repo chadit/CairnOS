@@ -11,6 +11,7 @@ import (
 	"github.com/chadit/CairnOS/internal/bridge/bridgetest"
 	"github.com/chadit/CairnOS/internal/bridge/telegram"
 	"github.com/chadit/CairnOS/internal/nettest"
+	"github.com/chadit/CairnOS/internal/outputtest"
 )
 
 // TestBridgeMultiTurnPersistsAcrossRestart proves an allowlisted chat holds a
@@ -83,7 +84,9 @@ func TestBridgeUnauthorizedSenderGetsNoReply(t *testing.T) {
 
 	runBridge(t, rig.br)
 
-	bridgetest.WaitFor(t, func() bool { return rig.updateCount(bridge.OutcomeUnauthorized) == 1 })
+	bridgetest.WaitFor(t, func() bool {
+		return rig.metrics.UpdateCount(transportName, identityName, bridge.OutcomeUnauthorized) == 1
+	})
 
 	if sent := rig.tg.sentMessages(); len(sent) != 0 {
 		t.Errorf("unauthorized sender got a reply: %+v", sent)
@@ -296,7 +299,7 @@ func TestBridgeBackoffStateChangeLogsOnly(t *testing.T) {
 func TestBridgeNoTokenInLogsOnTransportError(t *testing.T) {
 	t.Parallel()
 
-	logs := &syncBuffer{}
+	logs := &outputtest.SyncBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	metrics := bridgetest.NewMetrics()
 
@@ -309,7 +312,7 @@ func TestBridgeNoTokenInLogsOnTransportError(t *testing.T) {
 			ConfirmTTL: time.Minute,
 		}),
 		Metrics:     metrics,
-		API:         telegram.NewClientOver(testToken, botHost, time.Second, time.Second, nettest.Unreachable(errDialRefused)),
+		API:         telegram.NewClientOver(telegram.ClientConfig{Token: testToken, BaseURL: botHost, SendTimeout: time.Second, PollTimeout: time.Second}, nettest.Unreachable(errDialRefused)),
 		Users:       map[int64]bridge.Grant{1: {Workspace: wsDefault}},
 		Logger:      logger,
 		Token:       testToken,
@@ -357,7 +360,7 @@ func TestBridgeDispatchFIFOAndConcurrent(t *testing.T) {
 	blocked := messageUpdate(1, 1, blockText)
 	other := messageUpdate(2, 2, quickText)
 	queued := messageUpdate(1, 1, secondText)
-	tap := callbackUpdate(4, 1, 1, confirmData("x", actionApprove))
+	tap := callbackUpdate(1, 1, confirmData("x", actionApprove))
 
 	scriptSingles(rig.tg, blocked, other, queued, tap)
 
@@ -388,11 +391,11 @@ func TestBridgeBadCallbackDataDropped(t *testing.T) {
 
 	rig := newFixture(t, map[int64]bridge.Grant{testUserID: {Workspace: wsDefault}})
 
-	scriptSingles(rig.tg, callbackUpdate(1, testUserID, testChatID, "not-a-confirm"))
+	scriptSingles(rig.tg, callbackUpdate(testUserID, testChatID, "not-a-confirm"))
 
 	runBridge(t, rig.br)
 
-	bridgetest.WaitFor(t, func() bool { return rig.updateCount(bridge.OutcomeHandled) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.UpdateCount(transportName, identityName, bridge.OutcomeHandled) == 1 })
 
 	if sent := rig.tg.sentMessages(); len(sent) != 0 {
 		t.Errorf("bad callback produced a reply: %+v", sent)

@@ -68,14 +68,10 @@ type Build struct {
 	Bytes int64
 }
 
-// URL is the public download URL for this asset, under the build tag that
-// carries the binaries rather than the stable tag that points at it.
-func (b *Build) URL() string {
-	return buildURL(b, githubDownloadBase)
-}
-
-// buildURL joins a download host with the pinned release path. Fetch overrides
-// the host so tests serve fixture archives from an httptest server.
+// buildURL joins a download host with the pinned release path, under the build
+// tag that carries the binaries rather than the stable tag that points at it.
+// InstallOptions.DownloadBase overrides the host so tests serve fixture
+// archives from an httptest server.
 func buildURL(b *Build, base string) string {
 	return fmt.Sprintf("%s/%s/releases/download/%s/%s", base, llamaRepo, PinnedBuild, b.Asset)
 }
@@ -180,13 +176,9 @@ type Model struct {
 	Bytes    int64
 }
 
-// URL is the public resolve URL for the model file.
-func (m *Model) URL() string {
-	return modelURL(m, HuggingFaceBase)
-}
-
-// modelURL joins a Hugging Face host with the repo and file, which Fetch
-// overrides so tests serve fixtures from an httptest server.
+// modelURL joins a Hugging Face host with the repo and file.
+// InstallOptions.ResolveBase overrides the host so tests serve fixtures from an
+// httptest server.
 func modelURL(m *Model, base string) string {
 	return fmt.Sprintf("%s/%s/resolve/main/%s", base, m.Repo, m.File)
 }
@@ -233,23 +225,8 @@ func Lookup(name string) (Model, error) {
 		}
 	}
 
-	return Model{}, &UnknownModelError{Name: name}
+	return Model{}, fmt.Errorf("%w: %s", ErrUnknownModel, name)
 }
-
-// UnknownModelError carries the name that failed to resolve, so a caller can
-// report or retry on it without reading it back out of the message.
-type UnknownModelError struct {
-	Name string
-}
-
-// Error renders the refusal with the name that missed the catalog.
-func (e *UnknownModelError) Error() string {
-	return fmt.Sprintf("%s: %s", ErrUnknownModel, e.Name)
-}
-
-// Unwrap keeps errors.Is(err, ErrUnknownModel) true for callers that only care
-// that the name missed.
-func (*UnknownModelError) Unwrap() error { return ErrUnknownModel }
 
 // Models returns every catalog entry, ordered by name for stable listing.
 func Models() []Model {

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"go.starlark.net/starlark"
+
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -24,7 +26,6 @@ const (
 	truncateMarker = "[print truncated]"
 
 	wantTimeout        = "code.timeout"
-	wantCanceled       = "code.canceled"
 	wantTooManySteps   = "code.too_many_steps"
 	wantScriptTooLarge = "code.script_too_large"
 	wantOutputTooLarge = "code.output_too_large"
@@ -71,16 +72,30 @@ func TestCodeWallClockCapCancelsInfiniteLoop(t *testing.T) {
 
 	select {
 	case err := <-done:
-		requireStopError(t, err, wantTimeout, runner.ClassPermanent)
+		requireTimeoutError(t, err, wantTimeout, runner.ClassPermanent)
 	case <-time.After(5 * time.Second):
 		t.Fatal("execute did not return after the wall-clock cap fired")
 	}
 }
 
-// TestCodeCancelStopsAScriptAsCanceled covers a caller that cancels a running
-// script. It ends with its own code and message instead of the wall-clock ones,
-// and stays permanent like every code error.
-func TestCodeCancelStopsAScriptAsCanceled(t *testing.T) {
+// TestCodeOwnTimeoutIsAPermanentTimeout covers the runner's own timeout with no
+// deadline from the caller. That cap is the runner's own limit, so the runner
+// names the ending with the permanent code.timeout.
+func TestCodeOwnTimeoutIsAPermanentTimeout(t *testing.T) {
+	t.Parallel()
+
+	code := buildCode(t, map[string]any{keyMaxSteps: int64(1) << 40, keyTimeout: int64(1)})
+
+	_, err := code.Execute(t.Context(), codeTask(spinScript, nil, nil))
+
+	requireTimeoutError(t, err, wantTimeout, runner.ClassPermanent)
+}
+
+// TestCodeCancelIsUnclassified covers a caller that cancels a running script.
+// It ends unclassified instead of with the wall-clock code, so the caller names
+// the ending, and readers treat it as permanent like every code error. The
+// chain keeps the caller's context error and Starlark's own error.
+func TestCodeCancelIsUnclassified(t *testing.T) {
 	t.Parallel()
 
 	code := buildCode(t, map[string]any{keyMaxSteps: int64(1) << 40})
@@ -100,7 +115,11 @@ func TestCodeCancelStopsAScriptAsCanceled(t *testing.T) {
 
 	select {
 	case err := <-done:
-		requireStopError(t, err, wantCanceled, runner.ClassPermanent)
+		requireCallerStop(t, err, context.Canceled)
+
+		if _, isEval := errors.AsType[*starlark.EvalError](err); !isEval {
+			t.Fatalf("error %v does not carry Starlark's own error", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("execute did not return after the cancel")
 	}

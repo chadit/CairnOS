@@ -19,7 +19,7 @@ func TestPhase1aFactoriesBuildWithEmptyConfig(t *testing.T) {
 	registry := runner.NewRegistry()
 
 	for name, tool := range builtins.CLIDefaults() {
-		if err := registry.Register(name, builtins.CLIFactory(name, tool, nil, nil)); err != nil {
+		if err := registry.Register(name, builtins.CLIFactory(name, tool, builtins.CLIEnv{})); err != nil {
 			t.Fatalf("register %s: %v", name, err)
 		}
 	}
@@ -29,12 +29,12 @@ func TestPhase1aFactoriesBuildWithEmptyConfig(t *testing.T) {
 		builtins.WebhookName:       builtins.WebhookFactory(),
 		builtins.CodeName:          builtins.CodeFactory(),
 		builtins.LanguageRulesName: builtins.LanguageRulesFactory(),
-		builtins.OpenAIName:        builtins.OpenAIFactory(environ.Map(nil), nil),
-		builtins.AnthropicName:     builtins.AnthropicFactory(environ.Map(nil), nil),
+		builtins.OpenAIName:        builtins.OpenAIFactoryFor(builtins.OpenAIName, environ.Map(nil), nil),
+		builtins.AnthropicName:     builtins.AnthropicFactoryFor(builtins.AnthropicName, environ.Map(nil), nil),
 		builtins.GitHubName:        builtins.GitHubFactory(environ.Map(nil)),
-		builtins.MCPClientName:     builtins.MCPClientFactory(),
+		builtins.MCPClientName:     builtins.MCPClientFactoryWithCredentials(nil, nil),
 		builtins.SandboxExecName:   builtins.SandboxExecFactory(),
-		builtins.ExecName:          builtins.ExecFactory(),
+		builtins.ExecName:          builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{}),
 		builtins.UsageName:         builtins.UsageFactory(builtins.UsageOptions{}),
 	}
 
@@ -86,7 +86,7 @@ func TestExecBuildsFromItsConfigBlock(t *testing.T) {
 
 	registry := runner.NewRegistry()
 
-	if err := registry.Register(builtins.ExecName, builtins.ExecFactory()); err != nil {
+	if err := registry.Register(builtins.ExecName, builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{})); err != nil {
 		t.Fatalf("register %s: %v", builtins.ExecName, err)
 	}
 

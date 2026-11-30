@@ -76,7 +76,7 @@ func TestExecStepStopsTheRunWithTheEngineCode(t *testing.T) {
 			wantRunStatus(t, run, tt.wantStatus)
 			wantErrCode(t, run.Error, tt.wantCode)
 
-			nap := wantActionStatus(t, db, run.ID, "nap", store.ActionFailed)
+			nap := db.wantActionStatus(t, run.ID, "nap", store.ActionFailed)
 			wantErrCode(t, nap.Error, tt.wantCode)
 		})
 	}

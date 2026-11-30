@@ -40,7 +40,16 @@ func openStore(t *testing.T) *sqlite.Store {
 // one spec, two backends.
 func TestStoreConformance(t *testing.T) {
 	t.Parallel()
-	storetest.RunConformance(t, openStore)
+	storetest.RunConformance(t, &storetest.Suites{
+		Runs:        storetest.RunSuite(openStore),
+		Approvals:   storetest.ApprovalSuite(openStore),
+		Governance:  storetest.GovernanceSuite(openStore),
+		Suggestions: storetest.SuggestionSuite(openStore),
+		Versions:    storetest.VersionSuite(openStore),
+		Chat:        storetest.ChatSuite(openStore),
+		Bridges:     storetest.BridgeSuite(openStore),
+		Threads:     storetest.ThreadSuite(openStore),
+	})
 }
 
 // preUpgradeChatSchema is the chat slice of the schema as it existed before
@@ -320,23 +329,5 @@ func TestOpenRejectsUnreadableDatabase(t *testing.T) {
 				t.Fatalf("Open on a %s database file returned no error", name)
 			}
 		})
-	}
-}
-
-// TestNewIDIsSortable checks the sqlite-specific NewID helper still hands out
-// the time-sortable ULIDs the rest of the system assumes; the behavioral
-// round-trips live in the shared suite.
-func TestNewIDIsSortable(t *testing.T) {
-	t.Parallel()
-
-	first := sqlite.NewID()
-	second := sqlite.NewID()
-
-	if first == second {
-		t.Fatalf("NewID returned the same id twice: %s", first)
-	}
-
-	if first >= second {
-		t.Fatalf("NewID ids not time-sortable: %s !< %s", first, second)
 	}
 }

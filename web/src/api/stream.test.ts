@@ -33,7 +33,7 @@ describe('streamRunEvents', () => {
     server.use(
       http.post('/v1/workflows/hello/runs', () =>
         chunkedNdjsonResponse(
-          runEventLines('r1', [
+          runEventLines([
             ['greet', 'running'],
             ['greet', 'succeeded'],
           ]),

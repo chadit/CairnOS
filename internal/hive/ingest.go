@@ -28,8 +28,8 @@ const (
 )
 
 // Ingester lands received tips in the standard suggestion queue. It holds the
-// narrow SuggestionStore slice, not all of Store, because ingesting only ever
-// writes suggestions.
+// narrow SuggestionStore slice because ingesting only ever writes
+// suggestions.
 type Ingester struct {
 	store store.SuggestionStore
 	newID func() string

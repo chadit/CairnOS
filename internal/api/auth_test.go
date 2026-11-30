@@ -6,14 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +28,7 @@ import (
 	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/memory"
 	"github.com/chadit/CairnOS/internal/nettest"
+	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/store/sqlite"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -39,7 +38,7 @@ const authTestSecret = "0123456789abcdef0123456789abcdef"
 
 // hs256EnvName mirrors the variable the authenticator reads its secret
 // from; the fixture serves it from a fake environment, never the process.
-const hs256EnvName = "CAIRNOS_AUTH_HS256_SECRET" //nolint:gosec // environment variable name, not a credential
+const hs256EnvName = "CAIRNOS_AUTH_HS256_SECRET"
 
 // authTTL keeps the fixture's expiry math obvious.
 const authTTL = time.Hour
@@ -57,7 +56,7 @@ const bearerPrefix = "Bearer "
 // Canonical auth codes asserted on the wire.
 const (
 	wireUnauthenticated = "auth.unauthenticated"
-	wireTokenExpired    = "auth.token_expired" //nolint:gosec // canonical error code name, not a credential
+	wireTokenExpired    = "auth.token_expired"
 	wireForbidden       = "auth.forbidden"
 )
 
@@ -67,29 +66,6 @@ const (
 	statusError       = "error"
 	memoryScopeGlobal = "global"
 )
-
-// authClock is an advanceable clock injected into the fixture's
-// authenticator.
-type authClock struct {
-	now time.Time
-	mu  sync.Mutex
-}
-
-// Now implements the auth.Config.Now contract.
-func (c *authClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.now
-}
-
-// Advance moves the clock forward.
-func (c *authClock) Advance(step time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.now = c.now.Add(step)
-}
 
 // authFixture is one running API server with token enforcement on, plus
 // the handles tests need to mint keys and tokens.
@@ -103,7 +79,7 @@ type authFixture struct {
 	conn       *grpc.ClientConn
 	transport  *nettest.Network
 	authStore  *auth.SQLite
-	clock      *authClock
+	clock      *authtest.Clock
 	httpBase   string
 }
 
@@ -166,7 +142,7 @@ func startAuthServerWith(t *testing.T, extensions ...*api.Extension) *authFixtur
 		t.Fatalf("load material: %v", err)
 	}
 
-	clock := &authClock{now: time.Now()}
+	clock := authtest.NewClock(time.Now())
 
 	authn := auth.New(authStore, material, auth.Config{
 		HashCost:   authtest.FloorHashCost(),
@@ -182,7 +158,7 @@ func startAuthServerWith(t *testing.T, extensions ...*api.Extension) *authFixtur
 	manager := api.NewManager(logger)
 	transport := nettest.NewNetwork()
 
-	manager.Bind(engine.New(testEngineConfig(manager), testRegistry(t), db))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	// The chat agent rides on the auth fixture so the chat scope tests share the
 	// token-minting plumbing. Its driver always proposes the hello workflow, so
@@ -193,7 +169,7 @@ func startAuthServerWith(t *testing.T, extensions ...*api.Extension) *authFixtur
 		Driver:        &scriptedChatDriver{turns: []runner.Result{runWorkflowTurn()}},
 		Personalities: chat.NewPersonalities(nil, ""),
 		Trigger:       api.NewChatWorkflowTrigger(manager, api.NewWorkflowResolver(workflowsDir, logger)),
-		NewID:         sqlite.NewID,
+		NewID:         store.NewID,
 	})
 
 	server := api.NewServer(&api.Config{
@@ -201,7 +177,13 @@ func startAuthServerWith(t *testing.T, extensions ...*api.Extension) *authFixtur
 		GRPCAddr:     loopbackEphemeral,
 		HTTPAddr:     loopbackEphemeral,
 		WorkflowsDir: workflowsDir,
-		Store:        db,
+		Runs:         db,
+		Approvals:    db,
+		Versions:     db,
+		Suggestions:  db,
+		Pauses:       db,
+		Spend:        db,
+		Audit:        db,
 		Memory:       mem,
 		Registry:     testRegistry(t),
 		Manager:      manager,
@@ -255,10 +237,7 @@ func (f *authFixture) seedKey(t *testing.T, scopes []string) (*auth.Key, string)
 func (f *authFixture) seedKeyInWorkspace(t *testing.T, workspace string, scopes []string) (*auth.Key, string) {
 	t.Helper()
 
-	key, plaintext, err := auth.NewKey("fixture", scopes, workspace, f.clock.Now(), authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: "fixture", Workspace: workspace, Scopes: scopes}, f.clock.Now(), authtest.FloorHashCost())
 
 	if err := f.authStore.CreateKey(t.Context(), key); err != nil {
 		t.Fatalf("CreateKey: %v", err)
@@ -296,17 +275,6 @@ func authedCtx(t *testing.T, token string) context.Context {
 	t.Helper()
 
 	return metadata.AppendToOutgoingContext(t.Context(), "authorization", bearerPrefix+token)
-}
-
-// wrapRPC adds the operation name to a table-driven call's error; the
-// status package unwraps wrapped errors when classifying, so assertions on
-// status.Code still see the original.
-func wrapRPC(op string, err error) error {
-	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
-	}
-
-	return nil
 }
 
 // canonicalCode digs the canonical dotted code out of a gRPC error's
@@ -519,7 +487,7 @@ func TestScopeEnforcementPerMethod(t *testing.T) {
 	admin := fix.token(t, auth.ScopeAdmin)
 
 	cases := []struct {
-		call     func(ctx context.Context) error
+		call     func(ctx context.Context) *status.Status
 		name     string
 		token    string
 		wantCode codes.Code
@@ -527,70 +495,70 @@ func TestScopeEnforcementPerMethod(t *testing.T) {
 		{
 			name:  "read scope cannot write memory",
 			token: readMemory,
-			call: func(ctx context.Context) error {
+			call: func(ctx context.Context) *status.Status {
 				_, err := fix.memory.AddMemory(ctx, &cairnosv1.AddMemoryRequest{
 					Entry: &cairnosv1.MemoryEntry{Scope: memoryScopeGlobal, Content: "x"},
 				})
 
-				return wrapRPC("AddMemory", err)
+				return status.Convert(err)
 			},
 			wantCode: codes.PermissionDenied,
 		},
 		{
 			name:  "read memory cannot read runs",
 			token: readMemory,
-			call: func(ctx context.Context) error {
+			call: func(ctx context.Context) *status.Status {
 				_, err := fix.workflow.ListRuns(ctx, &cairnosv1.ListRunsRequest{})
 
-				return wrapRPC("ListRuns", err)
+				return status.Convert(err)
 			},
 			wantCode: codes.PermissionDenied,
 		},
 		{
 			name:  "non-admin cannot revoke",
 			token: readMemory,
-			call: func(ctx context.Context) error {
+			call: func(ctx context.Context) *status.Status {
 				_, err := fix.login.Revoke(ctx, &cairnosv1.RevokeRequest{Jti: "x"})
 
-				return wrapRPC("Revoke", err)
+				return status.Convert(err)
 			},
 			wantCode: codes.PermissionDenied,
 		},
 		{
 			name:  "read scope cannot replay a run",
 			token: readMemory,
-			call: func(ctx context.Context) error {
+			call: func(ctx context.Context) *status.Status {
 				stream, err := fix.workflow.ReplayRun(ctx, &cairnosv1.ReplayRunRequest{RunId: "x"})
 				if err != nil {
-					return wrapRPC("ReplayRun", err)
+					return status.Convert(err)
 				}
 
 				_, err = stream.Recv()
 
-				return wrapRPC("ReplayRun", err)
+				return status.Convert(err)
 			},
 			wantCode: codes.PermissionDenied,
 		},
 		{
 			name:  "read scope cannot save a workflow",
 			token: readMemory,
-			call: func(ctx context.Context) error {
+			call: func(ctx context.Context) *status.Status {
 				_, err := fix.workflow.SaveWorkflow(ctx, &cairnosv1.SaveWorkflowRequest{
 					WorkflowName: helloName,
 					Toml:         []byte(helloTOML),
 				})
 
-				return wrapRPC("SaveWorkflow", err)
+				return status.Convert(err)
 			},
 			wantCode: codes.PermissionDenied,
 		},
 		{
 			name:  "admin implies every scope",
 			token: admin,
-			call: func(ctx context.Context) error {
+			call: func(ctx context.Context) *status.Status {
 				_, err := fix.workflow.ListRuns(ctx, &cairnosv1.ListRunsRequest{})
 
-				return wrapRPC("ListRuns", err)
+				return status.Convert(err)
 			},
 			wantCode: codes.OK,
 		},
@@ -600,9 +568,9 @@ func TestScopeEnforcementPerMethod(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := tt.call(authedCtx(t, tt.token))
-			if status.Code(err) != tt.wantCode {
-				t.Fatalf("status = %v (err %v), want %v", status.Code(err), err, tt.wantCode)
+			got := tt.call(authedCtx(t, tt.token))
+			if got.Code() != tt.wantCode {
+				t.Fatalf("status = %v (%q), want %v", got.Code(), got.Message(), tt.wantCode)
 			}
 		})
 	}
@@ -755,31 +723,40 @@ func TestRevokeValidatesItsTarget(t *testing.T) {
 	}
 }
 
+// gatewayCall is one HTTP request a test sends through the gateway. An empty
+// body sends none, and an empty token sends no Authorization header.
+type gatewayCall struct {
+	method string
+	url    string
+	body   string
+	token  string
+}
+
 // httpDo sends one gateway request with an optional bearer token and
 // returns status code plus body.
-func httpDo(t *testing.T, transport *nettest.Network, method, url, body, token string) (int, []byte) {
+func httpDo(t *testing.T, transport *nettest.Network, call gatewayCall) (int, []byte) {
 	t.Helper()
 
 	var reader io.Reader = http.NoBody
 
-	if body != "" {
-		reader = strings.NewReader(body)
+	if call.body != "" {
+		reader = strings.NewReader(call.body)
 	}
 
-	req, err := http.NewRequestWithContext(t.Context(), method, url, reader)
+	req, err := http.NewRequestWithContext(t.Context(), call.method, call.url, reader)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
 
 	req.Header.Set("Content-Type", jsonContentType)
 
-	if token != "" {
-		req.Header.Set("Authorization", bearerPrefix+token)
+	if call.token != "" {
+		req.Header.Set("Authorization", bearerPrefix+call.token)
 	}
 
 	resp, err := transport.Client().Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, url, err)
+		t.Fatalf("%s %s: %v", call.method, call.url, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -820,13 +797,13 @@ func TestGatewayBearerFlow(t *testing.T) {
 	_, plaintext := fix.seedKey(t, []string{auth.ScopeReadRun})
 
 	// Health stays open over HTTP too.
-	healthStatus, _ := httpDo(t, fix.transport, http.MethodGet, fix.httpBase+"/v1/health", "", "")
+	healthStatus, _ := httpDo(t, fix.transport, gatewayCall{method: http.MethodGet, url: fix.httpBase + "/v1/health"})
 	if healthStatus != http.StatusOK {
 		t.Fatalf("tokenless /v1/health = %d, want 200", healthStatus)
 	}
 
 	// A bad key answers 401 with the canonical envelope.
-	badStatus, badBody := httpDo(t, fix.transport, http.MethodPost, fix.httpBase+"/v1/login", `{"key":"nope"}`, "")
+	badStatus, badBody := httpDo(t, fix.transport, gatewayCall{method: http.MethodPost, url: fix.httpBase + "/v1/login", body: `{"key":"nope"}`})
 	if badStatus != http.StatusUnauthorized {
 		t.Fatalf("bad login = %d, want 401", badStatus)
 	}
@@ -841,7 +818,7 @@ func TestGatewayBearerFlow(t *testing.T) {
 		t.Fatalf("marshal login body: %v", err)
 	}
 
-	okStatus, okBody := httpDo(t, fix.transport, http.MethodPost, fix.httpBase+"/v1/login", string(loginBody), "")
+	okStatus, okBody := httpDo(t, fix.transport, gatewayCall{method: http.MethodPost, url: fix.httpBase + "/v1/login", body: string(loginBody)})
 	if okStatus != http.StatusOK {
 		t.Fatalf("login = %d (%s), want 200", okStatus, okBody)
 	}
@@ -854,13 +831,13 @@ func TestGatewayBearerFlow(t *testing.T) {
 		t.Fatalf("decode login response: %v", err)
 	}
 
-	runsStatus, _ := httpDo(t, fix.transport, http.MethodGet, fix.httpBase+"/v1/runs", "", loginResp.Token)
+	runsStatus, _ := httpDo(t, fix.transport, gatewayCall{method: http.MethodGet, url: fix.httpBase + "/v1/runs", token: loginResp.Token})
 	if runsStatus != http.StatusOK {
 		t.Fatalf("authed /v1/runs = %d, want 200", runsStatus)
 	}
 
 	// Without the header the same route answers 401.
-	noneStatus, noneBody := httpDo(t, fix.transport, http.MethodGet, fix.httpBase+"/v1/runs", "", "")
+	noneStatus, noneBody := httpDo(t, fix.transport, gatewayCall{method: http.MethodGet, url: fix.httpBase + "/v1/runs"})
 	if noneStatus != http.StatusUnauthorized {
 		t.Fatalf("tokenless /v1/runs = %d, want 401", noneStatus)
 	}
@@ -870,7 +847,7 @@ func TestGatewayBearerFlow(t *testing.T) {
 	}
 
 	// A scope the token does not hold answers 403 with auth.forbidden.
-	cancelStatus, cancelBody := httpDo(t, fix.transport, http.MethodPost, fix.httpBase+"/v1/runs/none/cancel", "{}", loginResp.Token)
+	cancelStatus, cancelBody := httpDo(t, fix.transport, gatewayCall{method: http.MethodPost, url: fix.httpBase + "/v1/runs/none/cancel", body: "{}", token: loginResp.Token})
 	if cancelStatus != http.StatusForbidden {
 		t.Fatalf("out-of-scope cancel = %d, want 403", cancelStatus)
 	}

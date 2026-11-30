@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -130,6 +131,10 @@ func tunnel(t *testing.T, pipe *nettest.Pipe) http.Handler {
 		proxyHost + httpsPort: true, indexHost + httpsPort: true, registryHost + httpsPort: true,
 	}
 
+	var open tunnels
+
+	t.Cleanup(func() { open.stop(t) })
+
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodConnect || !tunneled[request.Host] {
 			http.Error(writer, http.StatusText(http.StatusForbidden), http.StatusForbidden)
@@ -160,16 +165,63 @@ func tunnel(t *testing.T, pipe *nettest.Pipe) http.Handler {
 			return
 		}
 
-		go relay(upstream, client)
-		go relay(client, upstream)
+		open.start(upstream, client)
 	})
 }
 
+// tunnels tracks the relays every CONNECT starts. Since a relay can outlive
+// the case's body, it keeps its copy error for the cleanup to report instead
+// of calling t itself.
+type tunnels struct {
+	conns  []net.Conn
+	errs   []error
+	relays sync.WaitGroup
+	mu     sync.Mutex
+}
+
+// start joins upstream and client with one relay each way.
+func (open *tunnels) start(upstream, client net.Conn) {
+	open.mu.Lock()
+	open.conns = append(open.conns, upstream, client)
+	open.mu.Unlock()
+
+	open.relays.Go(func() { open.relay(upstream, client) })
+	open.relays.Go(func() { open.relay(client, upstream) })
+}
+
 // relay copies one way across a tunnel, then closes the far end so the copy
-// the other way ends too.
-func relay(to, from net.Conn) {
-	_, _ = io.Copy(to, from) //nolint:errcheck // a tunnel ends when either end closes, so its copy always ends in an error the test has no use for
+// the other way ends too. That close is why one copy of every pair fails: a
+// read on a closed socket reports net.ErrClosed, and the in-memory pipe
+// reports io.ErrClosedPipe for the same thing.
+func (open *tunnels) relay(to, from net.Conn) {
+	_, err := io.Copy(to, from)
 	_ = to.Close()
+
+	if err == nil || errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+		return
+	}
+
+	open.mu.Lock()
+	open.errs = append(open.errs, err)
+	open.mu.Unlock()
+}
+
+// stop closes every tunneled connection, waits for each relay to return so
+// none outlives the test, and reports any copy that failed for another reason.
+func (open *tunnels) stop(t *testing.T) {
+	t.Helper()
+
+	open.mu.Lock()
+	for _, conn := range open.conns {
+		_ = conn.Close()
+	}
+	open.mu.Unlock()
+
+	open.relays.Wait()
+
+	for _, err := range open.errs {
+		t.Errorf("tunnel: relay: %v", err)
+	}
 }
 
 // hostCertificate makes a self-signed certificate for hosts and writes it

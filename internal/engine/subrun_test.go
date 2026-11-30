@@ -136,7 +136,7 @@ func TestWorkflowCallRunsChildAsRealRun(t *testing.T) {
 		t.Fatalf("child inputs = %v, want the interpolated region", child.Inputs)
 	}
 
-	call := wantActionStatus(t, db, parent.ID, "call", store.ActionSucceeded)
+	call := db.wantActionStatus(t, parent.ID, "call", store.ActionSucceeded)
 
 	output, isMap := call.Output.(map[string]any)
 	if !isMap {
@@ -169,7 +169,7 @@ func TestWorkflowCallNilSourceFailsAction(t *testing.T) {
 	wantRunStatus(t, run, store.RunFailed)
 	wantErrCode(t, run.Error, engine.CodeWorkflowSourceMissing)
 
-	call := wantActionStatus(t, db, run.ID, "call", store.ActionFailed)
+	call := db.wantActionStatus(t, run.ID, "call", store.ActionFailed)
 	wantErrCode(t, call.Error, engine.CodeWorkflowSourceMissing)
 
 	if db.runCount() != 1 {
@@ -260,7 +260,7 @@ func TestWorkflowCallRejectionPropagates(t *testing.T) {
 
 			wantRunStatus(t, run, store.RunFailed)
 
-			call := wantActionStatus(t, db, run.ID, "call", store.ActionFailed)
+			call := db.wantActionStatus(t, run.ID, "call", store.ActionFailed)
 			wantErrCode(t, call.Error, tt.wantCode)
 
 			if db.runCount() != 1 {
@@ -287,7 +287,7 @@ func TestWorkflowCallFailedChildPropagatesCodeAndChildRunID(t *testing.T) {
 
 	child := childRunOf(t, db, "failer")
 
-	call := wantActionStatus(t, db, run.ID, "call", store.ActionFailed)
+	call := db.wantActionStatus(t, run.ID, "call", store.ActionFailed)
 	wantErrCode(t, call.Error, engine.CodeRunnerPermanent)
 
 	if call.Error.Details["child_run_id"] != child.ID {

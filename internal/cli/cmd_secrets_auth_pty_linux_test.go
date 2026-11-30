@@ -15,7 +15,7 @@ const termiosReadRequest = unix.TCGETS
 // two ioctls the C library's grantpt and ptsname wrap, spelled out because the
 // repo carries no pty helper. Neither side becomes this process's controlling
 // terminal.
-func openPTY(t *testing.T) (*os.File, *os.File) {
+func openPTY(t *testing.T) pseudoTerminal {
 	t.Helper()
 
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
@@ -41,5 +41,5 @@ func openPTY(t *testing.T) (*os.File, *os.File) {
 
 	t.Cleanup(func() { _ = slave.Close() })
 
-	return master, slave
+	return pseudoTerminal{master: master, slave: slave}
 }

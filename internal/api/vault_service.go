@@ -55,7 +55,7 @@ func (s *vaultService) DeleteDocument(ctx context.Context, req *cairnosv1.Delete
 // QueryVault runs the typed graph query and surfaces the semantic fallback
 // flag so callers know which kind of search answered.
 func (s *vaultService) QueryVault(ctx context.Context, req *cairnosv1.QueryVaultRequest) (*cairnosv1.QueryVaultResponse, error) {
-	result, err := s.store.Query(ctx, vault.Query{
+	result, err := s.store.Query(ctx, &vault.Query{
 		Tags:       req.GetTags(),
 		Project:    req.GetProject(),
 		LinkedFrom: req.GetLinkedFrom(),
@@ -82,5 +82,5 @@ func vaultStatus(err error) error {
 		return errorStatus(codes.NotFound, cairnerr.New(codeDocumentNotFound, err.Error()))
 	}
 
-	return canonicalStatus(err)
+	return CanonicalStatus(err)
 }

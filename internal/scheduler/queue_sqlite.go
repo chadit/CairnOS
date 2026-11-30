@@ -248,9 +248,9 @@ func (q *SQLiteQueue) Ack(ctx context.Context, id string) error {
 }
 
 // Nak returns a failed item to ready with a backoff delay, or dead-letters it
-// once Deliveries has reached maxDeliveries. The delivery count was already
-// incremented at claim, so it reflects attempts made.
-func (q *SQLiteQueue) Nak(ctx context.Context, id string, now time.Time, backoff time.Duration, maxDeliveries int) (WorkState, error) {
+// once Deliveries has reached the policy's MaxDeliveries. The delivery count
+// was already incremented at claim, so it reflects attempts made.
+func (q *SQLiteQueue) Nak(ctx context.Context, id string, now time.Time, policy RetryPolicy) (WorkState, error) {
 	tx, err := q.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("nak begin: %w", err)
@@ -267,13 +267,13 @@ func (q *SQLiteQueue) Nak(ctx context.Context, id string, now time.Time, backoff
 	}
 
 	next := WorkReady
-	if deliveries >= maxDeliveries {
+	if deliveries >= policy.MaxDeliveries {
 		next = WorkDead
 	}
 
 	if _, execErr := tx.ExecContext(ctx,
 		"UPDATE work_item SET state = ?, available_at = ?, lease_until = NULL WHERE id = ?",
-		string(next), storedTime(now.Add(backoff)), id); execErr != nil {
+		string(next), storedTime(now.Add(policy.Backoff)), id); execErr != nil {
 		return "", fmt.Errorf("nak update %s: %w", id, execErr)
 	}
 
@@ -288,9 +288,10 @@ func (q *SQLiteQueue) Nak(ctx context.Context, id string, now time.Time, backoff
 // recording holdKey (the re-auth provider) so a resume probe knows which
 // credential the item is waiting on.
 func (q *SQLiteQueue) Hold(ctx context.Context, id, holdKey string) error {
-	return q.setState(ctx, "hold", id,
-		"UPDATE work_item SET state = ?, lease_until = NULL, hold_key = ? WHERE id = ?",
-		string(WorkHeld), holdKey, id)
+	return q.setState(ctx, "hold", id, stateUpdate{
+		query: "UPDATE work_item SET state = ?, lease_until = NULL, hold_key = ? WHERE id = ?",
+		args:  []any{string(WorkHeld), holdKey, id},
+	})
 }
 
 // Resume returns a held item to ready and clears its hold key. It leaves
@@ -298,9 +299,10 @@ func (q *SQLiteQueue) Hold(ctx context.Context, id, holdKey string) error {
 // the past, which makes the resumed item immediately claimable without coupling
 // resume to a clock.
 func (q *SQLiteQueue) Resume(ctx context.Context, id string) error {
-	return q.setState(ctx, "resume", id,
-		"UPDATE work_item SET state = ?, lease_until = NULL, hold_key = '' WHERE id = ? AND state = ?",
-		string(WorkReady), id, string(WorkHeld))
+	return q.setState(ctx, "resume", id, stateUpdate{
+		query: "UPDATE work_item SET state = ?, lease_until = NULL, hold_key = '' WHERE id = ? AND state = ?",
+		args:  []any{string(WorkReady), id, string(WorkHeld)},
+	})
 }
 
 // ListHeld returns every held item with its hold key, so a resume probe can
@@ -401,8 +403,8 @@ func (q *SQLiteQueue) Stats(ctx context.Context, now time.Time) (QueueStats, err
 // setState runs a state-changing UPDATE and maps a zero-row result to
 // ErrWorkItemNotFound, so a hold or resume against a missing or wrong-state row
 // is legible rather than silent.
-func (q *SQLiteQueue) setState(ctx context.Context, operation, id, query string, args ...any) error {
-	result, err := q.db.ExecContext(ctx, query, args...)
+func (q *SQLiteQueue) setState(ctx context.Context, operation, id string, update stateUpdate) error {
+	result, err := q.db.ExecContext(ctx, update.query, update.args...)
 	if err != nil {
 		return fmt.Errorf("%s work item %s: %w", operation, id, err)
 	}

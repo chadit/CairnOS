@@ -102,37 +102,52 @@ func (s *Sealer) PrimaryID() string {
 	return s.primaryID
 }
 
-// Seal encrypts value under the primary key with a fresh nonce and returns the
-// envelope fields the store persists: key id, nonce, and ciphertext (GCM appends
-// its auth tag). version is the row's recency stamp, which the store binds as
-// updated_at in UnixNano. Folding it into the AAD makes a rolled-back ciphertext
-// for the same workspace and name fail Open.
-func (s *Sealer) Seal(workspace, name string, version int64, value string) (string, []byte, []byte, error) {
-	nonce := make([]byte, s.primary.NonceSize())
-	if _, err := io.ReadFull(s.randReader, nonce); err != nil {
-		return "", nil, nil, fmt.Errorf("secrets seal: nonce: %w", err)
-	}
-
-	ciphertext := s.primary.Seal(nil, nonce, []byte(value), aad(workspace, name, version))
-
-	return s.primaryID, nonce, ciphertext, nil
+// Binding is the row identity an envelope is sealed to, folded into the GCM
+// additional authenticated data. Version is the row's recency stamp, which the
+// store binds as updated_at in UnixNano, so a rolled-back ciphertext for the same
+// workspace and name fails Open.
+type Binding struct {
+	Workspace string
+	Name      string
+	Version   int64
 }
 
-// Open reverses Seal under the key keyID names, authenticating against the same
-// workspace, name, and version. Any failure collapses to ErrOpenSealed so a
-// caller never distinguishes an unknown key from a tampered row and never sees
-// partial plaintext.
-func (s *Sealer) Open(workspace, name string, version int64, keyID string, nonce, ciphertext []byte) (string, error) {
-	aead, known := s.openers[keyID]
+// Envelope is the sealed form the store persists: the id of the key that sealed
+// it, the nonce, and the ciphertext with the auth tag GCM appends.
+type Envelope struct {
+	KeyID      string
+	Nonce      []byte
+	Ciphertext []byte
+}
+
+// Seal encrypts value under the primary key with a fresh nonce, bound to bind,
+// and returns the envelope the store persists.
+func (s *Sealer) Seal(bind Binding, value string) (Envelope, error) {
+	nonce := make([]byte, s.primary.NonceSize())
+	if _, err := io.ReadFull(s.randReader, nonce); err != nil {
+		return Envelope{}, fmt.Errorf("secrets seal: nonce: %w", err)
+	}
+
+	ciphertext := s.primary.Seal(nil, nonce, []byte(value), bind.aad())
+
+	return Envelope{KeyID: s.primaryID, Nonce: nonce, Ciphertext: ciphertext}, nil
+}
+
+// Open reverses Seal under the key env.KeyID names, authenticating against the
+// same binding. Any failure collapses to ErrOpenSealed so a caller never
+// distinguishes an unknown key from a tampered row and never sees partial
+// plaintext.
+func (s *Sealer) Open(bind Binding, env Envelope) (string, error) {
+	aead, known := s.openers[env.KeyID]
 	if !known {
 		return "", ErrOpenSealed
 	}
 
-	if len(nonce) != aead.NonceSize() {
+	if len(env.Nonce) != aead.NonceSize() {
 		return "", ErrOpenSealed
 	}
 
-	plaintext, err := aead.Open(nil, nonce, ciphertext, aad(workspace, name, version))
+	plaintext, err := aead.Open(nil, env.Nonce, env.Ciphertext, bind.aad())
 	if err != nil {
 		return "", ErrOpenSealed
 	}
@@ -145,8 +160,8 @@ func (s *Sealer) Open(workspace, name string, version int64, keyID string, nonce
 // normalized so a raw and a canonical name build the same AAD. The version tail
 // means restoring an older ciphertext row fails the open on the recency
 // mismatch.
-func aad(workspace, name string, version int64) []byte {
-	return []byte(workspace + "\x00" + NormalizeName(name) + "\x00" + strconv.FormatInt(version, 10))
+func (b Binding) aad() []byte {
+	return []byte(b.Workspace + "\x00" + NormalizeName(b.Name) + "\x00" + strconv.FormatInt(b.Version, 10))
 }
 
 // NormalizeName maps a secret reference to its canonical store form: lowercase,

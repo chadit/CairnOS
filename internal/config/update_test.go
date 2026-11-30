@@ -19,7 +19,7 @@ const updateIntervalEnv = "CAIRNOS_UPDATE_INTERVAL"
 func TestLoadUpdateDefaultsOff(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.toml"))
+	cfg, err := config.LoadWith(filepath.Join(t.TempDir(), "absent.toml"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestLoadUpdateDefaultsOff(t *testing.T) {
 func TestLoadUpdateBlockFromFile(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, "[update]\nauto = true\ninterval = \"1d\"\n"))
+	cfg, err := config.LoadWith(writeConfig(t, "[update]\nauto = true\ninterval = \"1d\"\n"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestLoadUpdateBlockFromFile(t *testing.T) {
 func TestLoadUpdateKeepsTheDefaultInterval(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, "[update]\nauto = true\n"))
+	cfg, err := config.LoadWith(writeConfig(t, "[update]\nauto = true\n"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestLoadRejectsInvalidUpdateBlock(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, testCase.toml))
+			_, err := config.LoadWith(writeConfig(t, testCase.toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("load error = %v, want ErrInvalidConfig", err)
 			}

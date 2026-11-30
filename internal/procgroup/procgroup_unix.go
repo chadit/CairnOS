@@ -53,7 +53,7 @@ func signalGroup(process *os.Process, sig syscall.Signal, bound time.Duration) e
 			return os.ErrProcessDone
 		}
 
-		return fmt.Errorf("signal process group %d: %w", group, err)
+		return err
 	}
 
 	if bound > 0 {
@@ -122,6 +122,9 @@ func killGroup(group int, sig syscall.Signal) error {
 		return syscall.ESRCH
 	}
 
-	//nolint:wrapcheck // callers match on syscall.ESRCH and wrap the rest themselves
-	return syscall.Kill(-group, sig)
+	if err := syscall.Kill(-group, sig); err != nil {
+		return fmt.Errorf("signal process group %d: %w", group, err)
+	}
+
+	return nil
 }

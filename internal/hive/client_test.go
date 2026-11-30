@@ -110,7 +110,7 @@ func TestSubscribeReturnsTips(t *testing.T) {
 	}
 	mock := newFakeHive(t, served)
 
-	client, err := hive.NewHTTPClient(enabledConfig(mock.server.URL, []hive.Category{hive.CategoryJobSearch}), mock.server.Client())
+	client, err := hive.NewHTTPClient(new(enabledConfig(mock.server.URL, []hive.Category{hive.CategoryJobSearch})), mock.server.Client())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestSubscribeDropsOffAllowlistTips(t *testing.T) {
 	}
 	mock := newFakeHive(t, served)
 
-	client, err := hive.NewHTTPClient(enabledConfig(mock.server.URL, []hive.Category{hive.CategoryJobSearch}), mock.server.Client())
+	client, err := hive.NewHTTPClient(new(enabledConfig(mock.server.URL, []hive.Category{hive.CategoryJobSearch})), mock.server.Client())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestSubscribeOnlySendsOptedInCategories(t *testing.T) {
 	mock := newFakeHive(t, nil)
 
 	// Opted into job-search only.
-	client, err := hive.NewHTTPClient(enabledConfig(mock.server.URL, []hive.Category{hive.CategoryJobSearch}), mock.server.Client())
+	client, err := hive.NewHTTPClient(new(enabledConfig(mock.server.URL, []hive.Category{hive.CategoryJobSearch})), mock.server.Client())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -191,14 +191,14 @@ func TestPublishRefusedWhenDisabled(t *testing.T) {
 	cfg := enabledConfig(mock.server.URL, []hive.Category{hive.CategoryJobSearch})
 	cfg.PublishEnabled = false // explicit: this is the default and the gate under test
 
-	client, err := hive.NewHTTPClient(cfg, mock.server.Client())
+	client, err := hive.NewHTTPClient(&cfg, mock.server.Client())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
 
 	tip := hive.Tip{Kind: store.SuggestionCaching, Category: hive.CategoryJobSearch, RunnerType: hive.RunnerTypeOpenAI}
 
-	err = client.Publish(t.Context(), tip, 100)
+	err = client.Publish(t.Context(), &tip, 100)
 	if !errors.Is(err, hive.ErrPublishDisabled) {
 		t.Errorf("publish error = %v, want ErrPublishDisabled", err)
 	}
@@ -220,7 +220,7 @@ func TestPublishRefusedBelowMinObservations(t *testing.T) {
 	cfg.PublishEnabled = true
 	cfg.MinObservations = 5
 
-	client, err := hive.NewHTTPClient(cfg, mock.server.Client())
+	client, err := hive.NewHTTPClient(&cfg, mock.server.Client())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestPublishRefusedBelowMinObservations(t *testing.T) {
 	tip := hive.Tip{Kind: store.SuggestionCaching, Category: hive.CategoryJobSearch, RunnerType: hive.RunnerTypeOpenAI}
 
 	// Seen only 3 times, below the floor of 5.
-	err = client.Publish(t.Context(), tip, 3)
+	err = client.Publish(t.Context(), &tip, 3)
 	if !errors.Is(err, hive.ErrBelowMinObservations) {
 		t.Errorf("publish error = %v, want ErrBelowMinObservations", err)
 	}
@@ -246,23 +246,20 @@ func TestPublishSendsPseudonymNotHostname(t *testing.T) {
 
 	mock := newFakeHive(t, nil)
 
-	pseudonym, err := hive.NewPseudonym()
-	if err != nil {
-		t.Fatalf("new pseudonym: %v", err)
-	}
+	pseudonym := hive.NewPseudonym()
 
 	cfg := enabledConfig(mock.server.URL, []hive.Category{hive.CategoryJobSearch})
 	cfg.PublishEnabled = true
 	cfg.NodePseudonym = pseudonym
 
-	client, err := hive.NewHTTPClient(cfg, mock.server.Client())
+	client, err := hive.NewHTTPClient(&cfg, mock.server.Client())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
 
 	tip := hive.Tip{Kind: store.SuggestionCaching, Category: hive.CategoryJobSearch, RunnerType: hive.RunnerTypeOpenAI, CostBucket: bucket20}
 
-	if err := client.Publish(t.Context(), tip, 10); err != nil {
+	if err := client.Publish(t.Context(), &tip, 10); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 
@@ -294,11 +291,28 @@ func TestPublishSendsPseudonymNotHostname(t *testing.T) {
 func TestNewHTTPClientRejectsDisabledAndMissingEndpoint(t *testing.T) {
 	t.Parallel()
 
-	if _, err := hive.NewHTTPClient(hive.Config{Enabled: false}, nil); !errors.Is(err, hive.ErrHiveDisabled) {
+	if _, err := hive.NewHTTPClient(&hive.Config{Enabled: false}, nil); !errors.Is(err, hive.ErrHiveDisabled) {
 		t.Errorf("disabled client error = %v, want ErrHiveDisabled", err)
 	}
 
-	if _, err := hive.NewHTTPClient(hive.Config{Enabled: true}, nil); !errors.Is(err, hive.ErrNoEndpoint) {
+	if _, err := hive.NewHTTPClient(&hive.Config{Enabled: true}, nil); !errors.Is(err, hive.ErrNoEndpoint) {
 		t.Errorf("no-endpoint client error = %v, want ErrNoEndpoint", err)
+	}
+}
+
+// TestNewHTTPClientLeavesTheCallersConfigAlone proves the defaults land in the
+// client's own copy: a zero MinObservations stays zero in the caller's struct.
+func TestNewHTTPClientLeavesTheCallersConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	cfg := enabledConfig("http://hive.invalid", nil)
+	cfg.MinObservations = 0
+
+	if _, err := hive.NewHTTPClient(&cfg, nil); err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if cfg.MinObservations != 0 {
+		t.Errorf("caller's MinObservations = %d after construction, want 0", cfg.MinObservations)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/nettest"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/pkg/runner"
@@ -155,7 +154,7 @@ func TestOpenAISuccessReportsUsageAndCost(t *testing.T) {
 		writeBody(t, w, openaiSuccessBody)
 	}))
 
-	llm, err := builtins.NewOpenAI(pricedConfig(server.URL), server.Client(), openAIKey(testAPIKey))
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -201,7 +200,7 @@ func TestOpenAIJSONOutputParsesObjectAndSetsResponseFormat(t *testing.T) {
 		writeBody(t, w, openaiJSONContentBody)
 	}))
 
-	llm, err := builtins.NewOpenAI(pricedConfig(server.URL), server.Client(), openAIKey(testAPIKey))
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -243,7 +242,7 @@ func TestOpenAIJSONOutputRejectsProse(t *testing.T) {
 		writeBody(t, w, openaiProseContentBody)
 	}))
 
-	llm, err := builtins.NewOpenAI(pricedConfig(server.URL), server.Client(), openAIKey(testAPIKey))
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -277,7 +276,7 @@ func TestOpenAIDefaultOutputStaysPlainText(t *testing.T) {
 		writeBody(t, w, openaiSuccessBody)
 	}))
 
-	llm, err := builtins.NewOpenAI(pricedConfig(server.URL), server.Client(), openAIKey(testAPIKey))
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -330,7 +329,7 @@ func TestOpenAIClassifiesStatusCodes(t *testing.T) {
 				writeBody(t, w, `{"error":{"message":"nope"}}`)
 			}))
 
-			llm, err := builtins.NewOpenAI(pricedConfig(server.URL), server.Client(), openAIKey(testAPIKey))
+			llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 			if err != nil {
 				t.Fatalf("new openai: %v", err)
 			}
@@ -369,7 +368,7 @@ func TestOpenAIStreamsChunksThenUsage(t *testing.T) {
 		writeBody(t, w, openaiStreamBody)
 	}))
 
-	llm, err := builtins.NewOpenAI(pricedConfig(server.URL), server.Client(), openAIKey(testAPIKey))
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -451,7 +450,7 @@ func TestOpenAIValidate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			llm, err := builtins.NewOpenAI(tt.cfg, &http.Client{Timeout: time.Second}, openAIKey(tt.key))
+			llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, tt.cfg, &http.Client{Timeout: time.Second}, keyEnv(builtins.OpenAIKeyEnv, tt.key))
 			if err != nil {
 				t.Fatalf("new openai: %v", err)
 			}
@@ -468,9 +467,4 @@ func TestOpenAIValidate(t *testing.T) {
 			}
 		})
 	}
-}
-
-// openAIKey answers the openai runner's key variable and nothing else.
-func openAIKey(value string) environ.Lookup {
-	return keyEnv(builtins.OpenAIKeyEnv, value)
 }

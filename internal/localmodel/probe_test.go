@@ -2,6 +2,7 @@ package localmodel_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -85,7 +86,7 @@ func TestWaitHealthyGivesUpOnADeadServer(t *testing.T) {
 func TestBaseURLBindsLoopback(t *testing.T) {
 	t.Parallel()
 
-	if got := localmodel.BaseURL(localmodel.DefaultPort); got != "http://127.0.0.1:8089/v1" {
-		t.Errorf("localmodel.BaseURL = %q", got)
+	if got := fmt.Sprintf(localmodel.BaseURLFormat, localmodel.DefaultPort); got != "http://127.0.0.1:8089/v1" {
+		t.Errorf("localmodel.BaseURLFormat gives %q", got)
 	}
 }

@@ -54,21 +54,19 @@ func callInfoFrom(ctx context.Context) callInfo {
 	return info
 }
 
-// withCallInfo returns a context carrying info for the actions that run under
-// it.
-func withCallInfo(ctx context.Context, info callInfo) context.Context {
-	return context.WithValue(ctx, callInfoKey{}, info)
-}
-
 // workflowCallAttempt runs a workflow-call action: it resolves the child by
 // name, refuses recursion past MaxCallDepth, interpolates the inputs table, and
 // runs the child as a real run through RunWorkflow. Governance and input
 // validation need no new code here, because the recursive RunWorkflow re-applies
 // validateInputs, checkRunners, and checkGovernance on the child.
-func (e *Engine) workflowCallAttempt(ctx context.Context, runID string, action *workflow.Action, inputs, outputs map[string]any) attemptOutcome {
+func (e *Engine) workflowCallAttempt(ctx context.Context, launch actionLaunch) attemptOutcome {
+	action := launch.action
+
 	if e.cfg.Workflows == nil {
-		return attemptOutcome{attempts: 1, cerr: errf(CodeWorkflowSourceMissing,
-			"action %q calls workflow %q, but no workflow source is configured on this engine", action.Name, action.Workflow)}
+		return attemptOutcome{attempts: 1, cerr: &cairnerr.Error{
+			Code:    CodeWorkflowSourceMissing,
+			Message: fmt.Sprintf("action %q calls workflow %q, but no workflow source is configured on this engine", action.Name, action.Workflow),
+		}}
 	}
 
 	child, err := e.cfg.Workflows.Resolve(action.Workflow)
@@ -81,11 +79,13 @@ func (e *Engine) workflowCallAttempt(ctx context.Context, runID string, action *
 	chain := append(slices.Clone(call.ancestry), child.Name)
 
 	if childDepth > e.cfg.MaxCallDepth {
-		return attemptOutcome{attempts: 1, cerr: errf(CodeCallDepthExceeded,
-			"action %q exceeds the max call depth of %d: %s", action.Name, e.cfg.MaxCallDepth, strings.Join(chain, " -> "))}
+		return attemptOutcome{attempts: 1, cerr: &cairnerr.Error{
+			Code:    CodeCallDepthExceeded,
+			Message: fmt.Sprintf("action %q exceeds the max call depth of %d: %s", action.Name, e.cfg.MaxCallDepth, strings.Join(chain, " -> ")),
+		}}
 	}
 
-	childInputs, err := resolveParamsWith(action.Inputs, e.resolver(ctx, inputs, outputs))
+	childInputs, err := resolveParamsWith(action.Inputs, e.resolver(ctx, launch.inputs, launch.outputs))
 	if err != nil {
 		return attemptOutcome{attempts: 1, cerr: asPrecondition(err)}
 	}
@@ -93,7 +93,7 @@ func (e *Engine) workflowCallAttempt(ctx context.Context, runID string, action *
 	// The child inherits the calling run's ID as its parent and the incremented
 	// depth; RunWorkflow appends the child's own name to the ancestry when it
 	// stamps the context its actions see.
-	childCtx := withCallInfo(ctx, callInfo{parentRunID: runID, depth: childDepth, ancestry: call.ancestry})
+	childCtx := context.WithValue(ctx, callInfoKey{}, callInfo{parentRunID: launch.runID, depth: childDepth, ancestry: call.ancestry})
 
 	childRun, err := e.RunWorkflow(childCtx, child, childInputs, triggerWorkflow)
 	if err != nil {
@@ -119,7 +119,11 @@ func (e *Engine) workflowCallOutcome(ctx context.Context, action *workflow.Actio
 
 	outputs, err := e.childOutputs(ctx, child.ID)
 	if err != nil {
-		return attemptOutcome{attempts: 1, cerr: errf(CodePreconditionFailed, "%v", err).WithDetail(detailChildRunID, child.ID)}
+		return attemptOutcome{attempts: 1, cerr: &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: err.Error(),
+			Details: map[string]any{detailChildRunID: child.ID},
+		}}
 	}
 
 	return attemptOutcome{
@@ -158,10 +162,13 @@ func (e *Engine) childOutputs(ctx context.Context, childID string) (map[string]a
 // fails the parent rather than passing silently.
 func childFailure(child *store.Run) *cairnerr.Error {
 	if child.Error != nil {
-		return errf(child.Error.Code, "%s", child.Error.Message)
+		return &cairnerr.Error{Code: child.Error.Code, Message: child.Error.Message}
 	}
 
-	return errf(CodeRunnerPermanent, "child run %s ended %s", child.ID, child.Status)
+	return &cairnerr.Error{
+		Code:    CodeRunnerPermanent,
+		Message: fmt.Sprintf("child run %s ended %s", child.ID, child.Status),
+	}
 }
 
 // asRunRejection maps a RunWorkflow rejection (raised before the child run

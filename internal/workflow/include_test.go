@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
 
@@ -26,13 +27,8 @@ const (
 	notRelative = "relative to the workflow file's directory"
 )
 
-// includeFlow is a workflow whose exec summarize action pulls stdin from
-// stdinFile.
-func includeFlow(stdinFile string) string {
-	return includeFlowOn("exec", stdinFile)
-}
-
-// includeFlowOn is includeFlow with the summarize action on runnerName.
+// includeFlowOn is a workflow whose summarize action runs on runnerName and
+// pulls stdin from stdinFile.
 func includeFlowOn(runnerName, stdinFile string) string {
 	return `
 [workflow]
@@ -126,7 +122,7 @@ func TestLoadReadsStdinFile(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			flow, err := workflow.Load(stageWorkflow(t, includeFlow(testCase.param), testCase.files))
+			flow, err := workflow.Load(stageWorkflow(t, includeFlowOn("exec", testCase.param), testCase.files))
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
@@ -201,9 +197,7 @@ func TestLoadStdinFileRejectsBadIncludes(t *testing.T) {
 					target = filepath.Join(filepath.Dir(path), promptFile)
 				}
 
-				if err := os.Symlink(target, filepath.Join(filepath.Dir(path), testCase.link)); err != nil {
-					t.Fatalf("symlink: %v", err)
-				}
+				symlinktest.Link(t, target, filepath.Join(filepath.Dir(path), testCase.link))
 			}
 
 			_, err := workflow.Load(path)
@@ -223,7 +217,7 @@ func TestLoadStdinFileRejectsBadIncludes(t *testing.T) {
 func TestLoadStdinFileErrorNamesWorkflowAndAction(t *testing.T) {
 	t.Parallel()
 
-	path := stageWorkflow(t, includeFlow(promptParam), nil)
+	path := stageWorkflow(t, includeFlowOn("exec", promptParam), nil)
 
 	_, err := workflow.Load(path)
 	if err == nil {
@@ -246,7 +240,7 @@ func TestStdinFileTextGetsLoadTimeRefChecks(t *testing.T) {
 
 	// The prompt reads an action the summarize step does not depend on, which
 	// an inline stdin would fail on too.
-	path := stageWorkflow(t, includeFlow(promptParam), map[string]string{
+	path := stageWorkflow(t, includeFlowOn("exec", promptParam), map[string]string{
 		promptFile: "## INPUT\n${{ other.output }}\n",
 	})
 
@@ -271,7 +265,7 @@ func TestStdinFileRefusals(t *testing.T) {
 		{
 			name: "bytes with no directory",
 			parse: func(*testing.T) error {
-				_, err := workflow.Parse([]byte(includeFlow(promptParam)))
+				_, err := workflow.ParseInDir([]byte(includeFlowOn("exec", promptParam)), "")
 
 				return err
 			},
@@ -282,7 +276,7 @@ func TestStdinFileRefusals(t *testing.T) {
 			parse: func(t *testing.T) error {
 				t.Helper()
 
-				text := strings.Replace(includeFlow(promptParam), `command = "cat",`, `command = "cat", stdin = "inline",`, 1)
+				text := strings.Replace(includeFlowOn("exec", promptParam), `command = "cat",`, `command = "cat", stdin = "inline",`, 1)
 				_, err := workflow.ParseInDir([]byte(text), t.TempDir())
 
 				return err
@@ -312,7 +306,7 @@ func TestStdinFileRefusals(t *testing.T) {
 func TestLoadHashCoversIncludedFile(t *testing.T) {
 	t.Parallel()
 
-	flowText := includeFlow(promptParam)
+	flowText := includeFlowOn("exec", promptParam)
 	path := stageWorkflow(t, flowText, map[string]string{promptFile: promptText})
 
 	first, err := workflow.Load(path)

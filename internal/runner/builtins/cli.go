@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -82,25 +83,32 @@ type CLI struct {
 func NewCLI(name string, tool CLITool, cfg map[string]any) (*CLI, error) {
 	built, err := decodeCLI(name, tool, cfg)
 	if err != nil {
-		return nil, &configError{runner: name, err: err}
+		return nil, fmt.Errorf(configFailureFormat, name, err)
 	}
 
 	return built, nil
 }
 
+// CLIEnv is the environment a CLI runner hands its children: Hosts, the
+// rendered host table, on top of Inherited, the environment they start from.
+// The zero value is the no-hosts case and leaves the child inheriting serve's
+// environment untouched.
+type CLIEnv struct {
+	Hosts     []string
+	Inherited []string
+}
+
 // CLIFactory adapts one named tool to the registry contract, handing its
-// children the rendered host table on top of inherited, the environment they
-// start from. Both nil is the no-hosts case and leaves the child inheriting
-// serve's environment untouched.
-func CLIFactory(name string, tool CLITool, hostEnv, inherited []string) runner.Factory {
+// children env.
+func CLIFactory(name string, tool CLITool, env CLIEnv) runner.Factory {
 	return func(cfg map[string]any) (runner.Runner, error) {
 		built, err := NewCLI(name, tool, cfg)
 		if err != nil {
 			return nil, err
 		}
 
-		built.env = hostEnv
-		built.inherited = inherited
+		built.env = env.Hosts
+		built.inherited = env.Inherited
 
 		return built, nil
 	}

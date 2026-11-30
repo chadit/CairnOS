@@ -36,12 +36,6 @@ const (
 	// echo shims print to stderr for stderr_tail to carry back.
 	actionCLI  = "cli"
 	shimStderr = "warn"
-
-	// qwenTimeoutCode is the code every deadline case expects from the qwen
-	// runner the timeout tests drive, and qwenCanceledCode the one every cancel
-	// case expects.
-	qwenTimeoutCode  = builtins.QwenName + ".timeout"
-	qwenCanceledCode = builtins.QwenName + ".canceled"
 )
 
 // writeShim drops an executable script into dir and returns its path. Tests
@@ -330,7 +324,11 @@ func TestCLIDeclaredWrapperReauthNamesItsType(t *testing.T) {
 	}
 }
 
-func TestCLIDeadlineIsTransientTimeout(t *testing.T) {
+// TestCLIDeadlineMidRunIsUnclassified covers a Task.Deadline that passes while
+// the process runs. The kill comes back promptly and unclassified with the
+// deadline kept, because the deadline is the caller's and the caller names the
+// ending.
+func TestCLIDeadlineMidRunIsUnclassified(t *testing.T) {
 	// The exec keeps sleep from surviving as an orphan that holds the
 	// stdout pipe open past the kill.
 	sleeper := writeShim(t, t.TempDir(), "sleeper", "exec sleep 30")
@@ -349,19 +347,18 @@ func TestCLIDeadlineIsTransientTimeout(t *testing.T) {
 
 	_, err = cli.Execute(t.Context(), task)
 
-	requireStopError(t, err, qwenTimeoutCode, runner.ClassTransient)
+	requireCallerStop(t, err, context.DeadlineExceeded)
 
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("kill took %v, want prompt return", elapsed)
 	}
 }
 
-// TestCLIDeadlineAtStartIsTransientTimeout proves a deadline that is already
-// spent when the process launches classifies as the same transient timeout a
-// deadline mid-run does. Calling a spent deadline a permanent start fault would
-// deny the retry a fresh deadline could clear, and under load a short deadline
-// takes this path rather than the mid-run one.
-func TestCLIDeadlineAtStartIsTransientTimeout(t *testing.T) {
+// TestCLIDeadlineAtStartIsUnclassified proves a Task.Deadline that is already
+// spent when the process launches comes back unclassified with the deadline
+// kept, the same as a deadline mid-run, and not as a permanent start fault.
+// Under load a short deadline takes this path instead of the mid-run one.
+func TestCLIDeadlineAtStartIsUnclassified(t *testing.T) {
 	sleeper := writeShim(t, t.TempDir(), "sleeper", "exec sleep 30")
 
 	t.Parallel()
@@ -376,13 +373,14 @@ func TestCLIDeadlineAtStartIsTransientTimeout(t *testing.T) {
 
 	_, err = cli.Execute(t.Context(), task)
 
-	requireStopError(t, err, qwenTimeoutCode, runner.ClassTransient)
+	requireCallerStop(t, err, context.DeadlineExceeded)
 }
 
-// TestCLICancelBeforeStartSaysCanceled covers a cancel that lands before the
-// wrapper launches. The start path builds its own error, and a cancel there is
-// permanent like one mid-run, so no retry launches the wrapper again.
-func TestCLICancelBeforeStartSaysCanceled(t *testing.T) {
+// TestCLICancelBeforeStartIsUnclassified covers a cancel that lands before the
+// wrapper launches. The start path builds its own error, and a cancel there
+// comes back unclassified like one mid-run, which readers treat as permanent,
+// so no retry launches the wrapper again.
+func TestCLICancelBeforeStartIsUnclassified(t *testing.T) {
 	sleeper := writeShim(t, t.TempDir(), "sleeper", "exec sleep 30")
 
 	t.Parallel()
@@ -397,7 +395,7 @@ func TestCLICancelBeforeStartSaysCanceled(t *testing.T) {
 
 	_, err = cli.Execute(ctx, cliTask())
 
-	requireStopError(t, err, qwenCanceledCode, runner.ClassPermanent)
+	requireCallerStop(t, err, context.Canceled)
 }
 
 func TestCLIStreamsChunks(t *testing.T) {

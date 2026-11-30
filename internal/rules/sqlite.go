@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // rulesSchema is the dedicated rules table, keyed (workspace, language,
@@ -80,7 +82,7 @@ func (s *SQLite) PutRule(ctx context.Context, rule *Rule) error {
 		 VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(workspace_id, language, project, key) DO UPDATE SET
 		     value = excluded.value, description = excluded.description`,
-		workspaceFromContext(ctx), rule.Language, rule.Project, rule.Key, rule.Value, rule.Description)
+		store.WorkspaceFromContext(ctx), rule.Language, rule.Project, rule.Key, rule.Value, rule.Description)
 	if err != nil {
 		return fmt.Errorf("put rule %s/%s/%s: %w", rule.Language, rule.Project, rule.Key, err)
 	}
@@ -94,7 +96,7 @@ func (s *SQLite) PutRule(ctx context.Context, rule *Rule) error {
 // language" so the runner's error code stays stable. A known language with no
 // project overlay returns the defaults, which is normal.
 func (s *SQLite) GetRules(ctx context.Context, language, project string) (RuleSet, error) {
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
 	defaults, err := s.rulesFor(ctx, workspace, language, "")
 	if err != nil {
@@ -110,7 +112,7 @@ func (s *SQLite) GetRules(ctx context.Context, language, project string) (RuleSe
 		return RuleSet{}, fmt.Errorf("%w: %s", ErrUnknownLanguage, language)
 	}
 
-	return Merge(language, project, defaults, overrides), nil
+	return RuleSet{Language: language, Project: project, Rules: Merge(defaults, overrides)}, nil
 }
 
 // ListLanguages returns the distinct languages with at least one rule in the
@@ -118,7 +120,7 @@ func (s *SQLite) GetRules(ctx context.Context, language, project string) (RuleSe
 func (s *SQLite) ListLanguages(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT DISTINCT language FROM language_rules WHERE workspace_id = ? ORDER BY language",
-		workspaceFromContext(ctx))
+		store.WorkspaceFromContext(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list languages: %w", err)
 	}
@@ -135,7 +137,7 @@ func (s *SQLite) ListRules(ctx context.Context, language string) ([]Rule, error)
 		"SELECT "+ruleColumns+` FROM language_rules
 		 WHERE workspace_id = ? AND language = ?
 		 ORDER BY project, key`,
-		workspaceFromContext(ctx), language)
+		store.WorkspaceFromContext(ctx), language)
 	if err != nil {
 		return nil, fmt.Errorf("list rules for %s: %w", language, err)
 	}
@@ -181,7 +183,7 @@ func scanRule(row rowScanner) (Rule, error) {
 
 	err := row.Scan(&rule.Language, &rule.Project, &rule.Key, &rule.Value, &rule.Description)
 	if err != nil {
-		return Rule{}, err //nolint:wrapcheck // callers wrap with their operation
+		return Rule{}, fmt.Errorf("scan rule: %w", err)
 	}
 
 	return rule, nil
@@ -201,7 +203,7 @@ func collectRules(rows *sql.Rows) ([]Rule, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan rules: %w", err)
 	}
 
 	return out, nil
@@ -222,7 +224,7 @@ func collectStrings(rows *sql.Rows) ([]string, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan values: %w", err)
 	}
 
 	return out, nil

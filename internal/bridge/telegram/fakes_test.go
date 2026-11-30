@@ -1,7 +1,6 @@
 package telegram_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"github.com/chadit/CairnOS/internal/bridge"
 	"github.com/chadit/CairnOS/internal/bridge/bridgetest"
 	"github.com/chadit/CairnOS/internal/bridge/telegram"
+	"github.com/chadit/CairnOS/internal/outputtest"
 )
 
 const (
@@ -269,32 +269,6 @@ func (f *fakeBotAPI) failSends() {
 	f.sendFail = true
 }
 
-// syncBuffer is a concurrency-safe log sink so the redaction assertions can read
-// what the poll loop and workers wrote from several goroutines.
-type syncBuffer struct {
-	buf bytes.Buffer
-	mu  sync.Mutex
-}
-
-// Write appends log bytes under the lock. bytes.Buffer.Write never errors, so
-// the discarded error is safe and the nil keeps the io.Writer contract clean.
-func (s *syncBuffer) Write(data []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	written, _ := s.buf.Write(data)
-
-	return written, nil
-}
-
-// String returns the captured log text.
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.buf.String()
-}
-
 // fixture bundles an adapter, the core behind it, and their fakes for one test.
 type fixture struct {
 	br      *telegram.Bridge
@@ -302,7 +276,7 @@ type fixture struct {
 	chat    *bridgetest.Chat
 	store   *bridgetest.Store
 	metrics *bridgetest.Metrics
-	logs    *syncBuffer
+	logs    *outputtest.SyncBuffer
 }
 
 // newFixture builds an adapter over a fresh core with a long confirm TTL, its Bot
@@ -323,7 +297,7 @@ func newTunedFixture(t *testing.T, users map[int64]bridge.Grant, confirmTTL time
 	agent := bridgetest.NewChat()
 	bindings := bridgetest.NewStore()
 	metrics := bridgetest.NewMetrics()
-	logs := &syncBuffer{}
+	logs := &outputtest.SyncBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	built := telegram.New(&telegram.Config{
@@ -345,16 +319,6 @@ func newTunedFixture(t *testing.T, users map[int64]bridge.Grant, confirmTTL time
 	})
 
 	return &fixture{br: built, tg: bot, chat: agent, store: bindings, metrics: metrics, logs: logs}
-}
-
-// updateCount reads one update outcome count under the adapter's labels.
-func (f *fixture) updateCount(outcome string) int {
-	return f.metrics.UpdateCount(transportName, identityName, outcome)
-}
-
-// confirmCount reads one confirm outcome count under the adapter's labels.
-func (f *fixture) confirmCount(outcome string) int {
-	return f.metrics.ConfirmCount(transportName, identityName, outcome)
 }
 
 // runBridge starts the poll loop and registers a stop that cancels and waits for
@@ -399,12 +363,11 @@ func messageUpdate(userID, chatID int64, text string) *telegram.Update {
 	}
 }
 
-// callbackUpdate builds an inline-keyboard tap update.
-func callbackUpdate(updateID, userID, chatID int64, data string) *telegram.Update {
+// callbackUpdate builds an inline-keyboard tap update. scriptSingles gives it
+// its update id and the callback query id that goes with it.
+func callbackUpdate(userID, chatID int64, data string) *telegram.Update {
 	return &telegram.Update{
-		UpdateID: updateID,
 		CallbackQuery: &telegram.CallbackQuery{
-			ID:      "cb-" + strconv.FormatInt(updateID, 10),
 			From:    &telegram.User{ID: userID},
 			Message: &telegram.Message{Chat: telegram.Chat{ID: chatID}},
 			Data:    data,
@@ -414,12 +377,17 @@ func callbackUpdate(updateID, userID, chatID int64, data string) *telegram.Updat
 
 // scriptSingles scripts each update as its own batch, numbering update ids in
 // order so the poll loop's offset acking serves them one after another and a
-// batch is never replayed.
+// batch is never replayed. A callback tap takes cb-<update id> as its query id,
+// so every tap answers under an id of its own.
 func scriptSingles(bot *fakeBotAPI, updates ...*telegram.Update) {
 	batches := make([][]telegram.Update, len(updates))
 
 	for index, update := range updates {
 		update.UpdateID = int64(index + 1)
+		if update.CallbackQuery != nil {
+			update.CallbackQuery.ID = "cb-" + strconv.FormatInt(update.UpdateID, 10)
+		}
+
 		batches[index] = []telegram.Update{*update}
 	}
 

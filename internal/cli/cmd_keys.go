@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/auth"
@@ -53,7 +54,7 @@ func (a *App) cmdKeysAdd(ctx context.Context, args []string) int {
 	labelFlag := flags.String("label", "", "human-readable key label (required)")
 	scopesFlag := flags.String("scopes", "", "comma-separated scope list, e.g. read:run,write:workflow (required)")
 	workspaceFlag := flags.String("workspace", "default", "workspace the key acts in; tokens it mints carry this workspace")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -78,18 +79,13 @@ func (a *App) cmdKeysAdd(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	authStore, _, code, proceed := openAt(ctx, a, "keys add", *dirFlag, authBackends())
+	authStore, _, code, proceed := openAt(ctx, a, storeCommand{label: "keys add", dir: *dirFlag}, authBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(authStore)
 
-	key, plaintext, err := auth.NewKey(*labelFlag, scopes, *workspaceFlag, time.Now(), a.keyHashCost)
-	if err != nil {
-		a.printErrf("keys add: %v\n", err)
-
-		return ExitFailure
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: *labelFlag, Workspace: *workspaceFlag, Scopes: scopes}, time.Now(), a.keyHashCost)
 
 	if err := authStore.CreateKey(ctx, key); err != nil {
 		a.printErrf("keys add: %v\n", err)
@@ -110,13 +106,13 @@ func (a *App) cmdKeysList(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("keys list", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	authStore, _, code, proceed := openAt(ctx, a, "keys list", *dirFlag, authBackends())
+	authStore, _, code, proceed := openAt(ctx, a, storeCommand{label: "keys list", dir: *dirFlag}, authBackends())
 	if !proceed {
 		return code
 	}
@@ -135,7 +131,7 @@ func (a *App) cmdKeysList(ctx context.Context, args []string) int {
 		return ExitOK
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ID\tLABEL\tWORKSPACE\tSCOPES\tENABLED\tCREATED\n")
 
@@ -160,7 +156,7 @@ func (a *App) cmdKeysSetEnabled(ctx context.Context, label string, args []string
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	keyID, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -173,7 +169,7 @@ func (a *App) cmdKeysSetEnabled(ctx context.Context, label string, args []string
 		return ExitUsage
 	}
 
-	authStore, cfg, code, proceed := openAt(ctx, a, label, *dirFlag, authBackends())
+	authStore, cfg, code, proceed := openAt(ctx, a, storeCommand{label: label, dir: *dirFlag}, authBackends())
 	if !proceed {
 		return code
 	}
@@ -202,11 +198,11 @@ func (a *App) cmdKeysSetEnabled(ctx context.Context, label string, args []string
 	}
 
 	// Disable denies every token minted up to now; the deny window outlasts
-	// any live token because revokeWindow floors it at the 24-hour ceiling.
+	// any live token because it is floored at the 24-hour revokeCeiling.
 	// The key is disabled, so no fresh tokens can be minted past this point
 	// anyway (unlike `auth revoke --key`, which leaves the key enabled).
 	now := time.Now()
-	if err := authStore.DenyKeySince(ctx, keyID, now, now.Add(revokeWindow(cfg.Auth.AccessTokenTTL))); err != nil {
+	if err := authStore.DenyKeySince(ctx, keyID, now, now.Add(max(cfg.Auth.AccessTokenTTL, revokeCeiling))); err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
 		return ExitFailure

@@ -258,7 +258,7 @@ func (m *Monitor) probe(ctx context.Context, spec *workflow.RequiresSpec) string
 	if spec.VPN != "" {
 		up, err := m.cfg.InterfaceUp(spec.VPN)
 		if err != nil || !up {
-			return fmt.Sprintf("VPN %s is offline, so %s cannot be reached", spec.VPN, joinURLs(spec.URLs))
+			return fmt.Sprintf("VPN %s is offline, so %s cannot be reached", spec.VPN, strings.Join(spec.URLs, ", "))
 		}
 	}
 
@@ -319,7 +319,7 @@ func (m *Monitor) apply(name, reason string, seq uint64) string {
 			name, outageFor(now.Sub(current.since)), reason)
 	case reason == "" && wasDown:
 		return fmt.Sprintf("CairnOS: workflow %q resumed: %s reachable again after %s",
-			name, joinURLs(current.spec.URLs), outageFor(now.Sub(current.since)))
+			name, strings.Join(current.spec.URLs, ", "), outageFor(now.Sub(current.since)))
 	default:
 		return ""
 	}
@@ -424,11 +424,6 @@ func interfaceUp(name string) (bool, error) {
 	}
 
 	return iface.Flags&net.FlagUp != 0, nil
-}
-
-// joinURLs renders a spec's URLs for a line, comma separated.
-func joinURLs(urls []string) string {
-	return strings.Join(urls, ", ")
 }
 
 // outageFor renders a duration the way an operator reads one: whole minutes,

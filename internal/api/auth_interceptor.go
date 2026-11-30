@@ -223,13 +223,13 @@ type principal struct {
 // check the method table cannot express, and the subject tells one caller from
 // another within the tenant.
 func (p *principal) stamp(ctx context.Context) context.Context {
-	authed := contextWithScopes(store.ContextWithWorkspace(ctx, p.Workspace), p.Scopes)
+	authed := context.WithValue(store.ContextWithWorkspace(ctx, p.Workspace), scopesCtxKey{}, p.Scopes)
 
 	if p.Subject == "" {
 		return authed
 	}
 
-	return contextWithSubject(authed, p.Subject)
+	return context.WithValue(authed, subjectCtxKey{}, p.Subject)
 }
 
 // authorize runs the verify path for one call: public methods pass, then

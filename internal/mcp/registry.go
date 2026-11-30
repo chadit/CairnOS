@@ -158,37 +158,10 @@ func (c *RegistryClient) authorize(req *http.Request) {
 	}
 }
 
-// RegistryError is a non-2xx response from the registry. It carries the status
-// and a bounded slice of the body, so a caller can branch on the code and a CLI
-// can show the registry's own message rather than a generic failure.
-type RegistryError struct {
-	// Op is the request that failed ("publish" or "list").
-	Op string
-
-	// Status is the full HTTP status line.
-	Status string
-
-	// Body is the trimmed, bounded response body, empty when the registry sent
-	// none.
-	Body string
-
-	// StatusCode is the HTTP status the registry returned.
-	StatusCode int
-}
-
-// Error renders the operation, status, and any body the registry returned.
-func (e *RegistryError) Error() string {
-	if e.Body == "" {
-		return fmt.Sprintf("registry %s: %s", e.Op, e.Status)
-	}
-
-	return fmt.Sprintf("registry %s: %s: %s", e.Op, e.Status, e.Body)
-}
-
-// registryStatusError reads a bounded slice of the body and builds a typed
-// RegistryError for a non-2xx response. A failed body read still yields the
-// RegistryError, because the status is the failure the caller acts on; the
-// read error rides in Body so it is not lost.
+// registryStatusError wraps ErrRegistryStatus with the status line and a
+// bounded slice of the body, so the CLI shows the registry's own message. A
+// failed body read still yields the status error, because the status is the
+// failure the caller acts on; the read error rides in the message.
 func registryStatusError(operation string, resp *http.Response) error {
 	snippet, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistryError))
 
@@ -197,12 +170,11 @@ func registryStatusError(operation string, resp *http.Response) error {
 		body = strings.TrimSpace(fmt.Sprintf("%s [reading the body failed: %v]", body, err))
 	}
 
-	return &RegistryError{
-		Op:         operation,
-		StatusCode: resp.StatusCode,
-		Status:     resp.Status,
-		Body:       body,
+	if body == "" {
+		return fmt.Errorf("%w %s: %s", ErrRegistryStatus, operation, resp.Status)
 	}
+
+	return fmt.Errorf("%w %s: %s: %s", ErrRegistryStatus, operation, resp.Status, body)
 }
 
 // ServerRecord builds this node's registry record for an advertised endpoint.

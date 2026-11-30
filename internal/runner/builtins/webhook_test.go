@@ -176,13 +176,14 @@ func TestWebhookValidate(t *testing.T) {
 	}
 }
 
-// TestWebhookSaysWhetherAPostWasCanceledOrTimedOut covers a post the receiver
-// never answers. A cancel and a deadline each end it with a code and a message
-// of their own, and only the timeout stays retryable.
-func TestWebhookSaysWhetherAPostWasCanceledOrTimedOut(t *testing.T) {
+// TestWebhookLeavesAPostItsCallerEndedUnclassified covers a post the receiver
+// never answers. A cancel or a passed deadline from the caller ends it with an
+// unclassified error that keeps the caller's context error, so the caller names
+// the ending, and that never prints the secret the address carries.
+func TestWebhookLeavesAPostItsCallerEndedUnclassified(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range stopCases(builtins.WebhookName) {
+	for _, tt := range stopCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -194,24 +195,27 @@ func TestWebhookSaysWhetherAPostWasCanceledOrTimedOut(t *testing.T) {
 				t.Fatalf("new webhook: %v", err)
 			}
 
-			err = stopStalledCall(t, tt.token, arrived, func(ctx context.Context) error {
-				_, execErr := hook.Execute(ctx, webhookTask(server.URL, "ping"))
+			target := server.URL + "/services/T000/B000/" + secretPath + "?" + secretQueryKey + "=" + secretQuery
+
+			err = stopStalledCall(t, tt.cause, arrived, func(ctx context.Context) error {
+				_, execErr := hook.Execute(ctx, webhookTask(target, "ping"))
 
 				return execErr
 			})
 
-			requireStopError(t, err, tt.wantCode, tt.wantClass)
+			requireCallerStop(t, err, tt.cause)
+			requireOmitsAddressSecrets(t, err)
 		})
 	}
 }
 
-// TestWebhookSaysWhetherAReadWasCanceledOrTimedOut covers a receiver that sends
+// TestWebhookLeavesAReadItsCallerEndedUnclassified covers a receiver that sends
 // its headers and then stalls partway through the body. A cancel or a deadline
-// that lands during the read gets the same codes as one that lands earlier.
-func TestWebhookSaysWhetherAReadWasCanceledOrTimedOut(t *testing.T) {
+// that lands during the read comes back the same way as one that lands earlier.
+func TestWebhookLeavesAReadItsCallerEndedUnclassified(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range stopCases(builtins.WebhookName) {
+	for _, tt := range stopCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -223,13 +227,41 @@ func TestWebhookSaysWhetherAReadWasCanceledOrTimedOut(t *testing.T) {
 				t.Fatalf("new webhook: %v", err)
 			}
 
-			err = stopStalledCall(t, tt.token, arrived, func(ctx context.Context) error {
+			err = stopStalledCall(t, tt.cause, arrived, func(ctx context.Context) error {
 				_, execErr := hook.Execute(ctx, webhookTask(url, "ping"))
 
 				return execErr
 			})
 
-			requireStopError(t, err, tt.wantCode, tt.wantClass)
+			requireCallerStop(t, err, tt.cause)
 		})
 	}
+}
+
+// TestWebhookKeepsTheAddressOutOfAFailedConnection covers a post whose
+// connection never opens. It stays a transient webhook.network that keeps the
+// dial's cause, and its text never prints the secret the address carries in its
+// path or query.
+func TestWebhookKeepsTheAddressOutOfAFailedConnection(t *testing.T) {
+	t.Parallel()
+
+	hook, err := builtins.NewWebhook(nil, &http.Client{Transport: nettest.Unreachable(errNoRoute), Timeout: time.Second})
+	if err != nil {
+		t.Fatalf("new webhook: %v", err)
+	}
+
+	target := nettest.BaseURL + "/services/T000/B000/" + secretPath + "?" + secretQueryKey + "=" + secretQuery
+
+	_, err = hook.Execute(t.Context(), webhookTask(target, "ping"))
+
+	classified := classifiedError(t, err)
+	if classified.Class != runner.ClassTransient || classified.Code != builtins.WebhookName+".network" {
+		t.Fatalf("class/code = %v/%q, want transient %s.network", classified.Class, classified.Code, builtins.WebhookName)
+	}
+
+	if !errors.Is(err, errNoRoute) {
+		t.Fatalf("errors.Is(%v, errNoRoute) = false, want the dial's cause kept", err)
+	}
+
+	requireOmitsAddressSecrets(t, err)
 }

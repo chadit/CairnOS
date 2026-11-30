@@ -113,7 +113,7 @@ func NewManager(logger *slog.Logger) *Manager {
 // consumer attaches with TaskUpdates afterward. The run's lifetime detaches
 // from ctx, so a dropped client does not end it.
 func (m *Manager) StartWatched(ctx context.Context, flow *workflow.Workflow, inputs map[string]any, trigger string) (string, error) {
-	handle, err := m.StartRun(ctx, flow, inputs, true, trigger)
+	handle, err := m.StreamRun(ctx, flow, inputs, trigger)
 	if err != nil {
 		return "", err
 	}
@@ -172,10 +172,9 @@ func (m *Manager) NewID() string {
 
 // Dispatch feeds engine.Config.OnEvent: it routes one event to the run's
 // watcher, if any. The send never blocks; a full buffer drops the event and
-// logs, because a slow stream consumer must not stall the scheduler.
-//
-//nolint:gocritic // hugeParam: the signature is fixed by the engine.Config.OnEvent hook contract
-func (m *Manager) Dispatch(evt engine.Event) {
+// logs, because a slow stream consumer must not stall the scheduler. The
+// watcher gets its own copy of the event.
+func (m *Manager) Dispatch(evt *engine.Event) {
 	m.mu.Lock()
 	sub, watched := m.subs[evt.RunID]
 	m.mu.Unlock()
@@ -185,7 +184,7 @@ func (m *Manager) Dispatch(evt engine.Event) {
 	}
 
 	select {
-	case sub <- evt:
+	case sub <- *evt:
 	default:
 		m.logger.Warn("dropping run event: watcher buffer full",
 			"run_id", evt.RunID, "type", string(evt.Type), "action", evt.Action)
@@ -251,8 +250,18 @@ type launcher func(ctx context.Context, eng *engine.Engine) (*store.Run, error)
 // rejected it (validation failed; the error returns here). The run's
 // lifetime detaches from ctx: a dropped client does not kill a run, only
 // Cancel, Shutdown, or completion ends it.
-func (m *Manager) StartRun(ctx context.Context, flow *workflow.Workflow, inputs map[string]any, watch bool, trigger string) (*RunHandle, error) {
-	return m.launchRun(ctx, watch, func(runCtx context.Context, eng *engine.Engine) (*store.Run, error) {
+func (m *Manager) StartRun(ctx context.Context, flow *workflow.Workflow, inputs map[string]any, trigger string) (*RunHandle, error) {
+	return m.launchRun(ctx, false, func(runCtx context.Context, eng *engine.Engine) (*store.Run, error) {
+		return eng.RunWorkflow(runCtx, flow, inputs, trigger)
+	})
+}
+
+// StreamRun starts a run as StartRun does, and the handle's Events channel
+// also carries the run's engine events, which StartRun leaves nil. Only a
+// caller that drains Events should take this one: a full buffer drops each
+// further event with a warning.
+func (m *Manager) StreamRun(ctx context.Context, flow *workflow.Workflow, inputs map[string]any, trigger string) (*RunHandle, error) {
+	return m.launchRun(ctx, true, func(runCtx context.Context, eng *engine.Engine) (*store.Run, error) {
 		return eng.RunWorkflow(runCtx, flow, inputs, trigger)
 	})
 }
@@ -324,7 +333,7 @@ func (m *Manager) Released(id string) <-chan struct{} {
 	return released
 }
 
-// launchRun runs the reservation handshake shared by StartRun and StartReplay:
+// launchRun runs the reservation handshake shared by StartRun, StreamRun, and StartReplay:
 // it reserves the next run ID, wires the watcher before the engine emits, and
 // returns once the engine accepts or rejects the run. The run's lifetime
 // detaches from ctx: only Cancel, Shutdown, or completion ends it.

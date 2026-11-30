@@ -295,9 +295,9 @@ func (c *usageChild) explain(cause, err error) error {
 
 	switch {
 	case errors.Is(cause, context.DeadlineExceeded):
-		reported = fmt.Errorf("%w waiting for a usage response", errUsageTimeout)
+		reported = fmt.Errorf("cli timed out waiting for a usage response: %w", cause)
 	case cause != nil:
-		reported = fmt.Errorf("%w: %w", errUsageCanceled, cause)
+		reported = fmt.Errorf("cli probe canceled: %w", cause)
 	}
 
 	tail := c.stderr.Text()

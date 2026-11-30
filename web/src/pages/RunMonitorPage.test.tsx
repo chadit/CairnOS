@@ -13,7 +13,7 @@ describe('run monitor', () => {
     server.use(
       http.post('/v1/workflows/hello/runs', () =>
         ndjsonResponse(
-          runEventLines('r1', [
+          runEventLines([
             ['greet', 'running'],
             ['echo', 'running'],
             ['greet', 'succeeded'],

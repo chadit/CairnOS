@@ -56,22 +56,6 @@ type SealedTip struct {
 	Version int `json:"v"`
 }
 
-// Sealer seals a content-free tip into an encrypted envelope and opens a
-// received envelope back into a tip. It is the private cluster's primary
-// privacy mechanism: even though a Tip is already allowlist-stripped, sealing it
-// under the shared key keeps the host from reading even the coarse pattern.
-type Sealer interface {
-	// Seal encrypts one tip under the primary key, binding its category as
-	// authenticated data and stamping the key's id.
-	Seal(tip Tip) (SealedTip, error)
-
-	// Open decrypts and authenticates one envelope under the key its id names. It
-	// returns ErrOpenSealed for an unknown key id, a malformed nonce, or a
-	// tampered ciphertext or category, so a failed open drops the tip rather than
-	// surfacing ciphertext.
-	Open(env SealedTip) (Tip, error)
-}
-
 // SecretResolver is the slice of the secret source the sealer needs: resolve one
 // named secret to its value. internal/secrets.Env satisfies it structurally, so
 // the shared key rides the same SecretSource seam as every other secret and can
@@ -80,12 +64,15 @@ type SecretResolver interface {
 	Get(ctx context.Context, name string) (string, error)
 }
 
-// AESSealer is the Sealer built on AES-256-GCM. It seals under one primary key
-// and opens under any key in openers (the primary plus the previous keys still
-// accepted during a rotation). randReader is the nonce source, held as a field
-// so a test can make sealing reproducible; it defaults to crypto/rand.
+// AESSealer seals a content-free tip into an AES-256-GCM envelope and back, the
+// private cluster's primary privacy mechanism: sealing under the shared key
+// keeps the host from reading even an allowlist-stripped tip's coarse pattern.
+// It seals under one primary key and opens under any key in openers, the
+// primary plus the previous keys a rotation still accepts.
 type AESSealer struct {
-	primary    cipher.AEAD
+	primary cipher.AEAD
+	// randReader is the nonce source, held as a field so a test can make sealing
+	// reproducible; it defaults to crypto/rand.
 	randReader io.Reader
 	openers    map[string]cipher.AEAD
 	encode     func(any) ([]byte, error)
@@ -119,11 +106,6 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 	}
 
 	return aead, nil
-}
-
-// NewSealer builds a single-key sealer that seals and opens under one key.
-func NewSealer(key []byte) (*AESSealer, error) {
-	return NewRotatingSealer(key)
 }
 
 // NewRotatingSealer builds a sealer that seals under primaryKey and opens under
@@ -183,7 +165,7 @@ func SealerFromSecret(ctx context.Context, source SecretResolver, ref string) (*
 		return nil, err
 	}
 
-	return NewSealer(key)
+	return NewRotatingSealer(key)
 }
 
 // RotatingSealerFromSecret resolves the primary key and, when prevRef is set, a
@@ -196,7 +178,7 @@ func RotatingSealerFromSecret(ctx context.Context, source SecretResolver, primar
 	}
 
 	if prevRef == "" {
-		return NewSealer(primary)
+		return NewRotatingSealer(primary)
 	}
 
 	prev, err := keyFromSecret(ctx, source, prevRef)
@@ -209,9 +191,7 @@ func RotatingSealerFromSecret(ctx context.Context, source SecretResolver, primar
 
 // Seal marshals the tip, generates a fresh nonce, and seals the JSON under the
 // primary key with the category as authenticated data, stamping the key id.
-//
-//nolint:gocritic // hugeParam: tip is passed by value to keep the content-free tip immutable through the seal, matching the Client contract
-func (s *AESSealer) Seal(tip Tip) (SealedTip, error) {
+func (s *AESSealer) Seal(tip *Tip) (SealedTip, error) {
 	plaintext, err := s.encode(tip)
 	if err != nil {
 		return SealedTip{}, fmt.Errorf("hive seal: encode tip: %w", err)

@@ -63,15 +63,14 @@ func defaultRunnerTypes() map[string]RunnerType {
 // reporting ok=false otherwise: a published tip carries only allowlisted,
 // content-free fields. It strips, never scrubs: Rationale, Evidence, Proposed,
 // Target, and ID only derive enum and bucket values. A prompt_refactor
-// suggestion always returns ok=false.
-//
-//nolint:gocritic // hugeParam: Suggestion is read by value so Transform cannot mutate it
-func (t *Transformer) Transform(suggestion store.Suggestion) (Tip, bool) {
+// suggestion always returns ok=false. It only reads suggestion, so the stored
+// row the caller holds stays as it was.
+func (t *Transformer) Transform(suggestion *store.Suggestion) (Tip, bool) {
 	if !shareableKind(suggestion.Kind) {
 		return Tip{}, false
 	}
 
-	runnerType, runnerOK := t.runnerTypeOf(&suggestion)
+	runnerType, runnerOK := t.runnerTypeOf(suggestion)
 	if !runnerOK {
 		return Tip{}, false
 	}
@@ -80,12 +79,12 @@ func (t *Transformer) Transform(suggestion store.Suggestion) (Tip, bool) {
 		Kind:          suggestion.Kind,
 		Category:      t.category,
 		RunnerType:    runnerType,
-		CostBucket:    bucketUSDSaving(&suggestion),
-		LatencyBucket: bucketLatencySaving(&suggestion),
+		CostBucket:    bucketUSDSaving(suggestion),
+		LatencyBucket: bucketLatencySaving(suggestion),
 	}
 
 	if suggestion.Kind == store.SuggestionParamTuning {
-		shape, shapeOK := paramShapeOf(&suggestion)
+		shape, shapeOK := paramShapeOf(suggestion)
 		if !shapeOK {
 			return Tip{}, false
 		}

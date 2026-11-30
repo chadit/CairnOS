@@ -350,7 +350,7 @@ func (u *Usage) readReport(ctx context.Context, task *runner.Task) (UsageReport,
 
 	report, err := parseUsageReport(data, now)
 	if err != nil {
-		return UsageReport{}, runner.Wrapf(err, runner.ClassPermanent, codeUsageBadReport, "%v", err)
+		return UsageReport{}, &runner.Error{Class: runner.ClassPermanent, Code: codeUsageBadReport, Message: err.Error(), Cause: err}
 	}
 
 	if report.Logins, err = narrowReportLogins(report.Logins, task); err != nil {
@@ -374,7 +374,7 @@ func (u *Usage) readReportFile(ctx context.Context) ([]byte, error) {
 
 	path, err := u.expandHome(u.script.output)
 	if err != nil {
-		return nil, runner.Wrapf(err, runner.ClassPermanent, codeUsageUnavailable, "%v", err)
+		return nil, &runner.Error{Class: runner.ClassPermanent, Code: codeUsageUnavailable, Message: err.Error(), Cause: err}
 	}
 
 	// #nosec G304 -- the path is the operator's own [runner.usage] output key.
@@ -384,11 +384,14 @@ func (u *Usage) readReportFile(ctx context.Context) ([]byte, error) {
 			"every %s, so serve is not running with this block or the script has not succeeded",
 			path, UsageName, u.script.interval)
 
-		return nil, runner.Wrapf(err, runner.ClassTransient, codeUsageUnavailable, "%s", message)
+		return nil, &runner.Error{Class: runner.ClassTransient, Code: codeUsageUnavailable, Message: message, Cause: err}
 	}
 
 	if err != nil {
-		return nil, runner.Wrapf(err, runner.ClassTransient, codeUsageUnavailable, "read usage report: %v", err)
+		return nil, &runner.Error{
+			Class: runner.ClassTransient, Code: codeUsageUnavailable,
+			Message: fmt.Sprintf("read usage report: %v", err), Cause: err,
+		}
 	}
 
 	return data, nil
@@ -402,13 +405,15 @@ func (u *Usage) readRemoteReport(ctx context.Context) ([]byte, error) {
 
 	path, argv, err := u.sshCommand(u.script.host, "exec cat -- "+remoteWord(u.script.output))
 	if err != nil {
-		return nil, runner.Wrapf(err, runner.ClassPermanent, codeUsageUnavailable, "%v", err)
+		return nil, &runner.Error{Class: runner.ClassPermanent, Code: codeUsageUnavailable, Message: err.Error(), Cause: err}
 	}
 
 	text, err := runUsageCommand(runCtx, path, argv)
 	if err != nil {
-		return nil, runner.Wrapf(err, runner.ClassTransient, codeUsageUnavailable,
-			"read usage report on %s: %v", u.script.where(), err)
+		return nil, &runner.Error{
+			Class: runner.ClassTransient, Code: codeUsageUnavailable,
+			Message: fmt.Sprintf("read usage report on %s: %v", u.script.where(), err), Cause: err,
+		}
 	}
 
 	return []byte(text), nil
@@ -460,7 +465,7 @@ func parseUsageReport(data []byte, now time.Time) (UsageReport, error) {
 			errUsageBadReport, file.Schema, usageReportSchema)
 	}
 
-	report := UsageReport{WrittenAt: epochTime(file.WrittenAt), Logins: make([]UsageLogin, 0, len(file.Accounts))}
+	report := UsageReport{WrittenAt: time.Unix(int64(file.WrittenAt), 0), Logins: make([]UsageLogin, 0, len(file.Accounts))}
 
 	for index := range file.Accounts {
 		account := &file.Accounts[index]
@@ -500,7 +505,7 @@ func (a *usageReportAccount) validate(index int) error {
 func (a *usageReportAccount) login(writtenAt, now time.Time) UsageLogin {
 	readAt := writtenAt
 	if a.ReadAt > 0 {
-		readAt = epochTime(a.ReadAt)
+		readAt = time.Unix(int64(a.ReadAt), 0)
 	}
 
 	login := UsageLogin{
@@ -516,25 +521,19 @@ func (a *usageReportAccount) login(writtenAt, now time.Time) UsageLogin {
 		login.Windows = append(login.Windows, UsageWindow{
 			Name:        window.Name,
 			UsedPercent: window.UsedPercent,
-			ResetsAt:    epochTime(window.ResetsAt),
+			ResetsAt:    time.Unix(int64(window.ResetsAt), 0),
 		})
 	}
 
 	expiries := make([]time.Time, 0, len(a.ResetCredits))
 
 	for _, expiry := range a.ResetCredits {
-		expiries = append(expiries, epochTime(expiry))
+		expiries = append(expiries, time.Unix(int64(expiry), 0))
 	}
 
 	login.ResetCredits = unexpiredCredits(expiries, now)
 
 	return login
-}
-
-// epochTime converts fractional epoch seconds, keeping whole-second precision,
-// which is all a reset time or a staleness bound needs.
-func epochTime(seconds float64) time.Time {
-	return time.Unix(int64(seconds), 0)
 }
 
 // narrowReportLogins keeps the launchers a request asked for, in file order. A
@@ -549,7 +548,7 @@ func narrowReportLogins(logins []UsageLogin, task *runner.Task) ([]UsageLogin, e
 	for _, item := range items {
 		name, _ := item.(string)
 		if !slices.ContainsFunc(logins, func(login UsageLogin) bool { return login.Launcher == name }) {
-			return nil, taskError(runner.ClassPermanent, codeUsageUnknownLauncher,
+			return nil, permanentError(codeUsageUnknownLauncher,
 				"launcher %s is not in the usage report", name)
 		}
 	}
@@ -563,7 +562,7 @@ func narrowReportLogins(logins []UsageLogin, task *runner.Task) ([]UsageLogin, e
 // matching a probe where nothing answered. The script may fix it next run.
 func reportOutcome(logins []UsageLogin) error {
 	if len(logins) == 0 {
-		return taskError(runner.ClassTransient, codeUsageUnavailable, "the usage report lists no accounts")
+		return &runner.Error{Class: runner.ClassTransient, Code: codeUsageUnavailable, Message: "the usage report lists no accounts"}
 	}
 
 	reasons := make([]string, 0, len(logins))
@@ -577,6 +576,8 @@ func reportOutcome(logins []UsageLogin) error {
 		reasons = append(reasons, login.Launcher+": "+login.Error)
 	}
 
-	return taskError(runner.ClassTransient, codeUsageUnavailable,
-		"no account in the usage report has numbers: %s", strings.Join(reasons, "; "))
+	return &runner.Error{
+		Class: runner.ClassTransient, Code: codeUsageUnavailable,
+		Message: "no account in the usage report has numbers: " + strings.Join(reasons, "; "),
+	}
 }

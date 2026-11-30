@@ -18,6 +18,10 @@ import (
 // keyLinePattern finds the printed plaintext key in keys add output.
 var keyLinePattern = regexp.MustCompile(`ck_[0-9A-Z]+_[A-Za-z0-9_-]+`)
 
+// anyJTI is a token id with no deny row of its own, so only the key's
+// deny-by-sub row can deny it.
+const anyJTI = "any"
+
 // runKeysCLI invokes the app and returns exit code, stdout, and stderr.
 func runKeysCLI(ctx context.Context, t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
@@ -189,7 +193,7 @@ func TestKeysDisableEnableRoundTrip(t *testing.T) {
 	// Disable wrote the deny-by-sub row for immediate revocation. A
 	// token issued at the key's creation time (before the revoke instant) is
 	// denied.
-	denied, err := authStore.IsDenied(t.Context(), "any", keyID, key.CreatedAt, time.Now())
+	denied, err := authStore.IsDenied(t.Context(), auth.DenyQuery{IssuedAt: key.CreatedAt, JTI: anyJTI, Subject: keyID}, time.Now())
 	if err != nil {
 		t.Fatalf("IsDenied: %v", err)
 	}
@@ -212,7 +216,7 @@ func TestKeysDisableEnableRoundTrip(t *testing.T) {
 		t.Fatal("key still disabled after keys enable")
 	}
 
-	denied, err = authStore.IsDenied(t.Context(), "any", keyID, key.CreatedAt, time.Now())
+	denied, err = authStore.IsDenied(t.Context(), auth.DenyQuery{IssuedAt: key.CreatedAt, JTI: anyJTI, Subject: keyID}, time.Now())
 	if err != nil {
 		t.Fatalf("IsDenied after enable: %v", err)
 	}
@@ -297,7 +301,7 @@ func TestAuthRevokeByJTIAndKey(t *testing.T) {
 		t.Fatalf("GetKey: %v", err)
 	}
 
-	denied, err := authStore.IsDenied(t.Context(), "token-1", keyID, key.CreatedAt, time.Now())
+	denied, err := authStore.IsDenied(t.Context(), auth.DenyQuery{IssuedAt: key.CreatedAt, JTI: "token-1", Subject: keyID}, time.Now())
 	if err != nil {
 		t.Fatalf("IsDenied: %v", err)
 	}

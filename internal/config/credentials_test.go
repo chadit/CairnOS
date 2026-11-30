@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/config"
+	"github.com/chadit/CairnOS/internal/environ"
 )
 
 // credentialTOML builds a valid client_credentials block plus one extra line, so
 // a test can prove that the extra line (an unknown or plaintext-secret key) fails
-// Load while the rest of the block is well-formed.
+// LoadWith while the rest of the block is well-formed.
 func credentialTOML(extraLine string) string {
 	return "[credential.saas]\n" +
 		"grant = \"client_credentials\"\n" +
@@ -26,7 +27,7 @@ func TestLoadCredentialClientCredentials(t *testing.T) {
 
 	toml := credentialTOML("scopes = [\"read\", \"write\"]")
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -63,7 +64,7 @@ func TestLoadCredentialRefreshToken(t *testing.T) {
 		"refresh_token_ref = \"saas_refresh\"\n" +
 		"client_secret_ref = \"saas_client_secret\"\n"
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -98,7 +99,7 @@ func TestLoadCredentialRejectsPlaintextSecrets(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, credentialTOML(tt.line)))
+			_, err := config.LoadWith(writeConfig(t, credentialTOML(tt.line)), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("error = %v, want ErrInvalidConfig", err)
 			}
@@ -126,7 +127,7 @@ func TestLoadCredentialRejectsUnknownKeys(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, credentialTOML(key+" = \"LEAK\"")))
+			_, err := config.LoadWith(writeConfig(t, credentialTOML(key+" = \"LEAK\"")), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("error = %v, want ErrInvalidConfig", err)
 			}
@@ -152,12 +153,12 @@ func TestLoadCredentialTokenURLScheme(t *testing.T) {
 		"client_id = \"cairnos-prod\"\n" +
 		"client_secret_ref = \"saas_client_secret\"\n"
 
-	if _, err := config.Load(writeConfig(t, httpNoOptOut)); !errors.Is(err, config.ErrInvalidConfig) {
+	if _, err := config.LoadWith(writeConfig(t, httpNoOptOut), environ.Map(nil)); !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("http token_url without opt-out: error = %v, want ErrInvalidConfig", err)
 	}
 
 	httpOptOut := httpNoOptOut + "allow_private_targets = true\n"
-	if _, err := config.Load(writeConfig(t, httpOptOut)); err != nil {
+	if _, err := config.LoadWith(writeConfig(t, httpOptOut), environ.Map(nil)); err != nil {
 		t.Fatalf("http token_url with allow_private_targets should load: %v", err)
 	}
 }
@@ -181,7 +182,7 @@ func TestLoadCredentialValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, err := config.Load(writeConfig(t, tt.toml)); !errors.Is(err, config.ErrInvalidConfig) {
+			if _, err := config.LoadWith(writeConfig(t, tt.toml), environ.Map(nil)); !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("error = %v, want ErrInvalidConfig", err)
 			}
 		})

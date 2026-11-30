@@ -222,7 +222,7 @@ func TestEngineEmitsSpanTreeAndCatalogMetrics(t *testing.T) {
 		t.Fatalf("%s = %d, want 1", nameRuns, got)
 	}
 
-	if got := intWithAttr(t, &data, nameRuns, "status", statusSucceeded); got != 1 {
+	if got := sumIntFiltered(t, &data, nameRuns, attribute.String("status", statusSucceeded)); got != 1 {
 		t.Fatalf("%s{status=succeeded} = %d, want 1", nameRuns, got)
 	}
 
@@ -238,11 +238,11 @@ func TestEngineEmitsSpanTreeAndCatalogMetrics(t *testing.T) {
 func assertUsageCounters(t *testing.T, data *metricdata.ResourceMetrics) {
 	t.Helper()
 
-	if got := intWithAttr(t, data, nameTokens, "kind", "input"); got != 200 {
+	if got := sumIntFiltered(t, data, nameTokens, attribute.String("kind", "input")); got != 200 {
 		t.Fatalf("%s{kind=input} = %d, want 200", nameTokens, got)
 	}
 
-	if got := intWithAttr(t, data, nameTokens, "kind", "cached"); got != 5 {
+	if got := sumIntFiltered(t, data, nameTokens, attribute.String("kind", "cached")); got != 5 {
 		t.Fatalf("%s{kind=cached} = %d, want 5", nameTokens, got)
 	}
 
@@ -340,11 +340,11 @@ func TestAgentLoopEmitsIterationSpansAndMetrics(t *testing.T) {
 		t.Fatalf("%s = %d, want 2", nameAgentIterations, got)
 	}
 
-	if got := intWithAttr(t, &data, nameAgentIterations, "workflow", "agentic"); got != 2 {
+	if got := sumIntFiltered(t, &data, nameAgentIterations, attribute.String("workflow", "agentic")); got != 2 {
 		t.Fatalf("%s{workflow=agentic} = %d, want 2", nameAgentIterations, got)
 	}
 
-	if got := intWithAttr(t, &data, nameAgentToolCalls, "status", statusSucceeded); got != 1 {
+	if got := sumIntFiltered(t, &data, nameAgentToolCalls, attribute.String("status", statusSucceeded)); got != 1 {
 		t.Fatalf("%s{status=succeeded} = %d, want 1", nameAgentToolCalls, got)
 	}
 }
@@ -488,7 +488,7 @@ func TestBridgeMetricsRecorded(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		if got := sumIntFiltered(t, &data, tt.metric, tt.key, tt.value); got != tt.want {
+		if got := sumIntFiltered(t, &data, tt.metric, attribute.String(tt.key, tt.value)); got != tt.want {
 			t.Errorf("%s: %s{%s=%s} = %d, want %d", tt.name, tt.metric, tt.key, tt.value, got, tt.want)
 		}
 	}
@@ -561,17 +561,17 @@ func newInstrumentedEngine(t *testing.T, rec *telemetry.Recorder, driver *toolDr
 	}
 
 	if driver != nil {
-		cfg.AgentExecutor = agentloop.New(registry, nil, db, rec)
+		cfg.AgentExecutor = agentloop.New(registry, agentloop.Options{Steps: db, Instrumentation: rec})
 	}
 
-	return engine.New(cfg, registry, db)
+	return engine.New(&cfg, registry, engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db})
 }
 
 // parseFlow parses a workflow fixture.
 func parseFlow(t *testing.T, text string) *workflow.Workflow {
 	t.Helper()
 
-	flow, err := workflow.Parse([]byte(text))
+	flow, err := workflow.ParseInDir([]byte(text), "")
 	if err != nil {
 		t.Fatalf("parse workflow: %v", err)
 	}
@@ -609,20 +609,13 @@ func findMetric(data *metricdata.ResourceMetrics, name string) (metricdata.Metri
 func sumInt(t *testing.T, data *metricdata.ResourceMetrics, name string) int64 {
 	t.Helper()
 
-	return sumIntFiltered(t, data, name, "", "")
+	return sumIntFiltered(t, data, name, attribute.KeyValue{})
 }
 
-// intWithAttr totals the datapoints of an int64 counter carrying one
-// attribute value.
-func intWithAttr(t *testing.T, data *metricdata.ResourceMetrics, name, key, value string) int64 {
-	t.Helper()
-
-	return sumIntFiltered(t, data, name, key, value)
-}
-
-// sumIntFiltered is the shared int64 counter walk; an empty key matches
-// every datapoint.
-func sumIntFiltered(t *testing.T, data *metricdata.ResourceMetrics, name, key, value string) int64 {
+// sumIntFiltered totals the datapoints of an int64 counter carrying the match
+// attribute, compared by type as well as value. A match with an empty key
+// matches every datapoint.
+func sumIntFiltered(t *testing.T, data *metricdata.ResourceMetrics, name string, match attribute.KeyValue) int64 {
 	t.Helper()
 
 	item, found := findMetric(data, name)
@@ -638,9 +631,9 @@ func sumIntFiltered(t *testing.T, data *metricdata.ResourceMetrics, name, key, v
 	var total int64
 
 	for _, point := range sum.DataPoints {
-		if key != "" {
-			attr, present := point.Attributes.Value(attribute.Key(key))
-			if !present || attr.AsString() != value {
+		if match.Key != "" {
+			attr, present := point.Attributes.Value(match.Key)
+			if !present || attr.Type() != match.Value.Type() || attr.String() != match.Value.String() {
 				continue
 			}
 		}
@@ -689,7 +682,7 @@ func gaugeFor(t *testing.T, data *metricdata.ResourceMetrics, name, runnerName s
 
 	for _, point := range gauge.DataPoints {
 		attr, present := point.Attributes.Value(attribute.Key("runner"))
-		if present && attr.AsString() == runnerName {
+		if present && attr.Type() == attribute.STRING && attr.AsString() == runnerName {
 			return point.Value
 		}
 	}

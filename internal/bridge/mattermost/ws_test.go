@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -460,11 +461,11 @@ func TestListenFailsWhenTheSocketStopsAnsweringPings(t *testing.T) {
 		URL:               server.URL,
 		Token:             testToken,
 		InsecureHTTP:      true,
-		Log:               quietLog(),
+		Log:               slog.New(slog.DiscardHandler),
 		KeepaliveInterval: 30 * time.Millisecond,
 	}, server.Transport())
 	if err != nil {
-		t.Fatalf("NewClient: %v", err)
+		t.Fatalf("NewClientOver: %v", err)
 	}
 
 	events := make(chan mattermost.Event, strayEventSize)

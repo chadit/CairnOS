@@ -61,7 +61,7 @@ func TestAgentActionAchievesGoalAndOutputFlowsDownstream(t *testing.T) {
 	registry := newTestRegistry(t, driver, mem)
 	db := newCapturingStore()
 
-	loop := agentloop.New(registry, mem, db, nil)
+	loop := agentloop.New(registry, agentloop.Options{Memory: mem, Steps: db})
 
 	cfg := engine.Config{
 		MaxConcurrentActions: 2,
@@ -71,7 +71,7 @@ func TestAgentActionAchievesGoalAndOutputFlowsDownstream(t *testing.T) {
 		AgentExecutor:        loop,
 	}
 
-	eng := engine.New(cfg, registry, db)
+	eng := engine.New(&cfg, registry, engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db})
 
 	run, err := eng.RunWorkflow(t.Context(), parseFlow(t, agentFlowTOML), nil, "cli")
 	if err != nil {
@@ -156,7 +156,7 @@ func TestLoopMaxIterationsWallPersistsPartialTranscript(t *testing.T) {
 		toolTurn(builtins.MockName, map[string]any{keyOutput: mockEcho}, turnCost),
 	}}
 	steps := &stepRecorder{}
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, steps, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: steps})
 
 	action := agentAction([]string{builtins.MockName})
 	action.MaxIterations = 2
@@ -188,7 +188,7 @@ func TestLoopBudgetWallPersistsPartialTranscript(t *testing.T) {
 		toolTurn(builtins.MockName, map[string]any{keyOutput: mockEcho}, 0.4),
 	}}
 	steps := &stepRecorder{}
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, steps, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: steps})
 
 	action := agentAction([]string{builtins.MockName})
 	action.BudgetUSD = 0.75
@@ -219,7 +219,7 @@ func TestLoopBudgetWallPersistsPartialTranscript(t *testing.T) {
 func TestLoopValidateActionEnforcesCapabilities(t *testing.T) {
 	t.Parallel()
 
-	loop := agentloop.New(newTestRegistry(t, &scriptedDriver{}, &fakeMemory{}), nil, nil, nil)
+	loop := agentloop.New(newTestRegistry(t, &scriptedDriver{}, &fakeMemory{}), agentloop.Options{})
 
 	tests := []struct {
 		name     string
@@ -287,7 +287,7 @@ func TestLoopValidateActionEnforcesCapabilities(t *testing.T) {
 func TestLoopReportsEveryUnresolvedEntryDriverFirst(t *testing.T) {
 	t.Parallel()
 
-	loop := agentloop.New(newTestRegistry(t, &scriptedDriver{}, &fakeMemory{}), nil, nil, nil)
+	loop := agentloop.New(newTestRegistry(t, &scriptedDriver{}, &fakeMemory{}), agentloop.Options{})
 
 	action := agentAction([]string{builtins.MockName, unknownToolName})
 	action.Driver = unregisteredName
@@ -371,7 +371,7 @@ func TestLoopBadDriverTurnsStrikeOutOrRecover(t *testing.T) {
 
 			driver := &scriptedDriver{turns: tt.turns}
 			steps := &stepRecorder{}
-			loop := agentloop.New(newTestRegistry(t, driver, nil), nil, steps, nil)
+			loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: steps})
 
 			result, err := loop.Execute(t.Context(), agentAction([]string{builtins.MockName}), agentTask())
 
@@ -424,7 +424,7 @@ func TestLoopTransientToolFailureSurfacesInTranscript(t *testing.T) {
 		finalTurn(),
 	}}
 	steps := &stepRecorder{}
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, steps, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: steps})
 
 	result, err := loop.Execute(t.Context(), agentAction([]string{builtins.MockName}), agentTask())
 	if err != nil {
@@ -461,7 +461,7 @@ func TestLoopStopsOnCanceledContext(t *testing.T) {
 	driver := &scriptedDriver{turns: []runner.Result{
 		toolTurn(builtins.MockName, map[string]any{keyOutput: mockEcho}, turnCost),
 	}}
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, &stepRecorder{}, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: &stepRecorder{}})
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -484,7 +484,7 @@ func TestLoopSystemPromptOverride(t *testing.T) {
 	const customPrompt = "custom framing"
 
 	driver := &scriptedDriver{turns: []runner.Result{finalTurn()}}
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, nil, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{})
 
 	action := agentAction(nil)
 	action.Tools = []string{}
@@ -499,7 +499,7 @@ func TestLoopSystemPromptOverride(t *testing.T) {
 	}
 
 	plain := &scriptedDriver{turns: []runner.Result{finalTurn()}}
-	defaultLoop := agentloop.New(newTestRegistry(t, plain, nil), nil, nil, nil)
+	defaultLoop := agentloop.New(newTestRegistry(t, plain, nil), agentloop.Options{})
 
 	if _, err := defaultLoop.Execute(t.Context(), agentAction(nil), agentTask()); err != nil {
 		t.Fatalf("Execute with default system prompt: %v", err)
@@ -517,7 +517,7 @@ func TestLoopMemoryLoadFailureFailsAction(t *testing.T) {
 
 	driver := &scriptedDriver{turns: []runner.Result{finalTurn()}}
 	mem := &fakeMemory{failWith: errMemoryDown}
-	loop := agentloop.New(newTestRegistry(t, driver, mem), mem, nil, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, mem), agentloop.Options{Memory: mem})
 
 	action := agentAction(nil)
 	action.MemoryScope = scopeProject
@@ -536,7 +536,7 @@ func TestLoopMemoryLoadFailureFailsAction(t *testing.T) {
 func parseFlow(t *testing.T, text string) *workflow.Workflow {
 	t.Helper()
 
-	flow, err := workflow.Parse([]byte(text))
+	flow, err := workflow.ParseInDir([]byte(text), "")
 	if err != nil {
 		t.Fatalf("parse workflow: %v", err)
 	}

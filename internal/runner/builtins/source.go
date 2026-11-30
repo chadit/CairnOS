@@ -2,7 +2,9 @@ package builtins
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +21,10 @@ const paramSource = "source"
 // codeSourceUnknown is the one code this runner adds to the set internal/source
 // already reports: a task naming a block the host never configured.
 const codeSourceUnknown = SourceName + ".unknown"
+
+// unknownSourceFormat is the message codeSourceUnknown carries, shared by
+// Validate and the lock lookup so both refuse a missing block the same way.
+const unknownSourceFormat = "no [source.%s] block is configured"
 
 // metaRef, metaOld, and metaNew report what the sync did, so a workflow can read
 // the movement from Meta instead of parsing Output. metaSkipped appears only on
@@ -103,21 +109,15 @@ func (s *Source) Validate(task *runner.Task) error {
 
 	name, _ := task.Params[paramSource].(string)
 
-	if !task.Resolved && containsRefDelimiter(name) {
+	if !task.Resolved && strings.Contains(name, refOpen) {
 		return nil
 	}
 
 	if _, known := s.specs[name]; !known {
-		return unknownSource(name)
+		return permanentError(codeSourceUnknown, unknownSourceFormat, name)
 	}
 
 	return nil
-}
-
-// unknownSource is the refusal for a name no [source.<name>] block declares.
-func unknownSource(name string) error {
-	return taskError(runner.ClassPermanent, codeSourceUnknown,
-		"no [source.%s] block is configured", name)
 }
 
 // Execute implements runner.Runner. Output is empty when the sync moved nothing,
@@ -146,7 +146,7 @@ func (s *Source) Execute(ctx context.Context, task *runner.Task) (runner.Result,
 
 	result, err := source.Sync(ctx, s.git, spec)
 	if err != nil {
-		return runner.Result{}, err //nolint:wrapcheck // already a classified runner.Error
+		return runner.Result{}, fmt.Errorf("sync source %s: %w", name, err)
 	}
 
 	s.report(ctx, spec, result)
@@ -179,7 +179,7 @@ func (s *Source) Execute(ctx context.Context, task *runner.Task) (runner.Result,
 func (s *Source) lockFor(name string) (*sync.Mutex, error) {
 	lock := s.locks[name]
 	if lock == nil {
-		return nil, unknownSource(name)
+		return nil, permanentError(codeSourceUnknown, unknownSourceFormat, name)
 	}
 
 	return lock, nil

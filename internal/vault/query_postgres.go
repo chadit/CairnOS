@@ -6,28 +6,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // Query runs the typed graph query against Postgres, behaviorally identical to
 // the sqlite backend; the shared conformance suite runs both through one spec
 // so a divergence fails a test. Semantic falls back to keyword with
 // QueryResult.Fallback set.
-//
-//nolint:gocritic // Store.Query fixes the by-value signature; helpers take *Query
-func (s *Postgres) Query(ctx context.Context, query Query) (QueryResult, error) {
+func (s *Postgres) Query(ctx context.Context, query *Query) (QueryResult, error) {
 	result := QueryResult{Fallback: query.Semantic}
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
-	candidates, bounded, err := s.candidateIDs(ctx, &query, workspace)
+	scope, err := s.candidateIDs(ctx, query, workspace)
 	if err != nil {
 		return QueryResult{}, err
 	}
 
-	if bounded && len(candidates) == 0 {
+	if scope.bounded && len(scope.ids) == 0 {
 		return result, nil
 	}
 
-	docs, err := s.filterDocuments(ctx, &query, workspace, candidates, bounded)
+	docs, err := s.filterDocuments(ctx, query, workspace, scope)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -37,19 +37,19 @@ func (s *Postgres) Query(ctx context.Context, query Query) (QueryResult, error) 
 	return result, nil
 }
 
-// candidateIDs returns the id set the link traversal restricts the query to,
-// and whether a traversal ran. Mirrors the sqlite backend.
-func (s *Postgres) candidateIDs(ctx context.Context, query *Query, workspace string) ([]string, bool, error) {
+// candidateIDs returns the scope the link traversal restricts the query to.
+// Mirrors the sqlite backend.
+func (s *Postgres) candidateIDs(ctx context.Context, query *Query, workspace string) (linkScope, error) {
 	if query.LinkedFrom == "" {
-		return nil, false, nil
+		return linkScope{}, nil
 	}
 
 	reached, err := s.traverseLinks(ctx, query.LinkedFrom, clampHops(query.Hops), workspace)
 	if err != nil {
-		return nil, false, err
+		return linkScope{}, err
 	}
 
-	return reached, true, nil
+	return linkScope{ids: reached, bounded: true}, nil
 }
 
 // traverseLinks runs the same bounded BFS the sqlite backend runs, one query
@@ -110,14 +110,14 @@ func (s *Postgres) linkTargetsFor(ctx context.Context, sources []string, workspa
 // filterDocuments applies the tag, project, and text filters over the
 // candidate set (or the whole workspace), returning matching documents. A
 // running parameter index keeps the numbered placeholders in step with args.
-func (s *Postgres) filterDocuments(ctx context.Context, query *Query, workspace string, candidates []string, bounded bool) ([]Document, error) {
+func (s *Postgres) filterDocuments(ctx context.Context, query *Query, workspace string, scope linkScope) ([]Document, error) {
 	next := 1
 	where := []string{"workspace_id = $" + strconv.Itoa(next)}
 	args := []any{workspace}
 	next++
 
-	if bounded {
-		clause, idArgs, after := pgInClause(candidates, next)
+	if scope.bounded {
+		clause, idArgs, after := pgInClause(scope.ids, next)
 		where = append(where, "id IN ("+clause+")")
 		args = append(args, idArgs...)
 		next = after

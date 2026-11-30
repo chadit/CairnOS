@@ -1,14 +1,13 @@
 package bridge_test
 
 import (
-	"bytes"
 	"log/slog"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/bridge"
 	"github.com/chadit/CairnOS/internal/bridge/bridgetest"
+	"github.com/chadit/CairnOS/internal/outputtest"
 )
 
 const (
@@ -63,32 +62,6 @@ const (
 	toolPrefix = "tool: "
 )
 
-// syncBuffer is a concurrency-safe log sink so assertions can read what the
-// workers and timers wrote from several goroutines.
-type syncBuffer struct {
-	buf bytes.Buffer
-	mu  sync.Mutex
-}
-
-// Write appends log bytes under the lock. bytes.Buffer.Write never errors, so
-// the discarded error is safe and the nil keeps the io.Writer contract clean.
-func (s *syncBuffer) Write(data []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	written, _ := s.buf.Write(data)
-
-	return written, nil
-}
-
-// String returns the captured log text.
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.buf.String()
-}
-
 // grantChat is a sender who may talk to the agent but not approve a workflow.
 // It is a function rather than a package variable so no suite can mutate the
 // grant another suite reads.
@@ -108,7 +81,7 @@ type fixture struct {
 	store   *bridgetest.Store
 	metrics *bridgetest.Metrics
 	out     *bridgetest.Out
-	logs    *syncBuffer
+	logs    *outputtest.SyncBuffer
 	grant   bridge.Grant
 }
 
@@ -129,7 +102,7 @@ func newTunedFixture(t *testing.T, grant bridge.Grant, confirmTTL time.Duration,
 	bindings := bridgetest.NewStore()
 	metrics := bridgetest.NewMetrics()
 	out := bridgetest.NewOut(testMaxChars)
-	logs := &syncBuffer{}
+	logs := &outputtest.SyncBuffer{}
 
 	core := bridge.NewCore(&bridge.CoreConfig{
 		Chat:       agent,
@@ -153,11 +126,6 @@ func newTunedFixture(t *testing.T, grant bridge.Grant, confirmTTL time.Duration,
 		logs:    logs,
 		grant:   grant,
 	}
-}
-
-// message builds a text inbound from the test operator.
-func (f *fixture) message(text string) *bridge.Inbound {
-	return f.messageFrom(testSenderID, text)
 }
 
 // messageFrom builds a text inbound from a named sender, so a test can prove a
@@ -197,14 +165,4 @@ func (f *fixture) handle(t *testing.T, inbounds ...*bridge.Inbound) {
 	for _, item := range inbounds {
 		f.core.Handle(t.Context(), item)
 	}
-}
-
-// updateCount reads one update outcome count under the test transport's labels.
-func (f *fixture) updateCount(outcome string) int {
-	return f.metrics.UpdateCount(testTransport, testIdentity, outcome)
-}
-
-// confirmCount reads one confirm outcome count under the test transport's labels.
-func (f *fixture) confirmCount(outcome string) int {
-	return f.metrics.ConfirmCount(testTransport, testIdentity, outcome)
 }

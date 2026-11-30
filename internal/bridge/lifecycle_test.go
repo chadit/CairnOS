@@ -29,7 +29,7 @@ func TestHandleRacesDrainWithoutPanicking(t *testing.T) {
 	var callers sync.WaitGroup
 
 	for range concurrentHandles {
-		callers.Go(func() { rig.core.Handle(context.WithoutCancel(t.Context()), rig.message(msgGo)) })
+		callers.Go(func() { rig.core.Handle(context.WithoutCancel(t.Context()), rig.messageFrom(testSenderID, msgGo)) })
 	}
 
 	rig.core.Drain()
@@ -63,14 +63,14 @@ func TestWorkerSurvivesAPanickingTurn(t *testing.T) {
 
 	rig := newFixture(t, grantChat())
 
-	exploding := rig.message(msgGo)
+	exploding := rig.messageFrom(testSenderID, msgGo)
 	exploding.Out = &panicOut{Out: bridgetest.NewOut(testMaxChars)}
 
 	rig.handle(t, exploding)
 
 	// The same conversation, so the assertion is about the worker surviving
 	// rather than about a second worker starting.
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
 	bridgetest.WaitFor(t, func() bool { return rig.out.HasText(bridgetest.ReplyText) })
 
@@ -97,13 +97,13 @@ func TestSecondProposalReplacesTheFirstTimer(t *testing.T) {
 	rig := newTunedFixture(t, grantConfirm(), proposalTTL, false)
 	rig.chat.ProposeOn(msgPropose)
 
-	rig.handle(t, rig.message(msgPropose))
+	rig.handle(t, rig.messageFrom(testSenderID, msgPropose))
 	bridgetest.WaitFor(t, func() bool { return len(rig.out.Sent()) == 1 })
 
-	rig.handle(t, rig.message(msgPropose))
+	rig.handle(t, rig.messageFrom(testSenderID, msgPropose))
 	bridgetest.WaitFor(t, func() bool { return len(rig.out.Sent()) == 2 })
 
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmExpired) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(testTransport, testIdentity, confirmExpired) == 1 })
 	bridgetest.WaitFor(t, func() bool { return len(rig.out.ExpiredRefs()) == 1 })
 
 	// ref-2 is the second proposal's own message. The first timer firing would
@@ -133,7 +133,7 @@ func TestDeliverySurvivesAZeroMaxChars(t *testing.T) {
 
 	uncapped := bridgetest.NewOut(0)
 
-	inbound := rig.message(msgGo)
+	inbound := rig.messageFrom(testSenderID, msgGo)
 	inbound.Out = uncapped
 
 	rig.handle(t, inbound)

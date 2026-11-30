@@ -39,6 +39,11 @@ var (
 	// JSON-shaped in practice, so this stays defensive.
 	errUnmappableValue = errors.New("value has no starlark equivalent")
 
+	// errConfigTimeout is the context cause exec and sandbox_exec give their
+	// own config timeout. Their run context also ends on the caller's deadline
+	// or cancel, and only this cause tells the runner's own limit apart.
+	errConfigTimeout = errors.New("config timeout reached")
+
 	// errStdoutPipe reports that a command's stdout pipe could not be opened.
 	// The three process runners classify a start failure and a pipe failure
 	// differently, so startPiped marks the pipe case for them.
@@ -69,13 +74,6 @@ var (
 	// like from here.
 	errUsageNoResponse = errors.New("cli ended without a usage response")
 
-	// errUsageTimeout reports a probe that outlived its deadline.
-	errUsageTimeout = errors.New("cli timed out")
-
-	// errUsageCanceled reports a probe the caller ended. It is kept apart from
-	// the timeout because a run someone stopped says nothing about the CLI.
-	errUsageCanceled = errors.New("cli probe canceled")
-
 	// errUsageBadWindow reports a rate-limit window the CLI sent in a shape this
 	// build cannot read. It surfaces only when no window decoded at all, since
 	// one unreadable key among several is a field this build has yet to learn.
@@ -99,19 +97,19 @@ var (
 	errBadOutput = errors.New("output is not a json-shaped value")
 )
 
-// taskError builds the classified failure a runner reports for a task it
-// refuses or cannot finish, formatting the message so no call site assembles
-// one by hand. It returns the concrete type on purpose: a constructor never
-// returns nil, so the typed-nil trap cannot apply, and a caller keeps Code and
-// Class without a type assertion.
-func taskError(class runner.ErrorClass, code, format string, args ...any) *runner.Error {
-	return runner.NewError(class, code, fmt.Sprintf(format, args...))
+// permanentError builds the failure a runner reports for a task no retry can
+// finish, formatting the message so no call site assembles one by hand. It
+// returns the concrete type on purpose: a constructor never returns nil, so the
+// typed-nil trap cannot apply, and a caller keeps Code and Class without a type
+// assertion.
+func permanentError(code, format string, args ...any) *runner.Error {
+	return runner.NewError(runner.ClassPermanent, code, fmt.Sprintf(format, args...))
 }
 
 // paramError reports a task param with the wrong shape. Its code is
 // "<runner>.bad_<param>" and its message "<param> <reason>", the one shape every
 // built-in uses for this, kept here so the two cannot drift apart per runner.
-// It returns the concrete type for the reason taskError does.
+// It returns the concrete type for the reason permanentError does.
 func paramError(runnerName, param, reason string) *runner.Error {
-	return taskError(runner.ClassPermanent, runnerName+".bad_"+param, "%s %s", param, reason)
+	return permanentError(runnerName+".bad_"+param, "%s %s", param, reason)
 }

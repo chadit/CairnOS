@@ -16,9 +16,18 @@ const (
 	threadKey      = "usage:build_box"
 )
 
+// ThreadSuite binds the message-thread root cases to openFn.
+func ThreadSuite[S store.MessageThreadStore](openFn OpenFunc[S]) Suite {
+	return bind(suiteThreads, openFn, []conformanceCase[S]{
+		{name: "MessageThreadRoundTrip", run: testMessageThreadRoundTrip},
+		{name: "MessageThreadRebindUpserts", run: testMessageThreadRebindUpserts},
+		{name: "MessageThreadIsolatesEveryKeyPart", run: testMessageThreadIsolatesEveryKeyPart},
+	})
+}
+
 // testMessageThreadRoundTrip proves a bound root reads back, which is what lets
 // the next run reply in the thread the first one opened.
-func testMessageThreadRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testMessageThreadRoundTrip[S store.MessageThreadStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -33,7 +42,7 @@ func testMessageThreadRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S])
 
 // testMessageThreadRebindUpserts proves a replacement root overwrites the old
 // one, the path the runner takes when the original root post was deleted.
-func testMessageThreadRebindUpserts[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testMessageThreadRebindUpserts[S store.MessageThreadStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -49,7 +58,7 @@ func testMessageThreadRebindUpserts[S store.Store](t *testing.T, openFn OpenFunc
 
 // testMessageThreadIsolatesEveryKeyPart proves a root is found only under the
 // exact identity, target, key, and workspace that bound it.
-func testMessageThreadIsolatesEveryKeyPart[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testMessageThreadIsolatesEveryKeyPart[S store.MessageThreadStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -67,7 +76,7 @@ func testMessageThreadIsolatesEveryKeyPart[S store.Store](t *testing.T, openFn O
 	for _, miss := range misses {
 		ctx := store.ContextWithWorkspace(t.Context(), miss.workspace)
 
-		_, err := db.LookupMessageThread(ctx, miss.identity, miss.target, miss.key)
+		_, err := db.LookupMessageThread(ctx, store.MessageThread{Identity: miss.identity, Target: miss.target, Key: miss.key})
 		if !errors.Is(err, store.ErrMessageThreadNotFound) {
 			t.Errorf("%s: LookupMessageThread error = %v, want ErrMessageThreadNotFound", miss.name, err)
 		}
@@ -76,19 +85,19 @@ func testMessageThreadIsolatesEveryKeyPart[S store.Store](t *testing.T, openFn O
 
 // bindThread binds rootID under the fixture triple, failing the case on error so
 // the cases stay about lookup.
-func bindThread(ctx context.Context, t *testing.T, db store.Store, rootID string) {
+func bindThread(ctx context.Context, t *testing.T, db store.MessageThreadStore, rootID string) {
 	t.Helper()
 
-	if err := db.BindMessageThread(ctx, threadIdentity, threadTarget, threadKey, rootID); err != nil {
+	if err := db.BindMessageThread(ctx, store.MessageThread{Identity: threadIdentity, Target: threadTarget, Key: threadKey}, rootID); err != nil {
 		t.Fatalf("bind message thread %s: %v", threadKey, err)
 	}
 }
 
 // lookupThread reads the fixture root, failing the case when it is absent.
-func lookupThread(t *testing.T, db store.Store) string {
+func lookupThread(t *testing.T, db store.MessageThreadStore) string {
 	t.Helper()
 
-	rootID, err := db.LookupMessageThread(t.Context(), threadIdentity, threadTarget, threadKey)
+	rootID, err := db.LookupMessageThread(t.Context(), store.MessageThread{Identity: threadIdentity, Target: threadTarget, Key: threadKey})
 	if err != nil {
 		t.Fatalf("lookup message thread %s: %v", threadKey, err)
 	}

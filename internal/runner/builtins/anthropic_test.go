@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/nettest"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/pkg/runner"
@@ -97,7 +96,7 @@ func TestAnthropicSuccessReportsUsageAndCost(t *testing.T) {
 		writeBody(t, w, anthropicSuccessBody)
 	}))
 
-	llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+	llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new anthropic: %v", err)
 	}
@@ -144,7 +143,7 @@ func TestAnthropicJSONOutputParsesObjectAndInstructsModel(t *testing.T) {
 		writeBody(t, w, anthropicJSONContentBody)
 	}))
 
-	llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+	llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new anthropic: %v", err)
 	}
@@ -186,7 +185,7 @@ func TestAnthropicJSONOutputRejectsProse(t *testing.T) {
 		writeBody(t, w, anthropicProseContentBody)
 	}))
 
-	llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+	llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new anthropic: %v", err)
 	}
@@ -220,7 +219,7 @@ func TestAnthropicDefaultOutputStaysPlainText(t *testing.T) {
 		writeBody(t, w, anthropicSuccessBody)
 	}))
 
-	llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+	llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new anthropic: %v", err)
 	}
@@ -275,7 +274,7 @@ func TestAnthropicClassifiesStatusCodes(t *testing.T) {
 				writeBody(t, w, `{"error":{"message":"nope"}}`)
 			}))
 
-			llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+			llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 			if err != nil {
 				t.Fatalf("new anthropic: %v", err)
 			}
@@ -314,7 +313,7 @@ func TestAnthropicStreamsChunksThenUsage(t *testing.T) {
 		writeBody(t, w, anthropicStreamBody)
 	}))
 
-	llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+	llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new anthropic: %v", err)
 	}
@@ -358,6 +357,30 @@ func TestAnthropicStreamsChunksThenUsage(t *testing.T) {
 	}
 }
 
+// TestAnthropicStreamErrorKeepsItsClass covers an error event mid-stream. The
+// classified error the event decodes to comes back as the stream's failure,
+// class and code intact, so an overloaded provider stays retryable.
+func TestAnthropicStreamErrorKeepsItsClass(t *testing.T) {
+	t.Parallel()
+
+	server := nettest.New(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeBody(t, w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n")
+	}))
+
+	llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
+	if err != nil {
+		t.Fatalf("new anthropic: %v", err)
+	}
+
+	_, err = llm.ExecuteStream(t.Context(), llmTask(map[string]any{promptKey: testPrompt}), make(chan runner.Chunk, streamChunkBufferSize))
+
+	classified := classifiedError(t, err)
+	if classified.Class != runner.ClassTransient || classified.Code != builtins.AnthropicName+".status" || classified.Message != "Overloaded" {
+		t.Fatalf("error = %v/%q/%q, want transient %s.status saying Overloaded", classified.Class, classified.Code, classified.Message, builtins.AnthropicName)
+	}
+}
+
 func TestAnthropicValidate(t *testing.T) {
 	t.Parallel()
 
@@ -395,7 +418,7 @@ func TestAnthropicValidate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			llm, err := builtins.NewAnthropic(tt.cfg, &http.Client{Timeout: time.Second}, anthropicKey(tt.key))
+			llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, tt.cfg, &http.Client{Timeout: time.Second}, keyEnv(builtins.AnthropicKeyEnv, tt.key))
 			if err != nil {
 				t.Fatalf("new anthropic: %v", err)
 			}
@@ -414,67 +437,62 @@ func TestAnthropicValidate(t *testing.T) {
 	}
 }
 
-// anthropicKey answers the anthropic runner's key variable and nothing else.
-func anthropicKey(value string) environ.Lookup {
-	return keyEnv(builtins.AnthropicKeyEnv, value)
-}
-
-// TestAnthropicSaysWhetherACallWasCanceledOrTimedOut covers an API that never
-// answers. The shared HTTP classification the API runners use gives a cancel
-// and a deadline a code and a message of their own, and only the timeout stays
-// retryable.
-func TestAnthropicSaysWhetherACallWasCanceledOrTimedOut(t *testing.T) {
+// TestAnthropicLeavesACallItsCallerEndedUnclassified covers an API that never
+// answers. The shared HTTP classification the API runners use returns a cancel
+// or a passed deadline from the caller unclassified, with the caller's context
+// error kept, so the caller names the ending.
+func TestAnthropicLeavesACallItsCallerEndedUnclassified(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range stopCases(builtins.AnthropicName) {
+	for _, tt := range stopCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			arrived := make(chan struct{}, oneShotBufferSize)
 			server := nettest.New(stallUntilStopped(arrived))
 
-			llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+			llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 			if err != nil {
 				t.Fatalf("new anthropic: %v", err)
 			}
 
-			err = stopStalledCall(t, tt.token, arrived, func(ctx context.Context) error {
+			err = stopStalledCall(t, tt.cause, arrived, func(ctx context.Context) error {
 				_, execErr := llm.Execute(ctx, llmTask(map[string]any{promptKey: testPrompt}))
 
 				return execErr
 			})
 
-			requireStopError(t, err, tt.wantCode, tt.wantClass)
+			requireCallerStop(t, err, tt.cause)
 		})
 	}
 }
 
-// TestAnthropicSaysWhetherAReadWasCanceledOrTimedOut covers an API that sends
+// TestAnthropicLeavesAReadItsCallerEndedUnclassified covers an API that sends
 // its headers and then stalls partway through a non-streaming body. A cancel or
-// a deadline that lands during the read gets the same codes as one that lands
-// earlier.
-func TestAnthropicSaysWhetherAReadWasCanceledOrTimedOut(t *testing.T) {
+// a deadline that lands during the read comes back the same way as one that
+// lands earlier.
+func TestAnthropicLeavesAReadItsCallerEndedUnclassified(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range stopCases(builtins.AnthropicName) {
+	for _, tt := range stopCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			arrived := make(chan struct{}, oneShotBufferSize)
 			client, url := stallBodyClient(t, arrived)
 
-			llm, err := builtins.NewAnthropic(pricedConfig(url), client, anthropicKey(testAPIKey))
+			llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(url), client, keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 			if err != nil {
 				t.Fatalf("new anthropic: %v", err)
 			}
 
-			err = stopStalledCall(t, tt.token, arrived, func(ctx context.Context) error {
+			err = stopStalledCall(t, tt.cause, arrived, func(ctx context.Context) error {
 				_, execErr := llm.Execute(ctx, llmTask(map[string]any{promptKey: testPrompt}))
 
 				return execErr
 			})
 
-			requireStopError(t, err, tt.wantCode, tt.wantClass)
+			requireCallerStop(t, err, tt.cause)
 		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 const (
@@ -621,9 +622,7 @@ func TestUpdateLink(t *testing.T) {
 		linkDir := t.TempDir()
 		link := filepath.Join(linkDir, updateLinkName)
 
-		if err := os.Symlink(filepath.Join(linkDir, "stale"), link); err != nil {
-			t.Fatalf("stage the stale link: %v", err)
-		}
+		symlinktest.Link(t, filepath.Join(linkDir, "stale"), link)
 
 		if err := cli.UpdateLink(binary, linkDir); err != nil {
 			t.Fatalf("UpdateLink() error = %v", err)
@@ -662,9 +661,7 @@ func TestUpdateLink(t *testing.T) {
 
 		// A dangling link is what a previous install leaves behind when its
 		// checkout is deleted. Lstat sees it, os.Stat would not.
-		if err := os.Symlink(filepath.Join(linkDir, "deleted-checkout", "bin", updateLinkName), link); err != nil {
-			t.Fatalf("stage the dangling link: %v", err)
-		}
+		symlinktest.Link(t, filepath.Join(linkDir, "deleted-checkout", "bin", updateLinkName), link)
 
 		if err := cli.UpdateLink(binary, linkDir); err != nil {
 			t.Fatalf("UpdateLink() error = %v", err)

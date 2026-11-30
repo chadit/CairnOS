@@ -11,8 +11,10 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/chadit/CairnOS/internal/agentloop"
 	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/reliability"
+	"github.com/chadit/CairnOS/internal/scheduler"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/workflow"
 	"github.com/chadit/CairnOS/pkg/runner"
@@ -192,32 +194,32 @@ func (r *Recorder) ActionSettled(ctx context.Context, result *store.ActionResult
 	r.recordAction(context.WithoutCancel(ctx), workflowFrom(ctx), result, 0)
 }
 
-// ActionStarted implements engine.Instrumentation: it opens the action's
-// span under the run scope in ctx; the finish func closes the span and
-// feeds the action, token, cost, cache, and retry counters from the
-// terminal row.
-//
-//nolint:spancheck // the span ends inside the returned finish func, which the caller invokes exactly once
-func (r *Recorder) ActionStarted(ctx context.Context, action *workflow.Action) (context.Context, func(*store.ActionResult)) {
+// InAction implements engine.Instrumentation: it runs work inside the
+// action's span under the run scope in ctx, then feeds the action, token,
+// cost, cache, and retry counters from the row work returns.
+func (r *Recorder) InAction(
+	ctx context.Context, action *workflow.Action, work func(context.Context) *store.ActionResult,
+) *store.ActionResult {
 	ctx, span := r.tracer.Start(ctx, spanActionPrefix+action.Name, trace.WithAttributes(
 		attribute.String(keyAction, action.Name),
 		attribute.String(keyRunner, actionRunner(action)),
 	))
+	defer span.End()
 
 	workflowName := workflowFrom(ctx)
 	started := time.Now()
 
-	return ctx, func(result *store.ActionResult) {
-		span.SetAttributes(attribute.String(keyStatus, string(result.Status)))
+	result := work(ctx)
 
-		if result.Error != nil {
-			span.SetStatus(otelcodes.Error, result.Error.Message)
-		}
+	span.SetAttributes(attribute.String(keyStatus, string(result.Status)))
 
-		span.End()
-
-		r.recordAction(context.WithoutCancel(ctx), workflowName, result, time.Since(started))
+	if result.Error != nil {
+		span.SetStatus(otelcodes.Error, result.Error.Message)
 	}
+
+	r.recordAction(context.WithoutCancel(ctx), workflowName, result, time.Since(started))
+
+	return result
 }
 
 // BudgetExceeded implements engine.Instrumentation: it counts one budget
@@ -323,24 +325,24 @@ func (r *Recorder) QueueLeaseReclaimed(ctx context.Context, count int) {
 
 // QueueDepth records the queue-depth snapshot: one gauge sample per state plus
 // the oldest ready item's age, the panels that show backlog building up.
-func (r *Recorder) QueueDepth(ctx context.Context, ready, leased, held, dead int, oldestAgeSeconds float64) {
+func (r *Recorder) QueueDepth(ctx context.Context, stats scheduler.QueueStats) {
 	safe := context.WithoutCancel(ctx)
 
 	for _, sample := range []struct {
 		state string
 		count int
 	}{
-		{"ready", ready},
-		{"leased", leased},
-		{"held", held},
-		{"dead", dead},
+		{"ready", stats.Ready},
+		{"leased", stats.Leased},
+		{"held", stats.Held},
+		{"dead", stats.Dead},
 	} {
 		r.queueDepth.Record(safe, float64(sample.count), metric.WithAttributes(
 			attribute.String(keyState, sample.state),
 		))
 	}
 
-	r.queueOldestAge.Record(safe, oldestAgeSeconds)
+	r.queueOldestAge.Record(safe, stats.OldestReadyAge.Seconds())
 }
 
 // BreakerTransition records one circuit state change. The reliability
@@ -353,30 +355,32 @@ func (r *Recorder) BreakerTransition(ctx context.Context, name string, to reliab
 	))
 }
 
-// CallStarted implements engine.Instrumentation: one runner.call span per
+// InCall implements engine.Instrumentation: one runner.call span per
 // attempt, carrying the attempt index, the breaker state at launch, and
-// the attempt's usage once it finishes.
-//
-//nolint:spancheck // the span ends inside the returned finish func, which the caller invokes exactly once
-func (r *Recorder) CallStarted(ctx context.Context, call *engine.Call) (context.Context, func(runner.Usage, error)) {
+// the attempt's usage once work returns.
+func (r *Recorder) InCall(
+	ctx context.Context, call *engine.Call, work func(context.Context) (runner.Result, error),
+) (runner.Result, error) {
 	ctx, span := r.tracer.Start(ctx, spanRunnerCall, trace.WithAttributes(
 		attribute.String(keyRunner, call.Runner),
 		attribute.String(keyAction, call.Action),
 		attribute.Int(attrAttempt, call.Attempt),
 		attribute.String(attrBreakerState, call.BreakerState),
 	))
+	defer span.End()
 
-	return ctx, func(usage runner.Usage, err error) {
-		endSpan(span, usage, err)
-	}
+	result, err := work(ctx)
+	recordOutcome(span, result.Usage, err)
+
+	return result, err
 }
 
-// DriverCall implements agentloop.Instrumentation: each iteration counts
-// toward cairnos_agent_iterations_total and opens a driver_call child span
-// under the action scope in ctx.
-//
-//nolint:spancheck // the span ends inside the returned finish func, which the caller invokes exactly once
-func (r *Recorder) DriverCall(ctx context.Context, actionName string, iteration int) (context.Context, func(runner.Usage, error)) {
+// InDriverCall implements agentloop.Instrumentation: each iteration counts
+// toward cairnos_agent_iterations_total and runs work inside a driver_call
+// child span under the action scope in ctx.
+func (r *Recorder) InDriverCall(
+	ctx context.Context, actionName string, iteration int, work func(context.Context) (runner.Result, error),
+) (runner.Result, error) {
 	r.agentIterations.Add(ctx, 1, metric.WithAttributes(
 		attribute.String(keyWorkflow, workflowFrom(ctx)),
 		attribute.String(keyAction, actionName),
@@ -386,10 +390,12 @@ func (r *Recorder) DriverCall(ctx context.Context, actionName string, iteration 
 		attribute.String(keyAction, actionName),
 		attribute.Int(attrIteration, iteration),
 	))
+	defer span.End()
 
-	return ctx, func(usage runner.Usage, err error) {
-		endSpan(span, usage, err)
-	}
+	result, err := work(ctx)
+	recordOutcome(span, result.Usage, err)
+
+	return result, err
 }
 
 // ObserveBreakers registers the cairnos_circuit_state gauge over a breaker
@@ -423,12 +429,10 @@ func (r *Recorder) ObserveBreakers(states func() map[string]reliability.State) e
 	return nil
 }
 
-// RunStarted implements engine.Instrumentation: it opens the run's root
-// span and stashes the workflow name for every child hook; the finish func
-// closes the span and feeds the run counters from the terminal record.
-//
-//nolint:spancheck // the span ends inside the returned finish func, which the caller invokes exactly once
-func (r *Recorder) RunStarted(ctx context.Context, run *store.Run) (context.Context, func(*store.Run)) {
+// InRun implements engine.Instrumentation: it runs work inside the run's
+// root span, with the workflow name stashed for every child hook, then feeds
+// the run counters from the record work left terminal.
+func (r *Recorder) InRun(ctx context.Context, run *store.Run, work func(context.Context)) {
 	ctx = context.WithValue(ctx, workflowKey{}, run.WorkflowName)
 
 	ctx, span := r.tracer.Start(ctx, spanRun, trace.WithAttributes(
@@ -436,59 +440,60 @@ func (r *Recorder) RunStarted(ctx context.Context, run *store.Run) (context.Cont
 		attribute.String(attrRunID, run.ID),
 		attribute.String(keyTrigger, run.Trigger),
 	))
+	defer span.End()
 
 	started := time.Now()
 
-	return ctx, func(final *store.Run) {
-		status := string(final.Status)
+	work(ctx)
 
-		span.SetAttributes(attribute.String(keyStatus, status))
+	status := string(run.Status)
 
-		if final.Error != nil {
-			span.SetStatus(otelcodes.Error, final.Error.Message)
-		}
+	span.SetAttributes(attribute.String(keyStatus, status))
 
-		span.End()
-
-		meterCtx := context.WithoutCancel(ctx)
-
-		r.runs.Add(meterCtx, 1, metric.WithAttributes(
-			attribute.String(keyWorkflow, final.WorkflowName),
-			attribute.String(keyStatus, status),
-			attribute.String(keyTrigger, final.Trigger),
-		))
-
-		r.runDuration.Record(meterCtx, time.Since(started).Seconds(), metric.WithAttributes(
-			attribute.String(keyWorkflow, final.WorkflowName),
-			attribute.String(keyStatus, status),
-		))
+	if run.Error != nil {
+		span.SetStatus(otelcodes.Error, run.Error.Message)
 	}
+
+	meterCtx := context.WithoutCancel(ctx)
+
+	r.runs.Add(meterCtx, 1, metric.WithAttributes(
+		attribute.String(keyWorkflow, run.WorkflowName),
+		attribute.String(keyStatus, status),
+		attribute.String(keyTrigger, run.Trigger),
+	))
+
+	r.runDuration.Record(meterCtx, time.Since(started).Seconds(), metric.WithAttributes(
+		attribute.String(keyWorkflow, run.WorkflowName),
+		attribute.String(keyStatus, status),
+	))
 }
 
-// ToolCall implements agentloop.Instrumentation: a tool_call child span
-// under the action scope, counting into cairnos_agent_tool_calls_total by
-// outcome when it finishes.
-//
-//nolint:spancheck // the span ends inside the returned finish func, which the caller invokes exactly once
-func (r *Recorder) ToolCall(ctx context.Context, actionName, tool string) (context.Context, func(runner.Usage, error)) {
+// InToolCall implements agentloop.Instrumentation: it runs work inside a
+// tool_call child span under the action scope, counting into
+// cairnos_agent_tool_calls_total by outcome once work returns.
+func (r *Recorder) InToolCall(
+	ctx context.Context, actionName, tool string, work func(context.Context) agentloop.ToolOutcome,
+) agentloop.ToolOutcome {
 	ctx, span := r.tracer.Start(ctx, spanToolCall, trace.WithAttributes(
 		attribute.String(keyAction, actionName),
 		attribute.String(keyTool, tool),
 	))
+	defer span.End()
 
-	return ctx, func(usage runner.Usage, err error) {
-		endSpan(span, usage, err)
+	outcome := work(ctx)
+	recordOutcome(span, outcome.Usage, outcome.Err)
 
-		status := statusSucceeded
-		if err != nil {
-			status = statusFailed
-		}
-
-		r.agentToolCalls.Add(context.WithoutCancel(ctx), 1, metric.WithAttributes(
-			attribute.String(keyTool, tool),
-			attribute.String(keyStatus, status),
-		))
+	status := statusSucceeded
+	if outcome.Err != nil {
+		status = statusFailed
 	}
+
+	r.agentToolCalls.Add(context.WithoutCancel(ctx), 1, metric.WithAttributes(
+		attribute.String(keyTool, tool),
+		attribute.String(keyStatus, status),
+	))
+
+	return outcome
 }
 
 // MessagingSend counts one outbound send on cairnos_messaging_sends_total,
@@ -637,9 +642,22 @@ func (r *Recorder) recordUsage(ctx context.Context, workflowName string, result 
 	runnerAttr := attribute.String(keyRunner, result.Runner)
 	actionAttr := attribute.String(keyAction, result.ActionName)
 
-	r.addTokens(ctx, runnerAttr, actionAttr, kindInput, usage.InputTokens)
-	r.addTokens(ctx, runnerAttr, actionAttr, kindOutput, usage.OutputTokens)
-	r.addTokens(ctx, runnerAttr, actionAttr, kindCached, usage.CachedTokens)
+	// Zero counts are skipped so runners that report no usage never mint empty
+	// series.
+	for _, tokens := range []struct {
+		kind  string
+		count int64
+	}{
+		{kindInput, usage.InputTokens},
+		{kindOutput, usage.OutputTokens},
+		{kindCached, usage.CachedTokens},
+	} {
+		if tokens.count > 0 {
+			r.tokens.Add(ctx, tokens.count, metric.WithAttributes(
+				runnerAttr, actionAttr, attribute.String(keyKind, tokens.kind),
+			))
+		}
+	}
 
 	if usage.CostUSD > 0 {
 		r.cost.Add(ctx, usage.CostUSD, metric.WithAttributes(
@@ -659,18 +677,6 @@ func (r *Recorder) recordUsage(ctx context.Context, workflowName string, result 
 	}
 }
 
-// addTokens counts one token kind, skipping zeros so runners that report
-// no usage never mint empty series.
-func (r *Recorder) addTokens(ctx context.Context, runnerAttr, actionAttr attribute.KeyValue, kind string, count int64) {
-	if count <= 0 {
-		return
-	}
-
-	r.tokens.Add(ctx, count, metric.WithAttributes(
-		runnerAttr, actionAttr, attribute.String(keyKind, kind),
-	))
-}
-
 // actionRunner names what executes the action: the runner for task
 // actions, the driver for agent ones, mirroring the engine's persisted
 // Runner column so spans and rows agree.
@@ -682,9 +688,9 @@ func actionRunner(action *workflow.Action) string {
 	return action.Runner
 }
 
-// endSpan stamps the usage attributes and outcome onto a finishing span;
-// every call-level span carries tokens, cost, and latency.
-func endSpan(span trace.Span, usage runner.Usage, err error) {
+// recordOutcome stamps the usage attributes and outcome onto a call-level
+// span before it ends; every one carries tokens, cost, and latency.
+func recordOutcome(span trace.Span, usage runner.Usage, err error) {
 	span.SetAttributes(
 		attribute.Int64(attrInputTokens, usage.InputTokens),
 		attribute.Int64(attrOutputTokens, usage.OutputTokens),
@@ -696,8 +702,6 @@ func endSpan(span trace.Span, usage runner.Usage, err error) {
 	if err != nil {
 		span.SetStatus(otelcodes.Error, err.Error())
 	}
-
-	span.End()
 }
 
 // newInstrument builds one instrument through create, parking any failure on

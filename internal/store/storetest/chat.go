@@ -36,9 +36,26 @@ const (
 	chatSearchOperators = `"hello" OR else`
 )
 
+// ChatSuite binds the chat session, message, and search cases to openFn.
+func ChatSuite[S store.ChatStore](openFn OpenFunc[S]) Suite {
+	return bind(suiteChat, openFn, []conformanceCase[S]{
+		{name: "ChatSessionRoundTrip", run: testChatSessionRoundTrip},
+		{name: "ChatSessionSeedsSystemRole", run: testChatSessionSeedsSystemRole},
+		{name: "ChatSessionNotFound", run: testChatSessionNotFound},
+		{name: "ChatSessionListNewestFirst", run: testChatSessionListNewestFirst},
+		{name: "ChatSessionIsolatesByWorkspace", run: testChatSessionIsolatesByWorkspace},
+		{name: "ChatSearchRanksBestMatchFirst", run: testChatSearchRanksBestMatchFirst},
+		{name: "ChatSearchFiltersBySession", run: testChatSearchFiltersBySession},
+		{name: "ChatSearchLimitsResults", run: testChatSearchLimitsResults},
+		{name: "ChatSearchIsolatesByWorkspace", run: testChatSearchIsolatesByWorkspace},
+		{name: "ChatSearchTreatsQuerySyntaxLiterally", run: testChatSearchTreatsQuerySyntaxLiterally},
+		{name: "ChatSearchEmptyTextReturnsNothing", run: testChatSearchEmptyTextReturnsNothing},
+	})
+}
+
 // testChatSessionRoundTrip proves a session and its ordered messages persist
 // and read back, the conversation-context-persisted contract chat rests on.
-func testChatSessionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSessionRoundTrip[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -74,9 +91,9 @@ func testChatSessionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 		t.Errorf("created_at = %v, want %v", got.CreatedAt, created)
 	}
 
-	appendMessage(t, db, sessionID, store.ChatRoleUser, chatHello)
-	appendMessage(t, db, sessionID, store.ChatRoleAssistant, chatReply)
-	appendMessage(t, db, sessionID, store.ChatRoleUser, chatFollowUp)
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleUser, Content: chatHello})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleAssistant, Content: chatReply})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleUser, Content: chatFollowUp})
 
 	messages, err := db.ListMessages(ctx, sessionID)
 	if err != nil {
@@ -110,7 +127,7 @@ func testChatSessionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 // the OpenAI-compatible adapter seeds when a client sends a `system` message.
 // The role column is a plain string, so this is the store proving it accepts
 // the value with no schema change.
-func testChatSessionSeedsSystemRole[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSessionSeedsSystemRole[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -118,11 +135,11 @@ func testChatSessionSeedsSystemRole[S store.Store](t *testing.T, openFn OpenFunc
 	created := time.Date(2026, 6, 13, 9, 0, 0, microFixtureNS, time.UTC)
 
 	sessionID := store.NewID()
-	seedSession(t, db, sessionID, personalityAssistant, created)
+	seedSession(t, db, &store.ChatSession{ID: sessionID, Personality: personalityAssistant, CreatedAt: created})
 
-	appendMessage(t, db, sessionID, store.ChatRoleSystem, chatSystemFraming)
-	appendMessage(t, db, sessionID, store.ChatRoleUser, chatHello)
-	appendMessage(t, db, sessionID, store.ChatRoleAssistant, chatReply)
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleSystem, Content: chatSystemFraming})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleUser, Content: chatHello})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleAssistant, Content: chatReply})
 
 	messages, err := db.ListMessages(ctx, sessionID)
 	if err != nil {
@@ -150,7 +167,7 @@ func testChatSessionSeedsSystemRole[S store.Store](t *testing.T, openFn OpenFunc
 // testChatSessionNotFound proves GetSession and AppendMessage report the
 // not-found sentinel for an unknown session, so callers classify it instead
 // of seeing a silent empty answer.
-func testChatSessionNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSessionNotFound[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -173,7 +190,7 @@ func testChatSessionNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 // testChatSessionListNewestFirst proves ListSessions orders by updated_at,
 // not creation, so appending to an older session floats it to the top: the
 // "most recent conversation first" behavior a session picker needs.
-func testChatSessionListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSessionListNewestFirst[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -183,14 +200,14 @@ func testChatSessionListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc
 	older := store.NewID()
 	newer := store.NewID()
 
-	seedSession(t, db, older, personalityAssistant, base)
-	seedSession(t, db, newer, personalityOps, base.Add(time.Hour))
+	seedSession(t, db, &store.ChatSession{ID: older, Personality: personalityAssistant, CreatedAt: base})
+	seedSession(t, db, &store.ChatSession{ID: newer, Personality: personalityOps, CreatedAt: base.Add(time.Hour)})
 
 	// Touch the older session after the newer one was created; its updated_at
 	// jumps ahead, so it must now list first.
-	appendMessage(t, db, older, store.ChatRoleUser, chatHello)
+	appendMessage(t, db, &store.ChatMessage{SessionID: older, Role: store.ChatRoleUser, Content: chatHello})
 
-	sessions, err := db.ListSessions(ctx, store.ChatSessionFilter{})
+	sessions, err := db.ListSessions(ctx, 0)
 	if err != nil {
 		t.Fatalf("list sessions: %v", err)
 	}
@@ -203,7 +220,7 @@ func testChatSessionListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc
 		t.Errorf("first session = %s, want %s: a touched session sorts newest by updated_at", sessions[0].ID, older)
 	}
 
-	limited, err := db.ListSessions(ctx, store.ChatSessionFilter{Limit: 1})
+	limited, err := db.ListSessions(ctx, 1)
 	if err != nil {
 		t.Fatalf("list sessions with limit: %v", err)
 	}
@@ -215,7 +232,7 @@ func testChatSessionListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc
 
 // testChatSessionIsolatesByWorkspace proves a session created in one workspace
 // is invisible to another, the tenancy boundary every chat read honors.
-func testChatSessionIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSessionIsolatesByWorkspace[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -227,10 +244,10 @@ func testChatSessionIsolatesByWorkspace[S store.Store](t *testing.T, openFn Open
 	acmeSession := store.NewID()
 	globexSession := store.NewID()
 
-	createSessionIn(t, db, acmeCtx, acmeSession, base)
-	createSessionIn(t, db, globexCtx, globexSession, base.Add(time.Hour))
+	createSessionIn(acmeCtx, t, db, acmeSession, base)
+	createSessionIn(globexCtx, t, db, globexSession, base.Add(time.Hour))
 
-	acmeSessions, err := db.ListSessions(acmeCtx, store.ChatSessionFilter{})
+	acmeSessions, err := db.ListSessions(acmeCtx, 0)
 	if err != nil {
 		t.Fatalf("list acme sessions: %v", err)
 	}
@@ -259,7 +276,7 @@ func testChatSessionIsolatesByWorkspace[S store.Store](t *testing.T, openFn Open
 // messages content-intact, best match first, with equal-relevance ties broken
 // on (session_id, seq) so the order is stable across runs. bm25 and ts_rank
 // disagree on scores, so ordering is only asserted where both rankers agree.
-func testChatSearchRanksBestMatchFirst[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSearchRanksBestMatchFirst[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -286,7 +303,7 @@ func testChatSearchRanksBestMatchFirst[S store.Store](t *testing.T, openFn OpenF
 // testChatSearchFiltersBySession proves the SessionID filter narrows hits to
 // one session, and that naming a missing session matches nothing rather than
 // reporting not-found: it is a filter, not a lookup.
-func testChatSearchFiltersBySession[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSearchFiltersBySession[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -311,8 +328,8 @@ func testChatSearchFiltersBySession[S store.Store](t *testing.T, openFn OpenFunc
 
 // testChatSearchLimitsResults proves Limit caps the hit count from the top of
 // the ranking while zero returns everything, the same contract as
-// ChatSessionFilter.Limit.
-func testChatSearchLimitsResults[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+// ListSessions' limit.
+func testChatSearchLimitsResults[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -343,7 +360,7 @@ func testChatSearchLimitsResults[S store.Store](t *testing.T, openFn OpenFunc[S]
 // testChatSearchIsolatesByWorkspace proves a search from one workspace never
 // sees another's messages, even when both hold the same matching content: the
 // tenancy boundary every chat read honors.
-func testChatSearchIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSearchIsolatesByWorkspace[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -355,11 +372,11 @@ func testChatSearchIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenF
 	acmeSession := store.NewID()
 	globexSession := store.NewID()
 
-	createSessionIn(t, db, acmeCtx, acmeSession, base)
-	createSessionIn(t, db, globexCtx, globexSession, base)
+	createSessionIn(acmeCtx, t, db, acmeSession, base)
+	createSessionIn(globexCtx, t, db, globexSession, base)
 
-	appendMessageIn(t, db, acmeCtx, acmeSession)
-	appendMessageIn(t, db, globexCtx, globexSession)
+	appendMessageIn(acmeCtx, t, db, acmeSession)
+	appendMessageIn(globexCtx, t, db, globexSession)
 
 	acmeHits, err := db.SearchMessages(acmeCtx, store.ChatSearchQuery{Text: chatSearchTerm})
 	if err != nil {
@@ -380,17 +397,17 @@ func testChatSearchIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenF
 // an OR matches literally instead of smuggling FTS operators in. If the OR
 // reached FTS5 as an operator, the decoy message (which only shares the last
 // word) would come back too.
-func testChatSearchTreatsQuerySyntaxLiterally[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSearchTreatsQuerySyntaxLiterally[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	base := time.Date(2026, 6, 12, 8, 0, 0, 0, time.UTC)
 
 	sessionID := store.NewID()
-	seedSession(t, db, sessionID, personalityAssistant, base)
+	seedSession(t, db, &store.ChatSession{ID: sessionID, Personality: personalityAssistant, CreatedAt: base})
 
-	appendMessage(t, db, sessionID, store.ChatRoleUser, chatSearchQuoted)
-	appendMessage(t, db, sessionID, store.ChatRoleUser, chatSearchDecoy)
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleUser, Content: chatSearchQuoted})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleUser, Content: chatSearchDecoy})
 
 	hits, err := db.SearchMessages(t.Context(), store.ChatSearchQuery{Text: chatSearchOperators})
 	if err != nil {
@@ -403,15 +420,15 @@ func testChatSearchTreatsQuerySyntaxLiterally[S store.Store](t *testing.T, openF
 // testChatSearchEmptyTextReturnsNothing proves an empty or blank query
 // returns no rows and no error at the store. Rejecting it loudly is the API
 // layer's job; the store just stays quiet.
-func testChatSearchEmptyTextReturnsNothing[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testChatSearchEmptyTextReturnsNothing[S store.ChatStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	base := time.Date(2026, 6, 12, 8, 0, 0, 0, time.UTC)
 
 	sessionID := store.NewID()
-	seedSession(t, db, sessionID, personalityAssistant, base)
-	appendMessage(t, db, sessionID, store.ChatRoleUser, chatSearchWeak)
+	seedSession(t, db, &store.ChatSession{ID: sessionID, Personality: personalityAssistant, CreatedAt: base})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionID, Role: store.ChatRoleUser, Content: chatSearchWeak})
 
 	for _, text := range []string{"", "   "} {
 		hits, err := db.SearchMessages(t.Context(), store.ChatSearchQuery{Text: text})
@@ -430,7 +447,7 @@ func testChatSearchEmptyTextReturnsNothing[S store.Store](t *testing.T, openFn O
 // byte-identical to A's weak match. It returns the session ids in creation
 // order, which is also lexicographic order (ULIDs are monotonic), so callers
 // can assert the (session_id, seq) tie-break.
-func seedChatSearchCorpus(t *testing.T, db store.Store) (string, string) {
+func seedChatSearchCorpus(t *testing.T, db store.ChatStore) (string, string) {
 	t.Helper()
 
 	base := time.Date(2026, 6, 12, 9, 0, 0, 0, time.UTC)
@@ -438,13 +455,13 @@ func seedChatSearchCorpus(t *testing.T, db store.Store) (string, string) {
 	sessionA := store.NewID()
 	sessionB := store.NewID()
 
-	seedSession(t, db, sessionA, personalityAssistant, base)
-	seedSession(t, db, sessionB, personalityAssistant, base)
+	seedSession(t, db, &store.ChatSession{ID: sessionA, Personality: personalityAssistant, CreatedAt: base})
+	seedSession(t, db, &store.ChatSession{ID: sessionB, Personality: personalityAssistant, CreatedAt: base})
 
-	appendMessage(t, db, sessionA, store.ChatRoleUser, chatSearchWeak)
-	appendMessage(t, db, sessionA, store.ChatRoleAssistant, chatSearchStrong)
-	appendMessage(t, db, sessionA, store.ChatRoleUser, chatSearchMiss)
-	appendMessage(t, db, sessionB, store.ChatRoleUser, chatSearchWeak)
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionA, Role: store.ChatRoleUser, Content: chatSearchWeak})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionA, Role: store.ChatRoleAssistant, Content: chatSearchStrong})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionA, Role: store.ChatRoleUser, Content: chatSearchMiss})
+	appendMessage(t, db, &store.ChatMessage{SessionID: sessionB, Role: store.ChatRoleUser, Content: chatSearchWeak})
 
 	return sessionA, sessionB
 }
@@ -487,9 +504,7 @@ func chatHitIDs(messages []*store.ChatMessage) []string {
 
 // appendMessageIn records the weak-match user message through the workspace
 // ctx carries, so the isolation case's messages land in the right tenant.
-//
-//nolint:revive // t leads every helper here for the t.Fatalf calls; ctx follows to carry the workspace
-func appendMessageIn(t *testing.T, db store.Store, ctx context.Context, sessionID string) {
+func appendMessageIn(ctx context.Context, t *testing.T, db store.ChatMessageStore, sessionID string) {
 	t.Helper()
 
 	err := db.AppendMessage(ctx, &store.ChatMessage{
@@ -504,41 +519,30 @@ func appendMessageIn(t *testing.T, db store.Store, ctx context.Context, sessionI
 
 // appendMessage records one message and asserts it persisted, so the cases
 // stay focused on ordering and content rather than error plumbing.
-func appendMessage(t *testing.T, db store.Store, sessionID, role, content string) {
+func appendMessage(t *testing.T, db store.ChatMessageStore, msg *store.ChatMessage) {
 	t.Helper()
 
-	err := db.AppendMessage(t.Context(), &store.ChatMessage{
-		SessionID: sessionID,
-		Role:      role,
-		Content:   content,
-	})
-	if err != nil {
-		t.Fatalf("append message to %s: %v", sessionID, err)
+	if err := db.AppendMessage(t.Context(), msg); err != nil {
+		t.Fatalf("append message to %s: %v", msg.SessionID, err)
 	}
 }
 
-// seedSession stages one session with the given id, personality, and creation
-// time in the default workspace.
-func seedSession(t *testing.T, db store.Store, id, personality string, created time.Time) {
+// seedSession stages session in the default workspace, last updated when it was
+// created.
+func seedSession(t *testing.T, db store.ChatSessionStore, session *store.ChatSession) {
 	t.Helper()
 
-	err := db.CreateSession(t.Context(), &store.ChatSession{
-		ID:          id,
-		Personality: personality,
-		CreatedAt:   created,
-		UpdatedAt:   created,
-	})
-	if err != nil {
-		t.Fatalf("seed session %s: %v", id, err)
+	session.UpdatedAt = session.CreatedAt
+
+	if err := db.CreateSession(t.Context(), session); err != nil {
+		t.Fatalf("seed session %s: %v", session.ID, err)
 	}
 }
 
 // createSessionIn stages one session in the workspace ctx carries, stamping
 // WorkspaceID the way the chat service does, so the isolation reads find the
 // row in the right tenant.
-//
-//nolint:revive // t leads every helper here for the t.Fatalf calls; ctx follows to carry the workspace
-func createSessionIn(t *testing.T, db store.Store, ctx context.Context, id string, created time.Time) {
+func createSessionIn(ctx context.Context, t *testing.T, db store.ChatSessionStore, id string, created time.Time) {
 	t.Helper()
 
 	err := db.CreateSession(ctx, &store.ChatSession{

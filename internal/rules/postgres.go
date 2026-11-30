@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // pgRulesSchema mirrors the sqlite rules table with the same composite primary
@@ -74,7 +76,7 @@ func (s *Postgres) PutRule(ctx context.Context, rule *Rule) error {
 		 VALUES ($1, $2, $3, $4, $5, $6)
 		 ON CONFLICT(workspace_id, language, project, key) DO UPDATE SET
 		     value = excluded.value, description = excluded.description`,
-		workspaceFromContext(ctx), rule.Language, rule.Project, rule.Key, rule.Value, rule.Description)
+		store.WorkspaceFromContext(ctx), rule.Language, rule.Project, rule.Key, rule.Value, rule.Description)
 	if err != nil {
 		return fmt.Errorf("put rule %s/%s/%s: %w", rule.Language, rule.Project, rule.Key, err)
 	}
@@ -86,7 +88,7 @@ func (s *Postgres) PutRule(ctx context.Context, rule *Rule) error {
 // to the sqlite backend: defaults plus project overrides, ErrUnknownLanguage
 // when the language has no rows.
 func (s *Postgres) GetRules(ctx context.Context, language, project string) (RuleSet, error) {
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
 	defaults, err := s.rulesFor(ctx, workspace, language, "")
 	if err != nil {
@@ -102,7 +104,7 @@ func (s *Postgres) GetRules(ctx context.Context, language, project string) (Rule
 		return RuleSet{}, fmt.Errorf("%w: %s", ErrUnknownLanguage, language)
 	}
 
-	return Merge(language, project, defaults, overrides), nil
+	return RuleSet{Language: language, Project: project, Rules: Merge(defaults, overrides)}, nil
 }
 
 // ListLanguages returns the distinct languages with at least one rule in the
@@ -110,7 +112,7 @@ func (s *Postgres) GetRules(ctx context.Context, language, project string) (Rule
 func (s *Postgres) ListLanguages(ctx context.Context) ([]string, error) {
 	rows, err := s.pool.Query(ctx,
 		"SELECT DISTINCT language FROM language_rules WHERE workspace_id = $1 ORDER BY language",
-		workspaceFromContext(ctx))
+		store.WorkspaceFromContext(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list languages: %w", err)
 	}
@@ -126,7 +128,7 @@ func (s *Postgres) ListRules(ctx context.Context, language string) ([]Rule, erro
 		"SELECT "+ruleColumns+` FROM language_rules
 		 WHERE workspace_id = $1 AND language = $2
 		 ORDER BY project, key`,
-		workspaceFromContext(ctx), language)
+		store.WorkspaceFromContext(ctx), language)
 	if err != nil {
 		return nil, fmt.Errorf("list rules for %s: %w", language, err)
 	}
@@ -169,7 +171,7 @@ func scanPGRule(row rowScanner) (Rule, error) {
 
 	err := row.Scan(&rule.Language, &rule.Project, &rule.Key, &rule.Value, &rule.Description)
 	if err != nil {
-		return Rule{}, err //nolint:wrapcheck // callers wrap with their operation
+		return Rule{}, fmt.Errorf("scan rule: %w", err)
 	}
 
 	return rule, nil
@@ -189,7 +191,7 @@ func collectPGRules(rows pgx.Rows) ([]Rule, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan rules: %w", err)
 	}
 
 	return out, nil
@@ -210,7 +212,7 @@ func collectPGStrings(rows pgx.Rows) ([]string, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan values: %w", err)
 	}
 
 	return out, nil

@@ -219,7 +219,7 @@ func (s *Postgres) MaxIssuedExp(ctx context.Context, sub string) (time.Time, boo
 // DenyToken denylists one token id until the given time. Re-denying extends
 // the window rather than failing, so revoking twice is harmless.
 func (s *Postgres) DenyToken(ctx context.Context, jti string, until time.Time) error {
-	return s.deny(ctx, denyKindJTI, jti, until, time.Time{})
+	return s.deny(ctx, &denial{kind: denyKindJTI, value: jti, until: until})
 }
 
 // DenyKeySince records the revoked-at instant for one key's deny-by-sub
@@ -227,7 +227,7 @@ func (s *Postgres) DenyToken(ctx context.Context, jti string, until time.Time) e
 // until bounds when the row may be pruned. A re-revocation keeps
 // the later expiry and the later revoked-at, so it never narrows the deny.
 func (s *Postgres) DenyKeySince(ctx context.Context, keyID string, revokedAt, until time.Time) error {
-	return s.deny(ctx, denyKindSub, keyID, until, revokedAt)
+	return s.deny(ctx, &denial{kind: denyKindSub, value: keyID, until: until, revokedAt: revokedAt})
 }
 
 // RemoveKeyDenials deletes one key's deny-by-sub rows. Re-enabling a key
@@ -248,7 +248,7 @@ func (s *Postgres) RemoveKeyDenials(ctx context.Context, keyID string) error {
 // minted at or before its revoked-at instant, so fresh tokens of a
 // key-revoked subject still pass. Both lookups hit the primary key
 // index.
-func (s *Postgres) IsDenied(ctx context.Context, jti, sub string, iat, now time.Time) (bool, error) {
+func (s *Postgres) IsDenied(ctx context.Context, query DenyQuery, now time.Time) (bool, error) {
 	var count int
 
 	err := s.pool.QueryRow(ctx,
@@ -257,8 +257,8 @@ func (s *Postgres) IsDenied(ctx context.Context, jti, sub string, iat, now time.
 		   AND ( (kind = $2 AND value = $3)
 		      OR (kind = $4 AND value = $5 AND revoked_at >= $6) )`,
 		now.UTC(),
-		denyKindJTI, jti,
-		denyKindSub, sub, iat.UTC()).Scan(&count)
+		denyKindJTI, query.JTI,
+		denyKindSub, query.Subject, query.IssuedAt.UTC()).Scan(&count)
 	if err != nil {
 		return false, fmt.Errorf("check denylist: %w", err)
 	}
@@ -290,16 +290,16 @@ func (s *Postgres) PruneDenylist(ctx context.Context, now time.Time) (int, error
 // the window. GREATEST over the two timestamptz values is the Postgres
 // analog of the sqlite backend's MAX. created_at records when the revocation
 // landed, for audit only; no logic reads it.
-func (s *Postgres) deny(ctx context.Context, kind, value string, until, revokedAt time.Time) error {
+func (s *Postgres) deny(ctx context.Context, row *denial) error {
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO auth_denylist (kind, value, expires_at, revoked_at, created_at)
 		 VALUES ($1, $2, $3, $4, $5)
 		 ON CONFLICT (kind, value) DO UPDATE SET
 		   expires_at = GREATEST(auth_denylist.expires_at, EXCLUDED.expires_at),
 		   revoked_at = GREATEST(auth_denylist.revoked_at, EXCLUDED.revoked_at)`,
-		kind, value, until.UTC(), revokedAt.UTC(), time.Now().UTC())
+		row.kind, row.value, row.until.UTC(), row.revokedAt.UTC(), time.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("deny %s %s: %w", kind, value, err)
+		return fmt.Errorf("deny %s %s: %w", row.kind, row.value, err)
 	}
 
 	return nil
@@ -317,7 +317,7 @@ func scanPGKey(row scanner) (*Key, error) {
 
 	err := row.Scan(&key.ID, &key.Label, &scopes, &key.Workspace, &key.Hash, &key.Enabled, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with the query's identity, including the pgx.ErrNoRows translation
+		return nil, fmt.Errorf("scan key: %w", err)
 	}
 
 	if err := json.Unmarshal(scopes, &key.Scopes); err != nil {

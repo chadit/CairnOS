@@ -11,6 +11,8 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // tokenShift estimates tokens from bytes: divide by 4 via shift. A crude
@@ -125,7 +127,7 @@ func (s *SQLite) Add(ctx context.Context, entry *Entry) (string, error) {
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO memory_entries (id, workspace_id, scope, content, importance, tags_json, token_cost, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, workspaceFromContext(ctx), entry.Scope, entry.Content, entry.Importance, tags,
+		id, store.WorkspaceFromContext(ctx), entry.Scope, entry.Content, entry.Importance, tags,
 		costOrEstimate(entry.TokenCost, entry.Content), storedTime(createdAt), storedTime(updatedAt))
 	if err != nil {
 		return "", fmt.Errorf("insert memory entry %s: %w", id, err)
@@ -139,7 +141,7 @@ func (s *SQLite) Add(ctx context.Context, entry *Entry) (string, error) {
 func (s *SQLite) Get(ctx context.Context, id string) (Entry, error) {
 	row := s.db.QueryRowContext(ctx,
 		"SELECT "+entryColumns+" FROM memory_entries WHERE id = ? AND workspace_id = ?",
-		id, workspaceFromContext(ctx))
+		id, store.WorkspaceFromContext(ctx))
 
 	entry, err := scanEntry(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -167,7 +169,7 @@ func (s *SQLite) Replace(ctx context.Context, id string, entry *Entry) error {
 		 SET scope = ?, content = ?, importance = ?, tags_json = ?, token_cost = ?, updated_at = ?
 		 WHERE id = ? AND workspace_id = ?`,
 		entry.Scope, entry.Content, entry.Importance, tags,
-		costOrEstimate(entry.TokenCost, entry.Content), storedTime(time.Now()), id, workspaceFromContext(ctx))
+		costOrEstimate(entry.TokenCost, entry.Content), storedTime(time.Now()), id, store.WorkspaceFromContext(ctx))
 	if err != nil {
 		return fmt.Errorf("replace memory entry %s: %w", id, err)
 	}
@@ -181,7 +183,7 @@ func (s *SQLite) Replace(ctx context.Context, id string, entry *Entry) error {
 func (s *SQLite) Delete(ctx context.Context, id string) error {
 	result, err := s.db.ExecContext(ctx,
 		"DELETE FROM memory_entries WHERE id = ? AND workspace_id = ?",
-		id, workspaceFromContext(ctx))
+		id, store.WorkspaceFromContext(ctx))
 	if err != nil {
 		return fmt.Errorf("delete memory entry %s: %w", id, err)
 	}
@@ -234,7 +236,7 @@ func (s *SQLite) Search(ctx context.Context, query Query) (SearchResult, error) 
 		 WHERE memory_fts MATCH ? AND m.workspace_id = ? AND (? = '' OR m.scope = ?)
 		 ORDER BY bm25(memory_fts), m.id
 		 LIMIT ?`,
-		match, workspaceFromContext(ctx), query.Scope, query.Scope, limitOrAll(query.Limit))
+		match, store.WorkspaceFromContext(ctx), query.Scope, query.Scope, limitOrAll(query.Limit))
 	if err != nil {
 		return SearchResult{}, fmt.Errorf("search memory: %w", err)
 	}
@@ -262,7 +264,7 @@ func (s *SQLite) Load(ctx context.Context, scope string, tokenBudget int) ([]Ent
 		"SELECT "+entryColumns+` FROM memory_entries
 		 WHERE workspace_id = ? AND scope = ?
 		 ORDER BY importance DESC, created_at ASC, id ASC`,
-		workspaceFromContext(ctx), scope)
+		store.WorkspaceFromContext(ctx), scope)
 	if err != nil {
 		return nil, fmt.Errorf("load memory scope %q: %w", scope, err)
 	}
@@ -298,7 +300,7 @@ func (s *SQLite) List(ctx context.Context, scope string) ([]Entry, error) {
 		"SELECT "+entryColumns+` FROM memory_entries
 		 WHERE workspace_id = ? AND (? = '' OR scope = ?)
 		 ORDER BY created_at ASC, id ASC`,
-		workspaceFromContext(ctx), scope, scope)
+		store.WorkspaceFromContext(ctx), scope, scope)
 	if err != nil {
 		return nil, fmt.Errorf("list memory entries: %w", err)
 	}
@@ -320,7 +322,7 @@ func (s *SQLite) listByImportance(ctx context.Context, scope string, limit int) 
 		 WHERE workspace_id = ? AND (? = '' OR scope = ?)
 		 ORDER BY importance DESC, created_at ASC, id ASC
 		 LIMIT ?`,
-		workspaceFromContext(ctx), scope, scope, limitOrAll(limit))
+		store.WorkspaceFromContext(ctx), scope, scope, limitOrAll(limit))
 	if err != nil {
 		return nil, fmt.Errorf("list memory scope %q: %w", scope, err)
 	}
@@ -424,7 +426,7 @@ func scanEntry(row rowScanner) (Entry, error) {
 	err := row.Scan(&entry.ID, &entry.Scope, &entry.Content, &entry.Importance,
 		&tags, &entry.TokenCost, &createdAt, &updatedAt)
 	if err != nil {
-		return Entry{}, err //nolint:wrapcheck // callers wrap with their operation and id
+		return Entry{}, fmt.Errorf("scan memory entry: %w", err)
 	}
 
 	if err := json.Unmarshal([]byte(tags), &entry.Tags); err != nil {
@@ -451,7 +453,7 @@ func collectEntries(rows *sql.Rows) ([]Entry, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan memory entries: %w", err)
 	}
 
 	return entries, nil

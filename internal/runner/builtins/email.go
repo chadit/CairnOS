@@ -115,7 +115,7 @@ func (*Email) Name() string {
 // params must carry string to and body values (subject optional).
 func (e *Email) Validate(task *runner.Task) error {
 	if e.host == "" || e.from == "" {
-		return taskError(runner.ClassPermanent, EmailName+".not_configured",
+		return permanentError(EmailName+".not_configured",
 			"runner config must set host and from")
 	}
 
@@ -143,7 +143,7 @@ func (e *Email) Execute(ctx context.Context, task *runner.Task) (runner.Result, 
 	// Line breaks in header values would let a workflow param smuggle extra
 	// headers (Bcc, a second To) into the message.
 	if strings.ContainsAny(recipient+subject, crlf) {
-		return runner.Result{}, taskError(runner.ClassPermanent, EmailName+".bad_params",
+		return runner.Result{}, permanentError(EmailName+".bad_params",
 			"to and subject must not contain line breaks")
 	}
 
@@ -193,7 +193,7 @@ func (e *Email) send(ctx context.Context, recipient, subject, body string) error
 		return err
 	}
 
-	if err := submitMessage(client, e.from, recipient, composeMessage(e.from, recipient, subject, body)); err != nil {
+	if err := submitMessage(client, mailMessage{from: e.from, to: recipient, subject: subject, body: body}); err != nil {
 		return err
 	}
 
@@ -236,18 +236,27 @@ func (e *Email) handshake(client *smtp.Client) error {
 	return nil
 }
 
+// mailMessage is the one message a send delivers. Execute already rejected
+// line breaks in the header values.
+type mailMessage struct {
+	from    string
+	to      string
+	subject string
+	body    string
+}
+
 // submitMessage runs the MAIL/RCPT/DATA sequence. Addressing rejections are
 // permanent; an interrupted DATA exchange is transient because the
 // connection, not the message, failed.
-func submitMessage(client *smtp.Client, from, recipient string, message []byte) error {
-	if err := client.Mail(from); err != nil {
+func submitMessage(client *smtp.Client, msg mailMessage) error {
+	if err := client.Mail(msg.from); err != nil {
 		return &runner.Error{
 			Class: runner.ClassPermanent, Code: codeEmailAddress,
 			Message: "sender rejected: " + err.Error(), Cause: err,
 		}
 	}
 
-	if err := client.Rcpt(recipient); err != nil {
+	if err := client.Rcpt(msg.to); err != nil {
 		return &runner.Error{
 			Class: runner.ClassPermanent, Code: codeEmailAddress,
 			Message: "recipient rejected: " + err.Error(), Cause: err,
@@ -262,7 +271,7 @@ func submitMessage(client *smtp.Client, from, recipient string, message []byte) 
 		}
 	}
 
-	if _, err := writer.Write(message); err != nil {
+	if _, err := writer.Write(msg.compose()); err != nil {
 		_ = writer.Close()
 
 		return &runner.Error{
@@ -281,28 +290,27 @@ func submitMessage(client *smtp.Client, from, recipient string, message []byte) 
 	return nil
 }
 
-// composeMessage assembles a minimal RFC 5322 message. Execute already
-// rejected line breaks in the header values.
-func composeMessage(from, recipient, subject, body string) []byte {
+// compose assembles a minimal RFC 5322 message.
+func (m mailMessage) compose() []byte {
 	var msg strings.Builder
 
-	msg.Grow(len(from) + len(recipient) + len(subject) + len(body) + headerOverhead)
+	msg.Grow(len(m.from) + len(m.to) + len(m.subject) + len(m.body) + headerOverhead)
 
 	msg.WriteString("From: ")
-	msg.WriteString(from)
+	msg.WriteString(m.from)
 	msg.WriteString(crlf)
 	msg.WriteString("To: ")
-	msg.WriteString(recipient)
+	msg.WriteString(m.to)
 	msg.WriteString(crlf)
 
-	if subject != "" {
+	if m.subject != "" {
 		msg.WriteString("Subject: ")
-		msg.WriteString(subject)
+		msg.WriteString(m.subject)
 		msg.WriteString(crlf)
 	}
 
 	msg.WriteString(crlf)
-	msg.WriteString(body)
+	msg.WriteString(m.body)
 	msg.WriteString(crlf)
 
 	return []byte(msg.String())

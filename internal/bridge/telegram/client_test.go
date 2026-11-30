@@ -44,7 +44,7 @@ func newBotServer(t *testing.T) (*botServer, *telegram.Client) {
 	bs := &botServer{}
 	tripper := nettest.Transport(http.HandlerFunc(bs.handle))
 
-	return bs, telegram.NewClientOver(testToken, botHost, time.Second, time.Second, tripper)
+	return bs, telegram.NewClientOver(telegram.ClientConfig{Token: testToken, BaseURL: botHost, SendTimeout: time.Second, PollTimeout: time.Second}, tripper)
 }
 
 // setUpdates scripts the batch the next getUpdates returns.
@@ -113,7 +113,7 @@ func writeEnvelope(writer http.ResponseWriter, result any) {
 func TestClientRedactsTokenOnConnectionFailure(t *testing.T) {
 	t.Parallel()
 
-	bot := telegram.NewClientOver(testToken, botHost, time.Second, time.Second, nettest.Unreachable(errDialRefused))
+	bot := telegram.NewClientOver(telegram.ClientConfig{Token: testToken, BaseURL: botHost, SendTimeout: time.Second, PollTimeout: time.Second}, nettest.Unreachable(errDialRefused))
 
 	_, err := bot.GetUpdates(t.Context(), 0, 1)
 	if err == nil {
@@ -142,7 +142,7 @@ func TestClientRedactsTokenInAPIError(t *testing.T) {
 		}
 	})
 
-	bot := telegram.NewClientOver(testToken, botHost, time.Second, time.Second,
+	bot := telegram.NewClientOver(telegram.ClientConfig{Token: testToken, BaseURL: botHost, SendTimeout: time.Second, PollTimeout: time.Second},
 		nettest.Transport(refuser))
 
 	_, err := bot.GetUpdates(t.Context(), 0, 1)

@@ -3,17 +3,17 @@ package cli
 import (
 	"context"
 	"flag"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"text/tabwriter"
 	"time"
 
-	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/tuning"
 	"github.com/chadit/CairnOS/internal/workflow"
-	"github.com/chadit/CairnOS/pkg/runner"
 )
 
 const suggestionsUsage = "usage: cairnos suggestions <scan|list|approve|reject|apply|revert> [flags]\n"
@@ -36,9 +36,9 @@ func (a *App) cmdSuggestions(ctx context.Context, args []string) int {
 	case subcmdList:
 		return a.cmdSuggestionsList(ctx, args[1:])
 	case subcmdApprove:
-		return a.cmdSuggestionsApprove(ctx, args[1:])
+		return a.reviewSuggestion(ctx, "suggestions approve", store.SuggestionApproved, args[1:])
 	case "reject":
-		return a.cmdSuggestionsReject(ctx, args[1:])
+		return a.reviewSuggestion(ctx, "suggestions reject", store.SuggestionRejected, args[1:])
 	case "apply":
 		return a.cmdSuggestionsApply(ctx, args[1:])
 	case "revert":
@@ -61,7 +61,7 @@ func (a *App) cmdSuggestionsScan(ctx context.Context, args []string) int {
 
 	sinceFlag := flags.String("since", "", "only scan runs created within this window (e.g. 30d)")
 	replayFlag := flags.Bool("replay", false, "replay output-changing suggestions against recorded inputs (re-invokes runners; costs real tokens)")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -80,7 +80,7 @@ func (a *App) cmdSuggestionsScan(ctx context.Context, args []string) int {
 		since = time.Now().Add(-window)
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "suggestions scan", *dirFlag, runStoreBackends())
+	db, cfg, code, proceed := openAt(ctx, a, storeCommand{label: "suggestions scan", dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
@@ -93,7 +93,10 @@ func (a *App) cmdSuggestionsScan(ctx context.Context, args []string) int {
 	tuneCfg.NewID = store.NewID
 
 	if *replayFlag {
-		registry, err := a.replayRegistry(ctx, &cfg)
+		// Replay opens no secret source, so a workflow binding a credential to a
+		// runner fails here at BuildAll, the same signal a missing credential
+		// gives elsewhere.
+		registry, err := newRegistry(ctx, &cfg, a.registryDeps(&cfg, a.logger))
 		if err != nil {
 			a.printErrf("suggestions scan: build runners for replay: %v\n", err)
 
@@ -108,7 +111,7 @@ func (a *App) cmdSuggestionsScan(ctx context.Context, args []string) int {
 		}
 	}
 
-	engine := tuning.New(db, tuneCfg)
+	engine := tuning.New(db.reader, &tuneCfg)
 
 	suggestions, err := engine.Scan(ctx)
 	if err != nil {
@@ -118,13 +121,21 @@ func (a *App) cmdSuggestionsScan(ctx context.Context, args []string) int {
 	}
 
 	if *replayFlag {
-		if code := a.replaySuggestions(ctx, engine, db, *dirFlag, tuneCfg.ReplayMaxSamples, suggestions); code != ExitOK {
+		home, err := resolveDir(*dirFlag, a.envLookup())
+		if err != nil {
+			a.printErrf("suggestions scan: %v\n", err)
+
+			return ExitFailure
+		}
+
+		sampler := replaySampler{db: db.reader, workflowsDir: filepath.Join(home, workflowsDirName), limit: tuneCfg.ReplayMaxSamples}
+		if code := a.replaySuggestions(ctx, engine, sampler, suggestions); code != ExitOK {
 			return code
 		}
 	}
 
 	for _, suggestion := range suggestions {
-		if err := db.SaveSuggestion(ctx, suggestion); err != nil {
+		if err := db.suggestions.SaveSuggestion(ctx, suggestion); err != nil {
 			a.printErrf("suggestions scan: save: %v\n", err)
 
 			return ExitFailure
@@ -140,14 +151,6 @@ func (a *App) cmdSuggestionsScan(ctx context.Context, args []string) int {
 	a.writeSuggestionTable(suggestions)
 
 	return ExitOK
-}
-
-// replayRegistry builds the runners replay re-executes prior actions through. It
-// opens no secret source, so a workflow binding a credential to a runner fails
-// here at BuildAll, the same signal a missing credential gives elsewhere.
-func (a *App) replayRegistry(ctx context.Context, cfg *config.Config) (*runner.Registry, error) {
-	return newRegistry(ctx, cfg.Runners, sourcesFor(cfg.Sources), cfg.Hosts, a.envLookup(), nil, nil, nil, nil,
-		nil, a.logger, a.runnerTransport)
 }
 
 // replayComparator builds the output-equivalence comparator for replay. An
@@ -183,24 +186,26 @@ func openaiBaseURL(runners map[string]map[string]any) string {
 	return base
 }
 
+// replaySampler is where replay samples come from: the run history, the
+// workflows directory that holds each action's params, and the most samples
+// one suggestion gets.
+type replaySampler struct {
+	db           store.RunReader
+	workflowsDir string
+	limit        int
+}
+
 // replaySuggestions runs the replay guardrail over every output-changing
 // suggestion in the batch. Sample reconstruction can come up empty (workflow
 // file gone, outputs pruned); Replay then records a skipped marker on the
 // suggestion rather than pretending the check ran.
-func (a *App) replaySuggestions(ctx context.Context, engine *tuning.Engine, db store.Store, dirFlagValue string, sampleLimit int, suggestions []*store.Suggestion) int {
-	home, err := resolveDir(dirFlagValue, a.envLookup())
-	if err != nil {
-		a.printErrf("suggestions scan: %v\n", err)
-
-		return ExitFailure
-	}
-
+func (a *App) replaySuggestions(ctx context.Context, engine *tuning.Engine, sampler replaySampler, suggestions []*store.Suggestion) int {
 	for _, suggestion := range suggestions {
 		if !tuning.OutputChanging(suggestion.Kind) {
 			continue
 		}
 
-		samples, sampleErr := a.buildReplaySamples(ctx, db, home, suggestion, sampleLimit)
+		samples, sampleErr := a.buildReplaySamples(ctx, sampler, suggestion)
 		if sampleErr != nil {
 			a.printErrf("suggestions scan: replay samples for %s: %v\n", suggestion.Target, sampleErr)
 
@@ -217,11 +222,11 @@ func (a *App) replaySuggestions(ctx context.Context, engine *tuning.Engine, db s
 	return ExitOK
 }
 
-// buildReplaySamples reconstructs up to limit recorded executions for one
-// suggestion: params come from the action's definition in the workflows
-// directory (params are not persisted), inputs and outputs come from run
-// history. An empty result is not an error; Replay records it as skipped.
-func (a *App) buildReplaySamples(ctx context.Context, db store.Store, home string, suggestion *store.Suggestion, limit int) ([]tuning.Sample, error) {
+// buildReplaySamples reconstructs up to sampler.limit recorded executions for
+// one suggestion: params come from the action's definition in
+// sampler.workflowsDir (params are not persisted), inputs and outputs come from
+// run history. An empty result is not an error; Replay records it as skipped.
+func (a *App) buildReplaySamples(ctx context.Context, sampler replaySampler, suggestion *store.Suggestion) ([]tuning.Sample, error) {
 	workflowName, _ := suggestion.Evidence[tuning.EvidenceWorkflow].(string)
 	actionName, _ := suggestion.Evidence[tuning.EvidenceAction].(string)
 
@@ -229,26 +234,26 @@ func (a *App) buildReplaySamples(ctx context.Context, db store.Store, home strin
 		return nil, nil
 	}
 
-	params := a.lookupActionParams(filepath.Join(home, workflowsDirName), workflowName, actionName)
+	params := a.lookupActionParams(sampler.workflowsDir, workflowName, actionName)
 	if params == nil {
 		return nil, nil
 	}
 
-	runs, err := db.ListRuns(ctx, store.ListFilter{WorkflowName: workflowName, Limit: replayRunWindow})
+	runs, err := sampler.db.ListRuns(ctx, store.ListFilter{WorkflowName: workflowName, Limit: replayRunWindow})
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller prefixes the suggestion target
+		return nil, fmt.Errorf("run history for %s: %w", workflowName, err)
 	}
 
 	var samples []tuning.Sample
 
 	for _, run := range runs {
-		if len(samples) >= limit {
+		if len(samples) >= sampler.limit {
 			break
 		}
 
-		results, listErr := db.ListActionResults(ctx, run.ID)
+		results, listErr := sampler.db.ListActionResults(ctx, run.ID)
 		if listErr != nil {
-			return nil, listErr //nolint:wrapcheck // the caller prefixes the suggestion target
+			return nil, fmt.Errorf("run history for %s: %w", workflowName, listErr)
 		}
 
 		for _, result := range results {
@@ -305,7 +310,7 @@ func (a *App) cmdSuggestionsList(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	statusFlag := flags.String("status", "", "narrow to one status: open, approved, or rejected")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -318,13 +323,13 @@ func (a *App) cmdSuggestionsList(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "suggestions list", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: "suggestions list", dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	suggestions, err := db.ListSuggestions(ctx, store.SuggestionFilter{Status: status, Limit: defaultListLimit})
+	suggestions, err := db.suggestions.ListSuggestions(ctx, store.SuggestionFilter{Status: status, Limit: defaultListLimit})
 	if err != nil {
 		a.printErrf("suggestions list: %v\n", err)
 
@@ -342,25 +347,15 @@ func (a *App) cmdSuggestionsList(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
-// cmdSuggestionsApprove marks a suggestion approved and prints the annotated
-// change for the human to apply by hand. Nothing writes workflow or config
-// files; that is the review contract.
-func (a *App) cmdSuggestionsApprove(ctx context.Context, args []string) int {
-	return a.reviewSuggestion(ctx, "suggestions approve", store.SuggestionApproved, args)
-}
-
-// cmdSuggestionsReject marks a suggestion rejected.
-func (a *App) cmdSuggestionsReject(ctx context.Context, args []string) int {
-	return a.reviewSuggestion(ctx, "suggestions reject", store.SuggestionRejected, args)
-}
-
 // reviewSuggestion is the shared approve/reject spine: update the status,
-// then show the reviewer what they decided on.
+// then show the reviewer what they decided on. An approval prints the
+// annotated change for the human to apply by hand. Nothing writes workflow or
+// config files; that is the review contract.
 func (a *App) reviewSuggestion(ctx context.Context, label string, status store.SuggestionStatus, args []string) int {
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	id, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -373,13 +368,13 @@ func (a *App) reviewSuggestion(ctx context.Context, label string, status store.S
 		return ExitUsage
 	}
 
-	db, _, code, proceed := openAt(ctx, a, label, *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: label, dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	if err := db.UpdateSuggestionStatus(ctx, id, status); err != nil {
+	if err := db.suggestions.UpdateSuggestionStatus(ctx, id, status); err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
 		return ExitFailure
@@ -391,7 +386,7 @@ func (a *App) reviewSuggestion(ctx context.Context, label string, status store.S
 		return ExitOK
 	}
 
-	suggestion, err := db.GetSuggestion(ctx, id)
+	suggestion, err := db.suggestions.GetSuggestion(ctx, id)
 	if err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
@@ -419,7 +414,7 @@ func parseSuggestionStatus(raw string) (store.SuggestionStatus, bool) {
 // writeSuggestionTable renders the queue with the evidence-bearing columns a
 // reviewer triages by.
 func (a *App) writeSuggestionTable(suggestions []*store.Suggestion) {
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ID\tKIND\tTARGET\tSTATUS\tCONFIDENCE\tEST $/RUN\tRATIONALE\n")
 

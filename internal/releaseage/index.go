@@ -77,20 +77,33 @@ func (f *firstSeen) at(module, version string) (time.Time, bool) {
 // version missing from it would pass as old. It is read again until
 // cfg.IndexWait runs out, then fails.
 func (f *firstSeen) catchUp(ctx context.Context, cfg *Config, reached time.Time) error {
-	deadline := time.Now().Add(cfg.IndexWait)
+	// The wait starts at the first read that ends short, so a backlog of full
+	// pages, or one slow read, cannot spend IndexWait before any re-read.
+	var deadline time.Time
 
-	for {
+	var paced progress
+
+	for pages := 1; ; pages++ {
 		count, err := f.readPage(ctx, cfg)
 		if err != nil {
 			return err
+		}
+
+		caughtUp := count < indexPageSize && !f.since.Before(reached)
+		if paced.due(caughtUp) {
+			cfg.log().Info("reading the module index", "pages", pages, "read_through", f.since, "until", reached)
 		}
 
 		if count == indexPageSize {
 			continue
 		}
 
-		if !f.since.Before(reached) {
+		if caughtUp {
 			return nil
+		}
+
+		if deadline.IsZero() {
+			deadline = time.Now().Add(cfg.IndexWait)
 		}
 
 		if err := f.wait(ctx, cfg, deadline, reached); err != nil {

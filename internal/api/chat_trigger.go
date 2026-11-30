@@ -46,7 +46,7 @@ func (t *ChatWorkflowTrigger) Run(ctx context.Context, name string, inputs map[s
 		return "", nil, fmt.Errorf("resolve workflow %q: %w", name, err)
 	}
 
-	handle, err := t.manager.StartRun(ctx, flow, inputs, false, triggerChat)
+	handle, err := t.manager.StartRun(ctx, flow, inputs, triggerChat)
 	if err != nil {
 		return "", nil, fmt.Errorf("start workflow %q: %w", name, err)
 	}

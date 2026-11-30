@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"path/filepath"
+	"text/tabwriter"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/engine"
@@ -25,11 +26,11 @@ const (
 // cmdPause sets the persisted pause flag for a workflow so the engine refuses
 // new runs and the scheduler skips firing it. The action is audit-logged.
 func (a *App) cmdPause(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("pause", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdPause, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
 	reasonFlag := flags.String("reason", "", "why the workflow is paused, recorded in the audit log")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -42,19 +43,19 @@ func (a *App) cmdPause(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "pause", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: subcmdPause, dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	if err := db.SetWorkflowPause(ctx, &store.WorkflowPause{WorkflowName: name, Actor: actorCLI, Reason: *reasonFlag}); err != nil {
+	if err := db.pauses.SetWorkflowPause(ctx, &store.WorkflowPause{WorkflowName: name, Actor: actorCLI, Reason: *reasonFlag}); err != nil {
 		a.printErrf("pause: %v\n", err)
 
 		return ExitFailure
 	}
 
-	a.recordAudit(ctx, db, store.AuditActionPause, name, *reasonFlag)
+	a.recordAudit(ctx, db.audit, &store.AuditEntry{Action: store.AuditActionPause, Target: name, Detail: *reasonFlag})
 	a.printOutf("paused %s\n", name)
 
 	return ExitOK
@@ -63,10 +64,10 @@ func (a *App) cmdPause(ctx context.Context, args []string) int {
 // cmdResume clears a workflow's pause flag. A workflow that was not paused is
 // a reported no-op, not an error. The action is audit-logged.
 func (a *App) cmdResume(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("resume", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdResume, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -79,20 +80,20 @@ func (a *App) cmdResume(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "resume", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: subcmdResume, dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	resumed, err := db.ClearWorkflowPause(ctx, name)
+	resumed, err := db.pauses.ClearWorkflowPause(ctx, name)
 	if err != nil {
 		a.printErrf("resume: %v\n", err)
 
 		return ExitFailure
 	}
 
-	a.recordAudit(ctx, db, store.AuditActionResume, name, "")
+	a.recordAudit(ctx, db.audit, &store.AuditEntry{Action: store.AuditActionResume, Target: name})
 
 	if resumed {
 		a.printOutf("resumed %s\n", name)
@@ -107,11 +108,11 @@ func (a *App) cmdResume(ctx context.Context, args []string) int {
 
 // cmdAudit lists governance audit rows newest-first.
 func (a *App) cmdAudit(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("audit", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdAudit, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
 	limitFlag := flags.Int("limit", defaultListLimit, "maximum rows")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -123,20 +124,20 @@ func (a *App) cmdAudit(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "audit", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: subcmdAudit, dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	entries, err := db.ListAudit(ctx, store.AuditFilter{Limit: *limitFlag})
+	entries, err := db.audit.ListAudit(ctx, *limitFlag)
 	if err != nil {
 		a.printErrf("audit: %v\n", err)
 
 		return ExitFailure
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "WHEN\tACTOR\tACTION\tTARGET\tDETAIL\n")
 
@@ -155,10 +156,10 @@ func (a *App) cmdAudit(ctx context.Context, args []string) int {
 // workflows directory; spend comes from the store over the same period window
 // the engine enforces against.
 func (a *App) cmdBudget(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("budget", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdBudget, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -178,7 +179,7 @@ func (a *App) cmdBudget(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "budget", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: subcmdBudget, dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
@@ -189,8 +190,8 @@ func (a *App) cmdBudget(ctx context.Context, args []string) int {
 
 // printBudget renders one workflow's pause state and, when the file declares a
 // budget, its spend-versus-limit line.
-func (a *App) printBudget(ctx context.Context, db store.Store, dir, name string) int {
-	_, paused, err := db.GetWorkflowPause(ctx, name)
+func (a *App) printBudget(ctx context.Context, db *runStores, dir, name string) int {
+	_, paused, err := db.pauses.GetWorkflowPause(ctx, name)
 	if err != nil {
 		a.printErrf("budget: %v\n", err)
 
@@ -209,7 +210,7 @@ func (a *App) printBudget(ctx context.Context, db store.Store, dir, name string)
 
 	since := engine.PeriodStart(flow.Budget.Period, time.Now())
 
-	spend, err := db.SpendSince(ctx, name, since)
+	spend, err := db.spend.SpendSince(ctx, name, since)
 	if err != nil {
 		a.printErrf("budget: %v\n", err)
 
@@ -223,13 +224,13 @@ func (a *App) printBudget(ctx context.Context, db store.Store, dir, name string)
 	return ExitOK
 }
 
-// recordAudit appends a governance audit row from the CLI, logging a write
-// failure rather than failing the command: the control action already
-// happened.
-func (a *App) recordAudit(ctx context.Context, db store.GovernanceStore, action, target, detail string) {
-	entry := &store.AuditEntry{Actor: actorCLI, Action: action, Target: target, Detail: detail}
-	if err := db.AppendAudit(ctx, entry); err != nil {
-		a.logger.Warn("append governance audit", "action", action, "target", target, "error", err)
+// recordAudit appends a governance audit row from the CLI, with the CLI as its
+// actor, logging a write failure rather than failing the command: the control
+// action already happened.
+func (a *App) recordAudit(ctx context.Context, audit store.AuditLog, entry *store.AuditEntry) {
+	entry.Actor = actorCLI
+	if err := audit.AppendAudit(ctx, entry); err != nil {
+		a.logger.Warn("append governance audit", "action", entry.Action, "target", entry.Target, "error", err)
 	}
 }
 

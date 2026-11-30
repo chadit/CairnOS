@@ -4,6 +4,10 @@
 // it when a test DSN is configured. One spec, two backends, so a key CRUD or
 // denylist-window difference between them fails a test instead of going
 // unnoticed.
+//
+// It also holds Clock, the advanceable clock that the auth, API, and
+// OpenAI-compatible suites inject into an authenticator, so each of them
+// drives token expiry through the same type.
 package authtest
 
 import (
@@ -15,12 +19,13 @@ import (
 	"github.com/chadit/CairnOS/internal/auth"
 )
 
-// Denylist fixture names shared across the table cases; unrelated stands in
-// for any value with no denylist row.
+// Denylist fixture names shared across the table cases; unrelated and noMatch
+// stand in for any value with no denylist row.
 const (
 	deniedJTI        = "jti-1"
 	deniedKey        = "key-1"
 	unrelated        = "other"
+	noMatch          = "none"
 	testLabel        = "ci-key"
 	workspaceAcme    = "acme"
 	defaultWorkspace = "default"
@@ -45,9 +50,9 @@ func FloorHashCost() auth.HashCost {
 }
 
 // baseTime anchors the denylist windows so expiry math needs no real clock.
-//
-//nolint:gochecknoglobals // shared immutable test anchor, never mutated
-var baseTime = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+func baseTime() time.Time {
+	return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+}
 
 // OpenFunc hands the suite a fresh, empty auth store. The implementation
 // registers cleanup (t.Cleanup with Close) so each subtest gets an isolated
@@ -92,10 +97,7 @@ func RunConformance[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 func seedKey(t *testing.T, store auth.Store, scopes []string) (*auth.Key, string) {
 	t.Helper()
 
-	key, plaintext, err := auth.NewKey(testLabel, scopes, "", baseTime, FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: testLabel, Scopes: scopes}, baseTime(), FloorHashCost())
 
 	if err := store.CreateKey(t.Context(), key); err != nil {
 		t.Fatalf("CreateKey: %v", err)
@@ -145,13 +147,10 @@ func testKeyWorkspaceRoundTrip[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 
 	store := openFn(t)
 
-	scoped, _, err := auth.NewKey(testLabel, []string{auth.ScopeReadRun}, workspaceAcme, baseTime, FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey scoped: %v", err)
-	}
+	scoped, _ := auth.NewKey(auth.KeySpec{Label: testLabel, Workspace: workspaceAcme, Scopes: []string{auth.ScopeReadRun}}, baseTime(), FloorHashCost())
 
-	if createKeyErr := store.CreateKey(t.Context(), scoped); createKeyErr != nil {
-		t.Fatalf("CreateKey scoped: %v", createKeyErr)
+	if err := store.CreateKey(t.Context(), scoped); err != nil {
+		t.Fatalf("CreateKey scoped: %v", err)
 	}
 
 	got, err := store.GetKey(t.Context(), scoped.ID)
@@ -163,13 +162,10 @@ func testKeyWorkspaceRoundTrip[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 		t.Fatalf("workspace = %q, want %q", got.Workspace, workspaceAcme)
 	}
 
-	defaulted, _, err := auth.NewKey(testLabel, []string{auth.ScopeReadRun}, "", baseTime, FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey default: %v", err)
-	}
+	defaulted, _ := auth.NewKey(auth.KeySpec{Label: testLabel, Scopes: []string{auth.ScopeReadRun}}, baseTime(), FloorHashCost())
 
-	if createKeyErr := store.CreateKey(t.Context(), defaulted); createKeyErr != nil {
-		t.Fatalf("CreateKey default: %v", createKeyErr)
+	if err = store.CreateKey(t.Context(), defaulted); err != nil {
+		t.Fatalf("CreateKey default: %v", err)
 	}
 
 	gotDefault, err := store.GetKey(t.Context(), defaulted.ID)
@@ -231,8 +227,8 @@ func testIsDeniedWindow[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	store := openFn(t)
-	until := baseTime.Add(time.Hour)
-	revokedAt := baseTime
+	until := baseTime().Add(time.Hour)
+	revokedAt := baseTime()
 
 	if err := store.DenyToken(t.Context(), deniedJTI, until); err != nil {
 		t.Fatalf("DenyToken: %v", err)
@@ -255,19 +251,19 @@ func testIsDeniedWindow[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 		sub  string
 		want bool
 	}{
-		{name: "live jti row denies", jti: deniedJTI, sub: unrelated, iat: postRevoke, now: baseTime, want: true},
-		{name: "sub row denies pre-revoke token", jti: unrelated, sub: deniedKey, iat: preRevoke, now: baseTime, want: true},
-		{name: "sub row spares fresh token", jti: unrelated, sub: deniedKey, iat: postRevoke, now: baseTime, want: false},
-		{name: "unrelated token passes", jti: unrelated, sub: "another", iat: preRevoke, now: baseTime, want: false},
+		{name: "live jti row denies", jti: deniedJTI, sub: unrelated, iat: postRevoke, now: baseTime(), want: true},
+		{name: "sub row denies pre-revoke token", jti: unrelated, sub: deniedKey, iat: preRevoke, now: baseTime(), want: true},
+		{name: "sub row spares fresh token", jti: unrelated, sub: deniedKey, iat: postRevoke, now: baseTime(), want: false},
+		{name: "unrelated token passes", jti: unrelated, sub: "another", iat: preRevoke, now: baseTime(), want: false},
 		{name: "expired row stops denying", jti: deniedJTI, sub: deniedKey, iat: preRevoke, now: until.Add(time.Second), want: false},
-		{name: "jti checked against jti rows only", jti: deniedKey, sub: deniedJTI, iat: preRevoke, now: baseTime, want: false},
+		{name: "jti checked against jti rows only", jti: deniedKey, sub: deniedJTI, iat: preRevoke, now: baseTime(), want: false},
 	}
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			denied, err := store.IsDenied(t.Context(), tt.jti, tt.sub, tt.iat, tt.now)
+			denied, err := store.IsDenied(t.Context(), auth.DenyQuery{IssuedAt: tt.iat, JTI: tt.jti, Subject: tt.sub}, tt.now)
 			if err != nil {
 				t.Fatalf("IsDenied: %v", err)
 			}
@@ -283,8 +279,8 @@ func testDenyExtendsButNeverShortens[S auth.Store](t *testing.T, openFn OpenFunc
 	t.Helper()
 
 	store := openFn(t)
-	long := baseTime.Add(twoHours * time.Hour)
-	short := baseTime.Add(time.Hour)
+	long := baseTime().Add(twoHours * time.Hour)
+	short := baseTime().Add(time.Hour)
 
 	if err := store.DenyToken(t.Context(), "jti-x", long); err != nil {
 		t.Fatalf("first DenyToken: %v", err)
@@ -295,7 +291,7 @@ func testDenyExtendsButNeverShortens[S auth.Store](t *testing.T, openFn OpenFunc
 		t.Fatalf("second DenyToken: %v", err)
 	}
 
-	denied, err := store.IsDenied(t.Context(), "jti-x", "none", baseTime, short.Add(time.Minute))
+	denied, err := store.IsDenied(t.Context(), auth.DenyQuery{IssuedAt: baseTime(), JTI: "jti-x", Subject: noMatch}, short.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("IsDenied: %v", err)
 	}
@@ -309,9 +305,9 @@ func testRemoveKeyDenialsLiftsOnlySubRows[S auth.Store](t *testing.T, openFn Ope
 	t.Helper()
 
 	store := openFn(t)
-	until := baseTime.Add(time.Hour)
+	until := baseTime().Add(time.Hour)
 
-	if err := store.DenyKeySince(t.Context(), deniedKey, baseTime, until); err != nil {
+	if err := store.DenyKeySince(t.Context(), deniedKey, baseTime(), until); err != nil {
 		t.Fatalf("DenyKeySince: %v", err)
 	}
 
@@ -323,7 +319,7 @@ func testRemoveKeyDenialsLiftsOnlySubRows[S auth.Store](t *testing.T, openFn Ope
 		t.Fatalf("RemoveKeyDenials: %v", err)
 	}
 
-	subDenied, err := store.IsDenied(t.Context(), "none", deniedKey, baseTime, baseTime)
+	subDenied, err := store.IsDenied(t.Context(), auth.DenyQuery{IssuedAt: baseTime(), JTI: noMatch, Subject: deniedKey}, baseTime())
 	if err != nil {
 		t.Fatalf("IsDenied sub: %v", err)
 	}
@@ -332,7 +328,7 @@ func testRemoveKeyDenialsLiftsOnlySubRows[S auth.Store](t *testing.T, openFn Ope
 		t.Fatal("sub denial survived RemoveKeyDenials")
 	}
 
-	jtiDenied, err := store.IsDenied(t.Context(), deniedJTI, "none", baseTime, baseTime)
+	jtiDenied, err := store.IsDenied(t.Context(), auth.DenyQuery{IssuedAt: baseTime(), JTI: deniedJTI, Subject: noMatch}, baseTime())
 	if err != nil {
 		t.Fatalf("IsDenied jti: %v", err)
 	}
@@ -348,14 +344,14 @@ func testPruneDenylistDropsExpiredRows[S auth.Store](t *testing.T, openFn OpenFu
 	store := openFn(t)
 	ctx := t.Context()
 
-	expired := baseTime.Add(time.Hour)
-	live := baseTime.Add(threeHours * time.Hour)
+	expired := baseTime().Add(time.Hour)
+	live := baseTime().Add(threeHours * time.Hour)
 
 	if err := store.DenyToken(ctx, "jti-expired", expired); err != nil {
 		t.Fatalf("DenyToken expired: %v", err)
 	}
 
-	if err := store.DenyKeySince(ctx, "key-live", baseTime, live); err != nil {
+	if err := store.DenyKeySince(ctx, "key-live", baseTime(), live); err != nil {
 		t.Fatalf("DenyKeySince live: %v", err)
 	}
 
@@ -370,7 +366,7 @@ func testPruneDenylistDropsExpiredRows[S auth.Store](t *testing.T, openFn OpenFu
 		t.Fatalf("pruned %d rows, want 1", pruned)
 	}
 
-	stillExpired, err := store.IsDenied(ctx, "jti-expired", "none", baseTime, baseTime)
+	stillExpired, err := store.IsDenied(ctx, auth.DenyQuery{IssuedAt: baseTime(), JTI: "jti-expired", Subject: noMatch}, baseTime())
 	if err != nil {
 		t.Fatalf("IsDenied expired after prune: %v", err)
 	}
@@ -379,7 +375,7 @@ func testPruneDenylistDropsExpiredRows[S auth.Store](t *testing.T, openFn OpenFu
 		t.Fatal("expired row survived prune")
 	}
 
-	stillLive, err := store.IsDenied(ctx, "none", "key-live", baseTime, baseTime)
+	stillLive, err := store.IsDenied(ctx, auth.DenyQuery{IssuedAt: baseTime(), JTI: noMatch, Subject: "key-live"}, baseTime())
 	if err != nil {
 		t.Fatalf("IsDenied live after prune: %v", err)
 	}
@@ -396,7 +392,7 @@ func testIssuedExpRoundTrip[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 
 	store := openFn(t)
 	ctx := t.Context()
-	exp := baseTime.Add(threeHours * time.Hour)
+	exp := baseTime().Add(threeHours * time.Hour)
 
 	if err := store.RecordIssued(ctx, deniedJTI, deniedKey, exp); err != nil {
 		t.Fatalf("RecordIssued: %v", err)
@@ -433,8 +429,8 @@ func testMaxIssuedExp[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 	store := openFn(t)
 	ctx := t.Context()
 
-	early := baseTime.Add(time.Hour)
-	late := baseTime.Add(fourHours * time.Hour)
+	early := baseTime().Add(time.Hour)
+	late := baseTime().Add(fourHours * time.Hour)
 
 	if err := store.RecordIssued(ctx, "jti-early", deniedKey, early); err != nil {
 		t.Fatalf("RecordIssued early: %v", err)
@@ -476,14 +472,14 @@ func testDenyKeySinceSparesFreshTokens[S auth.Store](t *testing.T, openFn OpenFu
 	store := openFn(t)
 	ctx := t.Context()
 
-	revokedAt := baseTime.Add(twoHours * time.Hour)
-	until := baseTime.Add(fourHours * time.Hour)
+	revokedAt := baseTime().Add(twoHours * time.Hour)
+	until := baseTime().Add(fourHours * time.Hour)
 
 	if err := store.DenyKeySince(ctx, deniedKey, revokedAt, until); err != nil {
 		t.Fatalf("DenyKeySince: %v", err)
 	}
 
-	preDenied, err := store.IsDenied(ctx, unrelated, deniedKey, revokedAt.Add(-time.Minute), baseTime)
+	preDenied, err := store.IsDenied(ctx, auth.DenyQuery{IssuedAt: revokedAt.Add(-time.Minute), JTI: unrelated, Subject: deniedKey}, baseTime())
 	if err != nil {
 		t.Fatalf("IsDenied pre-revoke: %v", err)
 	}
@@ -492,7 +488,7 @@ func testDenyKeySinceSparesFreshTokens[S auth.Store](t *testing.T, openFn OpenFu
 		t.Fatal("a token minted before the revoke instant slipped through")
 	}
 
-	freshDenied, err := store.IsDenied(ctx, unrelated, deniedKey, revokedAt.Add(time.Minute), baseTime)
+	freshDenied, err := store.IsDenied(ctx, auth.DenyQuery{IssuedAt: revokedAt.Add(time.Minute), JTI: unrelated, Subject: deniedKey}, baseTime())
 	if err != nil {
 		t.Fatalf("IsDenied fresh: %v", err)
 	}
@@ -510,8 +506,8 @@ func testPruneDropsExpiredIssuedRows[S auth.Store](t *testing.T, openFn OpenFunc
 	store := openFn(t)
 	ctx := t.Context()
 
-	expired := baseTime.Add(time.Hour)
-	live := baseTime.Add(threeHours * time.Hour)
+	expired := baseTime().Add(time.Hour)
+	live := baseTime().Add(threeHours * time.Hour)
 
 	if err := store.RecordIssued(ctx, "jti-expired", deniedKey, expired); err != nil {
 		t.Fatalf("RecordIssued expired: %v", err)

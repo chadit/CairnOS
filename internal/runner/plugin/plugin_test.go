@@ -49,15 +49,6 @@ const (
 
 	pluginDownCode = "echo.plugin_down"
 
-	// timeoutCode is the code an expired call carries, and canceledCode the one
-	// a canceled call carries.
-	timeoutCode  = "echo.timeout"
-	canceledCode = "echo.canceled"
-
-	// wordCanceled and wordTimedOut are the tokens the two messages carry.
-	wordCanceled = "canceled"
-	wordTimedOut = "timed out"
-
 	// oneShotBufferSize gives a goroutine a slot for its one result, so it exits
 	// even after the test stopped reading on a timeout.
 	oneShotBufferSize = 1
@@ -310,11 +301,6 @@ func pluginPID(t *testing.T, plug *plugin.Plugin) int {
 	return pid
 }
 
-// streamErr carries an ExecuteStream's error back from its goroutine.
-type streamErr struct {
-	err error
-}
-
 func TestPluginKilledMidExecuteIsTransientPluginDown(t *testing.T) {
 	t.Parallel()
 
@@ -330,13 +316,13 @@ func TestPluginKilledMidExecuteIsTransientPluginDown(t *testing.T) {
 	// cannot reach the result behind it. Killing the process group there
 	// breaks the in-flight call before any terminal event lands, every run.
 	out := make(chan runner.Chunk)
-	done := make(chan streamErr, oneShotBufferSize)
+	done := make(chan error, oneShotBufferSize)
 
 	go func() {
 		_, err := plug.ExecuteStream(t.Context(), echoTask(map[string]any{
 			chunksKey: []any{chunkOne, chunkTwo, chunkThree, chunkFour},
 		}), out)
-		done <- streamErr{err: err}
+		done <- err
 	}()
 
 	// Take the first chunk, then stop reading: the host is now blocked
@@ -345,11 +331,11 @@ func TestPluginKilledMidExecuteIsTransientPluginDown(t *testing.T) {
 
 	killProcessTree(t, pid)
 
-	outcome := <-done
+	executeErr := <-done
 
-	classified, isClassified := errors.AsType[*runner.Error](outcome.err)
+	classified, isClassified := errors.AsType[*runner.Error](executeErr)
 	if !isClassified {
-		t.Fatalf("error %v is not a runner.Error", outcome.err)
+		t.Fatalf("error %v is not a runner.Error", executeErr)
 	}
 
 	if classified.Class != runner.ClassTransient || classified.Code != pluginDownCode {
@@ -357,9 +343,9 @@ func TestPluginKilledMidExecuteIsTransientPluginDown(t *testing.T) {
 	}
 
 	// The host saw the process die, so the cause says how it exited.
-	exitErr, exited := errors.AsType[*exec.ExitError](outcome.err)
+	exitErr, exited := errors.AsType[*exec.ExitError](executeErr)
 	if !exited || exitErr.Success() {
-		t.Fatalf("error %v does not carry the plugin's failed exit status", outcome.err)
+		t.Fatalf("error %v does not carry the plugin's failed exit status", executeErr)
 	}
 
 	// The dead process must not wedge later calls either: they fail fast
@@ -608,7 +594,7 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 
 	t.Cleanup(func() { _ = registry.Close() })
 
-	flow, err := workflow.Parse([]byte(e2eTOML))
+	flow, err := workflow.ParseInDir([]byte(e2eTOML), "")
 	if err != nil {
 		t.Fatalf("parse workflow: %v", err)
 	}
@@ -624,7 +610,7 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 		},
 	}
 
-	eng := engine.New(cfg, registry, db)
+	eng := engine.New(&cfg, registry, engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db})
 
 	run, err := eng.RunWorkflow(t.Context(), flow, nil, "test")
 	if err != nil {
@@ -650,44 +636,39 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 	}
 }
 
-// TestPluginSaysWhetherACallWasCanceledOrTimedOut covers a call whose context
-// is already done when it reaches the plugin. The code and the message name the
-// same ending, and only a timeout stays transient, so no retry starts a call
-// the caller canceled.
-func TestPluginSaysWhetherACallWasCanceledOrTimedOut(t *testing.T) {
+// TestPluginLeavesACallItsCallerEndedUnclassified covers a call whose context
+// is already done when it reaches the plugin. It comes back unclassified, with
+// the context's error in its chain, so the caller that ended the call names the
+// ending.
+func TestPluginLeavesACallItsCallerEndedUnclassified(t *testing.T) {
 	t.Parallel()
 
 	plug := newEchoPlugin(t)
 
 	for _, tt := range []struct {
+		wantCause error
 		name      string
-		wantCode  string
-		want      string
-		other     string
-		wantClass runner.ErrorClass
 		timedOut  bool
 	}{
-		{
-			name: "after a cancel", wantCode: canceledCode,
-			want: wordCanceled, other: wordTimedOut, wantClass: runner.ClassPermanent,
-		},
-		{
-			name: "past its deadline", timedOut: true, wantCode: timeoutCode,
-			want: wordTimedOut, other: wordCanceled, wantClass: runner.ClassTransient,
-		},
+		{name: "after a cancel", wantCause: context.Canceled},
+		{name: "past its deadline", timedOut: true, wantCause: context.DeadlineExceeded},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			_, err := plug.Execute(endedContext(t, tt.timedOut), echoTask(map[string]any{messageKey: greeting}))
-
-			classified, isClassified := errors.AsType[*runner.Error](err)
-			if !isClassified || classified.Code != tt.wantCode || classified.Class != tt.wantClass {
-				t.Fatalf("error = %v, want %s with class %v", err, tt.wantCode, tt.wantClass)
+			// AsType answers false for a nil err, so only this check fails one.
+			if err == nil {
+				t.Fatal("error = nil, want the ended call to fail")
 			}
 
-			if !strings.Contains(classified.Message, tt.want) || strings.Contains(classified.Message, tt.other) {
-				t.Fatalf("message = %q, want it to say %q and not %q", classified.Message, tt.want, tt.other)
+			classified, isClassified := errors.AsType[*runner.Error](err)
+			if isClassified {
+				t.Fatalf("error %v carries runner code %q, want no classification", err, classified.Code)
+			}
+
+			if !errors.Is(err, tt.wantCause) {
+				t.Fatalf("errors.Is(%v, %v) = false, want the context's error kept", err, tt.wantCause)
 			}
 		})
 	}

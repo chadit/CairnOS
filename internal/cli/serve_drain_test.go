@@ -37,10 +37,6 @@ func (r *countingRunner) count() int {
 	return r.fires
 }
 
-func discardLogger() *slog.Logger {
-	return slog.New(slog.DiscardHandler)
-}
-
 // TestDrainGateStopsScheduleFiresOnceDraining pins the half of the drain that
 // stops work arriving: an occurrence dispatched before the request runs, and
 // the same occurrence after it is skipped rather than failed, so the schedule
@@ -50,7 +46,7 @@ func TestDrainGateStopsScheduleFiresOnceDraining(t *testing.T) {
 
 	inner := &countingRunner{}
 	drain := api.NewDrain()
-	gate := cli.NewDrainGateRunner(inner, drain, discardLogger())
+	gate := cli.NewDrainGateRunner(inner, drain, slog.New(slog.DiscardHandler))
 	sched := &scheduler.Schedule{ID: "sched", WorkflowName: "nightly"}
 
 	if err := gate.Fire(t.Context(), sched); err != nil {
@@ -105,7 +101,7 @@ func TestDrainWatcherWaitsForTheLastRunThenStops(t *testing.T) {
 	drain := api.NewDrain()
 	drain.Request(time.Minute, time.Now())
 
-	cli.RunDrainWatcher(ctx, drain, count, stop, discardLogger())
+	cli.RunDrainWatcher(ctx, drain, count, stop, slog.New(slog.DiscardHandler))
 
 	if ctx.Err() == nil {
 		t.Fatal("the watcher must cancel the serve context once nothing is running")
@@ -130,7 +126,7 @@ func TestDrainWatcherStopsAtTheCeiling(t *testing.T) {
 	drain := api.NewDrain()
 	drain.Request(0, time.Now())
 
-	cli.RunDrainWatcher(ctx, drain, func() int { return 3 }, stop, discardLogger())
+	cli.RunDrainWatcher(ctx, drain, func() int { return 3 }, stop, slog.New(slog.DiscardHandler))
 
 	if ctx.Err() == nil {
 		t.Fatal("the watcher must cancel the serve context once the ceiling passes")
@@ -149,7 +145,7 @@ func TestDrainWatcherLeavesAnUnaskedProcessAlone(t *testing.T) {
 	go func() {
 		defer close(stopped)
 
-		cli.RunDrainWatcher(ctx, api.NewDrain(), func() int { return 0 }, stop, discardLogger())
+		cli.RunDrainWatcher(ctx, api.NewDrain(), func() int { return 0 }, stop, slog.New(slog.DiscardHandler))
 	}()
 
 	select {

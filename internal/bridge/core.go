@@ -191,14 +191,14 @@ type Metrics interface {
 	// Update counts one inbound by outcome: handled, unauthorized, or error. The
 	// transport records what it refuses before the core sees it; the core records
 	// what its workers accept and what a full inbox drops.
-	Update(transport, identity, outcome string)
+	Update(ctx context.Context, transport, identity, outcome string)
 	// Turn counts one delivered chat turn, ok false on a turn failure.
-	Turn(transport, identity string, ok bool)
+	Turn(ctx context.Context, transport, identity string, ok bool)
 	// Confirm counts one resolved confirmation by outcome. The confirm slice
 	// (confirm.go) drives it.
-	Confirm(transport, identity, outcome string)
+	Confirm(ctx context.Context, transport, identity, outcome string)
 	// SendFailure counts one outbound send that failed after the turn completed.
-	SendFailure(transport, identity string)
+	SendFailure(ctx context.Context, transport, identity string)
 }
 
 // CoreConfig wires one Core. Every field is transport-neutral: what a given
@@ -241,8 +241,12 @@ type Core struct {
 	// needs to route a decision and mark the message on expiry (confirm.go).
 	pending map[string]*route
 
-	// workers maps a conversation key to its serial processor.
-	workers map[string]*worker
+	// workers maps a conversation key to its serial processor's inbox. The inbox
+	// carries closures, not Inbounds, because each transport hands the core its own
+	// context lifetime: a poll loop's lives as long as serve, A2A's ends with the
+	// request. Binding the processor's creating context onto later inbounds would
+	// cancel one transport's turn when another's request ended.
+	workers map[string]chan job
 
 	// waiters tracks the live conversation workers so Drain can wait for them.
 	waiters sync.WaitGroup
@@ -278,22 +282,10 @@ func NewCore(cfg *CoreConfig) *Core {
 		metrics:    cfg.Metrics,
 		log:        log,
 		pending:    map[string]*route{},
-		workers:    map[string]*worker{},
+		workers:    map[string]chan job{},
 		confirmTTL: cfg.ConfirmTTL,
 		verbose:    cfg.Verbose,
 	}
-}
-
-// worker is one conversation's serial processor: its inbounds run FIFO on their
-// own goroutine, so a slow turn occupies only that conversation while every
-// transport reader and every other conversation keeps moving.
-type worker struct {
-	// The queue carries a closure rather than the Inbound because each transport
-	// hands the core a different context lifetime: a poll loop passes one that
-	// lives as long as serve, A2A passes the request's. Binding the worker's
-	// creating context onto every later inbound would cancel one transport's turn
-	// when another's request ended.
-	inbox chan job
 }
 
 // job is one queued unit of a conversation's work. The address rides along so the
@@ -330,7 +322,7 @@ func (c *Core) Handle(ctx context.Context, inbound *Inbound) {
 		c.log.DebugContext(ctx, "bridge drained, dropping inbound",
 			"transport", inbound.Addr.Transport, "chat_key", inbound.Addr.ChatKey)
 	case queueFull:
-		c.metrics.Update(inbound.Addr.Transport, inbound.Addr.Identity, OutcomeError)
+		c.metrics.Update(ctx, inbound.Addr.Transport, inbound.Addr.Identity, OutcomeError)
 		c.log.WarnContext(ctx, "conversation inbox full, dropping inbound",
 			"transport", inbound.Addr.Transport, "chat_key", inbound.Addr.ChatKey)
 	}
@@ -361,10 +353,10 @@ func (c *Core) enqueue(ctx context.Context, inbound *Inbound) queueResult {
 		return queueDrained
 	}
 
-	target := c.workerForLocked(conversationKey(&inbound.Addr))
+	inbox := c.workerForLocked(conversationKey(&inbound.Addr))
 
 	select {
-	case target.inbox <- job{addr: inbound.Addr, run: func() { c.process(ctx, inbound) }}:
+	case inbox <- job{addr: inbound.Addr, run: func() { c.process(ctx, inbound) }}:
 		return queueAccepted
 	default:
 		return queueFull
@@ -384,36 +376,39 @@ func (c *Core) closeWorkers() {
 
 	c.drained = true
 
-	for _, active := range c.workers {
-		close(active.inbox)
+	for _, inbox := range c.workers {
+		close(inbox)
 	}
 
-	c.workers = map[string]*worker{}
+	c.workers = map[string]chan job{}
 }
 
-// workerForLocked returns the conversation's worker, starting one on first
-// contact. The caller holds workerMu and has already checked drained.
-func (c *Core) workerForLocked(key string) *worker {
-	if active, ok := c.workers[key]; ok {
-		return active
+// workerForLocked returns the inbox of the conversation's worker, starting one
+// on first contact. Its inbounds run FIFO on their own goroutine, so a slow turn
+// occupies only that conversation while every transport reader and every other
+// conversation keeps moving. The caller holds workerMu and has already checked
+// drained.
+func (c *Core) workerForLocked(key string) chan job {
+	if inbox, ok := c.workers[key]; ok {
+		return inbox
 	}
 
-	active := &worker{inbox: make(chan job, inboxSize)}
-	c.workers[key] = active
+	inbox := make(chan job, inboxSize)
+	c.workers[key] = inbox
 
 	c.waiters.Add(1)
 
-	go c.runWorker(active)
+	go c.runWorker(inbox)
 
-	return active
+	return inbox
 }
 
 // runWorker processes one conversation's queued work in arrival order until its
 // inbox closes.
-func (c *Core) runWorker(active *worker) {
+func (c *Core) runWorker(inbox <-chan job) {
 	defer c.waiters.Done()
 
-	for queued := range active.inbox {
+	for queued := range inbox {
 		c.runJob(&queued)
 	}
 }

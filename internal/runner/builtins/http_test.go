@@ -1,6 +1,7 @@
 package builtins_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/nettest"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/pkg/runner"
@@ -52,7 +54,7 @@ func TestHTTPGetParsesJSONBodyReachableByField(t *testing.T) {
 		writeBody(t, w, `{"count": 3, "ok": true}`)
 	}))
 
-	fetch, err := builtins.NewHTTP(nil, server.Client())
+	fetch, err := builtins.NewHTTPWithCredentials(nil, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new http: %v", err)
 	}
@@ -99,7 +101,7 @@ func TestHTTPAppliesQueryAndHeaders(t *testing.T) {
 		writeBody(t, w, `{"ok": true}`)
 	}))
 
-	fetch, err := builtins.NewHTTP(nil, server.Client())
+	fetch, err := builtins.NewHTTPWithCredentials(nil, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new http: %v", err)
 	}
@@ -111,6 +113,176 @@ func TestHTTPAppliesQueryAndHeaders(t *testing.T) {
 	}))
 	if err != nil {
 		t.Fatalf("execute: %v", err)
+	}
+}
+
+// TestHTTPLeavesACallItsCallerEndedUnclassified covers a server that never
+// answers. The shared classification the API runners use returns a cancel or a
+// passed deadline from the caller unclassified, with the caller's context error
+// kept, and never prints the secret the address carries in its path or query.
+func TestHTTPLeavesACallItsCallerEndedUnclassified(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			arrived := make(chan struct{}, oneShotBufferSize)
+			server := nettest.New(stallUntilStopped(arrived))
+
+			fetch, err := builtins.NewHTTPWithCredentials(nil, server.Client(), nil)
+			if err != nil {
+				t.Fatalf("new http: %v", err)
+			}
+
+			task := httpTask(map[string]any{
+				urlKey:   server.URL + "/hooks/" + secretPath,
+				queryKey: map[string]any{secretQueryKey: secretQuery},
+			})
+
+			err = stopStalledCall(t, tt.cause, arrived, func(ctx context.Context) error {
+				_, execErr := fetch.Execute(ctx, task)
+
+				return execErr
+			})
+
+			requireCallerStop(t, err, tt.cause)
+			requireOmitsAddressSecrets(t, err)
+		})
+	}
+}
+
+// TestHTTPKeepsTheAddressOutOfAFailedConnection covers a connection that never
+// opens under the shared classification the API runners use. It stays a
+// transient http.network that keeps the dial's cause, and its text never prints
+// the secret the address carries in its path or query.
+func TestHTTPKeepsTheAddressOutOfAFailedConnection(t *testing.T) {
+	t.Parallel()
+
+	fetch, err := builtins.NewHTTPWithCredentials(nil, &http.Client{Transport: nettest.Unreachable(errNoRoute), Timeout: time.Second}, nil)
+	if err != nil {
+		t.Fatalf("new http: %v", err)
+	}
+
+	_, err = fetch.Execute(t.Context(), httpTask(map[string]any{
+		urlKey:   nettest.BaseURL + "/hooks/" + secretPath,
+		queryKey: map[string]any{secretQueryKey: secretQuery},
+	}))
+
+	classified := classifiedError(t, err)
+	if classified.Class != runner.ClassTransient || classified.Code != builtins.HTTPName+".network" {
+		t.Fatalf("class/code = %v/%q, want transient %s.network", classified.Class, classified.Code, builtins.HTTPName)
+	}
+
+	if !errors.Is(err, errNoRoute) {
+		t.Fatalf("errors.Is(%v, errNoRoute) = false, want the dial's cause kept", err)
+	}
+
+	requireOmitsAddressSecrets(t, err)
+}
+
+// TestHTTPKeepsTheAddressOutOfAClientTimeout covers a server that never sends
+// its headers, cut off by the HTTP client's own timeout while the caller's
+// context is live. It stays a transient http.timeout, and its text never prints
+// the secret the address carries in its path or query. The server is a real
+// net/http one over in-memory pipes, so no fixture text carries the address.
+func TestHTTPKeepsTheAddressOutOfAClientTimeout(t *testing.T) {
+	t.Parallel()
+
+	server := nettest.NewServer(t, stallUntilStopped(nil))
+
+	fetch, err := builtins.NewHTTPWithCredentials(nil, &http.Client{Transport: server.Transport(), Timeout: 100 * time.Millisecond}, nil)
+	if err != nil {
+		t.Fatalf("new http: %v", err)
+	}
+
+	_, err = fetch.Execute(t.Context(), httpTask(map[string]any{
+		urlKey:   server.URL + "/hooks/" + secretPath,
+		queryKey: map[string]any{secretQueryKey: secretQuery},
+	}))
+
+	classified := classifiedError(t, err)
+	if classified.Class != runner.ClassTransient || classified.Code != builtins.HTTPName+".timeout" {
+		t.Fatalf("class/code = %v/%q, want transient %s.timeout", classified.Class, classified.Code, builtins.HTTPName)
+	}
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("errors.Is(%v, context.DeadlineExceeded) = false, want the client timeout kept", err)
+	}
+
+	requireOmitsAddressSecrets(t, err)
+}
+
+// TestAPIReadsLeaveACallerEndedReadUnclassified covers a response that sends
+// its headers and then stalls in the body, for each read site that shares
+// classifyBodyRead: the http, github and openai runners and the embeddings
+// client. A cancel or a passed deadline from the caller during the read comes
+// back unclassified with the caller's context error kept.
+func TestAPIReadsLeaveACallerEndedReadUnclassified(t *testing.T) {
+	t.Parallel()
+
+	sites := []struct {
+		read func(ctx context.Context, t *testing.T, client *http.Client, url string) error
+		name string
+	}{
+		{name: builtins.HTTPName, read: func(ctx context.Context, t *testing.T, client *http.Client, url string) error {
+			t.Helper()
+
+			fetch, err := builtins.NewHTTPWithCredentials(nil, client, nil)
+			if err != nil {
+				t.Fatalf("new http: %v", err)
+			}
+
+			_, err = fetch.Execute(ctx, httpTask(map[string]any{urlKey: url}))
+
+			return err
+		}},
+		{name: builtins.GitHubName, read: func(ctx context.Context, t *testing.T, client *http.Client, url string) error {
+			t.Helper()
+
+			hub, err := builtins.NewGitHub(map[string]any{baseURLKey: url}, client, environ.Map(nil))
+			if err != nil {
+				t.Fatalf("new github: %v", err)
+			}
+
+			_, err = hub.Execute(ctx, githubTask(map[string]any{opKey: opReleases, repoKey: testRepo}))
+
+			return err
+		}},
+		{name: builtins.OpenAIName, read: func(ctx context.Context, t *testing.T, client *http.Client, url string) error {
+			t.Helper()
+
+			llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(url), client, keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
+			if err != nil {
+				t.Fatalf("new openai: %v", err)
+			}
+
+			_, err = llm.Execute(ctx, llmTask(map[string]any{promptKey: testPrompt}))
+
+			return err
+		}},
+		{name: "embeddings", read: func(ctx context.Context, _ *testing.T, client *http.Client, url string) error {
+			_, err := builtins.NewOpenAIEmbedder("", url, client, keyEnv(builtins.OpenAIKeyEnv, testAPIKey)).Embed(ctx, echoInput)
+
+			return err
+		}},
+	}
+
+	for _, site := range sites {
+		for _, tt := range stopCases() {
+			t.Run(site.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				arrived := make(chan struct{}, oneShotBufferSize)
+				client, url := stallBodyClient(t, arrived)
+
+				err := stopStalledCall(t, tt.cause, arrived, func(ctx context.Context) error {
+					return site.read(ctx, t, client, url)
+				})
+
+				requireCallerStop(t, err, tt.cause)
+			})
+		}
 	}
 }
 
@@ -143,7 +315,7 @@ func TestHTTPClassifiesStatusCodes(t *testing.T) {
 				writeBody(t, w, "nope")
 			}))
 
-			fetch, err := builtins.NewHTTP(nil, server.Client())
+			fetch, err := builtins.NewHTTPWithCredentials(nil, server.Client(), nil)
 			if err != nil {
 				t.Fatalf("new http: %v", err)
 			}
@@ -170,7 +342,7 @@ func TestHTTPNonJSONResponseReturnsStringBody(t *testing.T) {
 		writeBody(t, w, "plain text reply")
 	}))
 
-	fetch, err := builtins.NewHTTP(nil, server.Client())
+	fetch, err := builtins.NewHTTPWithCredentials(nil, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new http: %v", err)
 	}
@@ -194,7 +366,7 @@ func TestHTTPJSONParamRejectsNonJSON(t *testing.T) {
 		writeBody(t, w, "definitely not json")
 	}))
 
-	fetch, err := builtins.NewHTTP(nil, server.Client())
+	fetch, err := builtins.NewHTTPWithCredentials(nil, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new http: %v", err)
 	}
@@ -229,7 +401,7 @@ func TestHTTPPostEncodesObjectBody(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	fetch, err := builtins.NewHTTP(nil, server.Client())
+	fetch, err := builtins.NewHTTPWithCredentials(nil, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new http: %v", err)
 	}
@@ -265,7 +437,7 @@ func TestHTTPPathJoinsBaseURL(t *testing.T) {
 		writeBody(t, w, `{"ok": true}`)
 	}))
 
-	fetch, err := builtins.NewHTTP(map[string]any{baseURLKey: server.URL}, server.Client())
+	fetch, err := builtins.NewHTTPWithCredentials(map[string]any{baseURLKey: server.URL}, server.Client(), nil)
 	if err != nil {
 		t.Fatalf("new http: %v", err)
 	}
@@ -306,7 +478,7 @@ func TestHTTPValidate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			fetch, err := builtins.NewHTTP(tt.cfg, &http.Client{Timeout: time.Second})
+			fetch, err := builtins.NewHTTPWithCredentials(tt.cfg, &http.Client{Timeout: time.Second}, nil)
 			if err != nil {
 				t.Fatalf("new http: %v", err)
 			}

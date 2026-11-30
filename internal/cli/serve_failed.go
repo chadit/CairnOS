@@ -83,7 +83,7 @@ func (n *serveFailNotifier) announce(ctx context.Context, stage string, cause er
 	postCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serveFailedPostTimeout)
 	defer cancel()
 
-	posted, err := fanout.Deliver(postCtx, config.NotifyEventServeFailed, serveFailedLine(n.host, stage, cause))
+	posted, err := fanout.Deliver(postCtx, config.NotifyEventServeFailed, fmt.Sprintf(serveFailedFormat, n.host, stage, cause))
 	if err != nil {
 		n.logger.Error("serve failure notice did not reach every destination", "error", err)
 	}
@@ -96,8 +96,9 @@ func (n *serveFailNotifier) announce(ctx context.Context, stage string, cause er
 // clear forgets the last notice, so the next failure after a healthy start is
 // reported at once rather than being mistaken for the tail of an old loop.
 func (n *serveFailNotifier) clear() {
-	if err := os.Remove(n.statePath()); err != nil && !os.IsNotExist(err) {
-		n.logger.Warn("could not clear the serve failure state", "path", n.statePath(), "error", err)
+	path := filepath.Join(n.dir, serveFailedStateFile)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		n.logger.Warn("could not clear the serve failure state", "path", path, "error", err)
 	}
 }
 
@@ -105,7 +106,7 @@ func (n *serveFailNotifier) clear() {
 // A missing or unreadable file counts as never sent: the notice matters more
 // than the throttle, and a corrupt file is not evidence anyone was told.
 func (n *serveFailNotifier) silenced(digest string) bool {
-	raw, err := os.ReadFile(n.statePath()) // #nosec G304 -- the path is built from the serve data directory
+	raw, err := os.ReadFile(filepath.Join(n.dir, serveFailedStateFile)) // #nosec G304 -- the path is built from the serve data directory
 	if err != nil {
 		return false
 	}
@@ -128,14 +129,10 @@ func (n *serveFailNotifier) record(digest string) {
 		return
 	}
 
-	if err := os.WriteFile(n.statePath(), raw, serveFailedStatePerm); err != nil {
-		n.logger.Warn("could not record the serve failure state", "path", n.statePath(), "error", err)
+	path := filepath.Join(n.dir, serveFailedStateFile)
+	if err := os.WriteFile(path, raw, serveFailedStatePerm); err != nil {
+		n.logger.Warn("could not record the serve failure state", "path", path, "error", err)
 	}
-}
-
-// statePath is where the repeat window lives between process lifetimes.
-func (n *serveFailNotifier) statePath() string {
-	return filepath.Join(n.dir, serveFailedStateFile)
 }
 
 // oneShotRegistry holds the single identity [notify.mattermost] names, built the
@@ -205,13 +202,10 @@ func (n *serveFailNotifier) oneShotBridge(name string) (*mattermost.Bridge, bool
 	}), true
 }
 
-// serveFailedLine names the host and the stage, and says what the box is doing
-// about it, because the supervisor restarts serve every few seconds and an
-// operator reading the channel cannot see that from the line alone.
-func serveFailedLine(host, stage string, cause error) string {
-	return fmt.Sprintf("CairnOS on %s: serve failed at %s: %v; systemd restarts it every few seconds until this is fixed",
-		host, stage, cause)
-}
+// serveFailedFormat names the host and the stage, and says what the box is
+// doing about it, because the supervisor restarts serve every few seconds and
+// an operator reading the channel cannot see that from the line alone.
+const serveFailedFormat = "CairnOS on %s: serve failed at %s: %v; systemd restarts it every few seconds until this is fixed"
 
 // serveFailedDigest identifies one failure. It is a hash rather than the message
 // so the state file cannot carry a path, a host, or a token fragment that landed

@@ -326,6 +326,20 @@ name = "ghostly"
 runner = "ghost"
 `
 
+// TestNewLeavesTheCallersConfigAlone proves the defaults land in the engine's
+// own copy: a zero config stays zero in the caller's struct.
+func TestNewLeavesTheCallersConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	var cfg engine.Config
+
+	engine.New(&cfg, nil, engine.Stores{})
+
+	if cfg.MaxConcurrentActions != 0 || cfg.Clock != nil || cfg.Instrumentation != nil {
+		t.Errorf("caller's config after New = %+v, want it left zero", cfg)
+	}
+}
+
 func TestRunWorkflowLinearOrdersActions(t *testing.T) {
 	t.Parallel()
 
@@ -501,7 +515,7 @@ func TestRetryPolicyHonorsIdempotence(t *testing.T) {
 
 			wantRunStatus(t, run, tt.wantRun)
 
-			result := wantActionStatus(t, db, run.ID, "flaky", tt.wantAction)
+			result := db.wantActionStatus(t, run.ID, "flaky", tt.wantAction)
 
 			if result.Attempt != tt.wantAttempt {
 				t.Fatalf("attempt = %d, want %d", result.Attempt, tt.wantAttempt)
@@ -531,9 +545,45 @@ func TestFalseConditionSkipsDownstreamAndRunSucceeds(t *testing.T) {
 		t.Fatalf("run error = %v, want nil for a skipped-only run", run.Error)
 	}
 
-	wantActionStatus(t, db, run.ID, "source", store.ActionSucceeded)
-	wantActionStatus(t, db, run.ID, "gated", store.ActionSkipped)
-	wantActionStatus(t, db, run.ID, "tail", store.ActionSkipped)
+	db.wantActionStatus(t, run.ID, "source", store.ActionSucceeded)
+	db.wantActionStatus(t, run.ID, "gated", store.ActionSkipped)
+	db.wantActionStatus(t, run.ID, "tail", store.ActionSkipped)
+}
+
+// errPlainBoom is the unclassified failure the record-text case's function
+// returns.
+var errPlainBoom = errors.New("plain boom")
+
+// plainFailTOML runs one local_fn action whose function fails unclassified.
+const plainFailTOML = `
+[workflow]
+name = "plain_fail"
+[action.fail]
+runner = "local_fn"
+params = { fn = "fail_plain" }
+`
+
+// TestUnclassifiedRunnerFailureRecordText pins the action record for a runner
+// error with no class: the permanent code and the whole message, so a change to
+// any wrap between the runner and the record shows up here.
+func TestUnclassifiedRunnerFailureRecordText(t *testing.T) {
+	t.Parallel()
+
+	eng, db := newTestEngine(t, baseConfig(), map[string]builtins.Func{
+		"fail_plain": func(context.Context, *runner.Task) (any, error) { return nil, errPlainBoom },
+	})
+
+	run := mustRun(t, eng, parseFlow(t, plainFailTOML), nil)
+
+	wantRunStatus(t, run, store.RunFailed)
+	wantErrCode(t, run.Error, engine.CodeRunnerPermanent)
+
+	failed := db.wantActionStatus(t, run.ID, "fail", store.ActionFailed)
+
+	want := `action "fail" failed: all fallback providers failed: provider "local_fn": runner "local_fn": execute: function "fail_plain": plain boom`
+	if failed.Error.Message != want {
+		t.Fatalf("action error = %q, want %q", failed.Error.Message, want)
+	}
 }
 
 func TestOnErrorHaltFailsRunAndSkipsDownstream(t *testing.T) {
@@ -546,12 +596,12 @@ func TestOnErrorHaltFailsRunAndSkipsDownstream(t *testing.T) {
 	wantRunStatus(t, run, store.RunFailed)
 	wantErrCode(t, run.Error, engine.CodeRunnerPermanent)
 
-	failed := wantActionStatus(t, db, run.ID, "boom", store.ActionFailed)
+	failed := db.wantActionStatus(t, run.ID, "boom", store.ActionFailed)
 	if failed.Error.Details["runner_code"] != "mock.permanent" {
 		t.Fatalf("runner_code detail = %v, want mock.permanent", failed.Error.Details["runner_code"])
 	}
 
-	wantActionStatus(t, db, run.ID, "after", store.ActionSkipped)
+	db.wantActionStatus(t, run.ID, "after", store.ActionSkipped)
 }
 
 func TestOnErrorContinueFinishesIndependentBranch(t *testing.T) {
@@ -565,9 +615,9 @@ func TestOnErrorContinueFinishesIndependentBranch(t *testing.T) {
 	wantRunStatus(t, run, store.RunFailed)
 	wantErrCode(t, run.Error, engine.CodeRunnerPermanent)
 
-	wantActionStatus(t, db, run.ID, "boom", store.ActionFailed)
-	wantActionStatus(t, db, run.ID, "after", store.ActionSkipped)
-	wantActionStatus(t, db, run.ID, "solo", store.ActionSucceeded)
+	db.wantActionStatus(t, run.ID, "boom", store.ActionFailed)
+	db.wantActionStatus(t, run.ID, "after", store.ActionSkipped)
+	db.wantActionStatus(t, run.ID, "solo", store.ActionSucceeded)
 
 	if got := rec.order(); !slices.Equal(got, []string{"solo"}) {
 		t.Fatalf("independent branch executions = %v, want [solo]", got)
@@ -602,7 +652,7 @@ params = { fn = "boom" }
 
 	wantRunStatus(t, run, store.RunSucceeded)
 
-	work := wantActionStatus(t, db, run.ID, "work", store.ActionSucceeded)
+	work := db.wantActionStatus(t, run.ID, "work", store.ActionSucceeded)
 	if work.Output != outputOK {
 		t.Errorf("output = %v, want the fallback runner's ok", work.Output)
 	}
@@ -636,7 +686,7 @@ params = { fn = "boom", fail_class = "permanent" }
 	run := mustRun(t, eng, parseFlow(t, bothFailTOML), nil)
 
 	wantRunStatus(t, run, store.RunFailed)
-	wantActionStatus(t, db, run.ID, "work", store.ActionFailed)
+	db.wantActionStatus(t, run.ID, "work", store.ActionFailed)
 }
 
 // TestPerActionFallbackServesFailedPrimary proves the per-action override
@@ -665,7 +715,7 @@ params = { fn = "boom" }
 
 	wantRunStatus(t, run, store.RunSucceeded)
 
-	work := wantActionStatus(t, db, run.ID, "work", store.ActionSucceeded)
+	work := db.wantActionStatus(t, run.ID, "work", store.ActionSucceeded)
 	if work.Output != outputOK {
 		t.Errorf("output = %v, want the fallback runner's ok", work.Output)
 	}
@@ -700,7 +750,7 @@ params = { fn = "boom" }
 	run := mustRun(t, eng, parseFlow(t, overrideTOML), nil)
 
 	wantRunStatus(t, run, store.RunFailed)
-	wantActionStatus(t, db, run.ID, "work", store.ActionFailed)
+	db.wantActionStatus(t, run.ID, "work", store.ActionFailed)
 }
 
 // TestPerActionFallbackUnregisteredRejectsRun confirms a fallback name is held
@@ -755,7 +805,7 @@ func TestOpenBreakerFailsFastOnNextRun(t *testing.T) {
 	wantRunStatus(t, second, store.RunFailed)
 	wantErrCode(t, second.Error, engine.CodeCircuitOpen)
 
-	blocked := wantActionStatus(t, db, second.ID, "follow", store.ActionFailed)
+	blocked := db.wantActionStatus(t, second.ID, "follow", store.ActionFailed)
 	wantErrCode(t, blocked.Error, engine.CodeCircuitOpen)
 }
 
@@ -785,8 +835,42 @@ func TestActionTimeoutFailsRunWithActionTimeout(t *testing.T) {
 	wantRunStatus(t, run, store.RunFailed)
 	wantErrCode(t, run.Error, engine.CodeActionTimeout)
 
-	nap := wantActionStatus(t, db, run.ID, "nap", store.ActionFailed)
+	nap := db.wantActionStatus(t, run.ID, "nap", store.ActionFailed)
 	wantErrCode(t, nap.Error, engine.CodeActionTimeout)
+}
+
+// TestActionTimeoutNamesAPlainRunnerError covers a runner that answers a passed
+// step timeout with a plain error, the way runners answer a deadline that is
+// their caller's. The step and the run still fail with action.timeout, named
+// from the engine's own context instead of from the runner's error.
+func TestActionTimeoutNamesAPlainRunnerError(t *testing.T) {
+	t.Parallel()
+
+	boom := func(ctx context.Context, _ *runner.Task) (any, error) {
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	eng, db := newTestEngine(t, baseConfig(), map[string]builtins.Func{fnBoom: boom})
+
+	const plainTimeoutTOML = `
+[workflow]
+name = "plain_timeout"
+
+[action.work]
+runner = "local_fn"
+timeout = "50ms"
+params = { fn = "boom" }
+`
+
+	run := mustRun(t, eng, parseFlow(t, plainTimeoutTOML), nil)
+
+	wantRunStatus(t, run, store.RunFailed)
+	wantErrCode(t, run.Error, engine.CodeActionTimeout)
+
+	work := db.wantActionStatus(t, run.ID, "work", store.ActionFailed)
+	wantErrCode(t, work.Error, engine.CodeActionTimeout)
 }
 
 // TestRunPastItsDeadlineTimesOutBeforeItsTimerFires covers the moment after a
@@ -822,7 +906,7 @@ params = { fn = "boom" }
 	wantRunStatus(t, run, store.RunFailed)
 	wantErrCode(t, run.Error, engine.CodeRunTimeout)
 
-	work := wantActionStatus(t, db, run.ID, "work", store.ActionFailed)
+	work := db.wantActionStatus(t, run.ID, "work", store.ActionFailed)
 	wantErrCode(t, work.Error, engine.CodeRunTimeout)
 }
 
@@ -1007,7 +1091,7 @@ func TestMissingSecretFailsAction(t *testing.T) {
 			wantRunStatus(t, run, store.RunFailed)
 			wantErrCode(t, run.Error, engine.CodeMissingSecret)
 
-			failed := wantActionStatus(t, db, run.ID, "sec", store.ActionFailed)
+			failed := db.wantActionStatus(t, run.ID, "sec", store.ActionFailed)
 			wantErrCode(t, failed.Error, engine.CodeMissingSecret)
 		})
 	}
@@ -1026,7 +1110,7 @@ func TestEnvReferences(t *testing.T) {
 		wantRunStatus(t, run, store.RunFailed)
 		wantErrCode(t, run.Error, engine.CodeConfigInvalid)
 
-		failed := wantActionStatus(t, db, run.ID, "read_env", store.ActionFailed)
+		failed := db.wantActionStatus(t, run.ID, "read_env", store.ActionFailed)
 		wantErrCode(t, failed.Error, engine.CodeConfigInvalid)
 	})
 
@@ -1114,7 +1198,7 @@ func TestAgentActionFailsWithoutExecutor(t *testing.T) {
 	wantRunStatus(t, run, store.RunFailed)
 	wantErrCode(t, run.Error, engine.CodeAgentNotAvailable)
 
-	failed := wantActionStatus(t, db, run.ID, "brain", store.ActionFailed)
+	failed := db.wantActionStatus(t, run.ID, "brain", store.ActionFailed)
 	if !strings.Contains(failed.Error.Message, "agent executor") {
 		t.Fatalf("agent failure message = %q, want it to name the missing agent executor", failed.Error.Message)
 	}
@@ -1140,7 +1224,7 @@ func TestAgentSeamDelegatesResolvesGoalAndFlowsOutput(t *testing.T) {
 
 	wantRunStatus(t, run, store.RunSucceeded)
 
-	brain := wantActionStatus(t, db, run.ID, "brain", store.ActionSucceeded)
+	brain := db.wantActionStatus(t, run.ID, "brain", store.ActionSucceeded)
 	if brain.Runner != "gpt" {
 		t.Fatalf("agent action Runner column = %q, want the driver name %q", brain.Runner, "gpt")
 	}
@@ -1186,7 +1270,7 @@ func TestAgentSeamWallErrorsKeepTheirCodes(t *testing.T) {
 	wantRunStatus(t, run, store.RunFailed)
 	wantErrCode(t, run.Error, "agent.budget_exhausted")
 
-	failed := wantActionStatus(t, db, run.ID, "brain", store.ActionFailed)
+	failed := db.wantActionStatus(t, run.ID, "brain", store.ActionFailed)
 	if failed.Usage.CostUSD != 1.25 {
 		t.Fatalf("failed agent usage = %+v, want the partial spend persisted", failed.Usage)
 	}
@@ -1301,13 +1385,13 @@ func newEngineWithRunners(t *testing.T, cfg *engine.Config, factories map[string
 
 	db := newFakeStore()
 
-	return engine.New(*cfg, registry, db), db
+	return engine.New(cfg, registry, engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}), db
 }
 
 func parseFlow(t *testing.T, text string) *workflow.Workflow {
 	t.Helper()
 
-	flow, err := workflow.Parse([]byte(text))
+	flow, err := workflow.ParseInDir([]byte(text), "")
 	if err != nil {
 		t.Fatalf("parse workflow: %v", err)
 	}
@@ -1334,10 +1418,10 @@ func wantRunStatus(t *testing.T, run *store.Run, want store.RunStatus) {
 	}
 }
 
-func wantActionStatus(t *testing.T, db *fakeStore, runID, name string, want store.ActionStatus) *store.ActionResult {
+func (f *fakeStore) wantActionStatus(t *testing.T, runID, name string, want store.ActionStatus) *store.ActionResult {
 	t.Helper()
 
-	result := db.storedAction(runID, name)
+	result := f.storedAction(runID, name)
 	if result == nil {
 		t.Fatalf("no stored result for action %q", name)
 	}
@@ -1390,7 +1474,7 @@ func TestListIndexResolvesInParamsAndCondition(t *testing.T) {
 
 	// down running at all proves the list index resolved inside the condition;
 	// a failed resolve there would skip or fail it instead.
-	wantActionStatus(t, db, run.ID, "down", store.ActionSucceeded)
+	db.wantActionStatus(t, run.ID, "down", store.ActionSucceeded)
 
 	got := sink.snapshot()
 
@@ -1445,7 +1529,7 @@ params = { fn = "capture", bad = "` + tt.ref + `" }
 
 			wantRunStatus(t, run, store.RunFailed)
 
-			failed := wantActionStatus(t, db, run.ID, "down", store.ActionFailed)
+			failed := db.wantActionStatus(t, run.ID, "down", store.ActionFailed)
 			wantErrCode(t, failed.Error, engine.CodePreconditionFailed)
 
 			if sink.snapshot() != nil {

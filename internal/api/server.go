@@ -58,8 +58,28 @@ type Config struct {
 	// transport, which the localhost guard still protects.
 	Creds credentials.TransportCredentials
 
-	// Store is the durable run store.
-	Store store.Store
+	// Runs reads run history for WorkflowService and the admin health check.
+	Runs store.RunReader
+
+	// Approvals holds the approval gates WorkflowService decides.
+	Approvals store.ApprovalStore
+
+	// Versions records the prior definition a workflow save replaces, so the
+	// save has a rollback point.
+	Versions store.WorkflowVersionStore
+
+	// Suggestions backs SuggestionService.
+	Suggestions store.SuggestionStore
+
+	// Pauses holds the per-workflow pause flags GovernanceService sets, clears,
+	// and reports.
+	Pauses store.WorkflowPauseStore
+
+	// Spend answers GovernanceService's current-period spend for a workflow.
+	Spend store.SpendLedger
+
+	// Audit is the governance audit log GovernanceService appends to and lists.
+	Audit store.AuditLog
 
 	// Memory is the memory entry store.
 	Memory memory.Store
@@ -349,7 +369,9 @@ func (s *Server) startGRPC() {
 		logger:        s.logger,
 	})
 	cairnosv1.RegisterWorkflowServiceServer(s.grpcServer, &workflowService{
-		store:         s.cfg.Store,
+		runs:          s.cfg.Runs,
+		approvals:     s.cfg.Approvals,
+		versions:      s.cfg.Versions,
 		manager:       s.cfg.Manager,
 		workflowsDir:  s.cfg.WorkflowsDir,
 		authenticator: s.cfg.Auth,
@@ -369,9 +391,9 @@ func (s *Server) startGRPC() {
 		cairnosv1.RegisterChatServiceServer(s.grpcServer, &chatService{agent: s.cfg.Chat})
 	}
 
-	cairnosv1.RegisterSuggestionServiceServer(s.grpcServer, &suggestionService{store: s.cfg.Store})
+	cairnosv1.RegisterSuggestionServiceServer(s.grpcServer, &suggestionService{store: s.cfg.Suggestions})
 	cairnosv1.RegisterAdminServiceServer(s.grpcServer, &adminService{
-		store:    s.cfg.Store,
+		store:    s.cfg.Runs,
 		registry: s.cfg.Registry,
 		breakers: s.cfg.Breakers,
 		manager:  s.cfg.Manager,
@@ -379,7 +401,9 @@ func (s *Server) startGRPC() {
 		logger:   s.logger,
 	})
 	cairnosv1.RegisterGovernanceServiceServer(s.grpcServer, &governanceService{
-		store:         s.cfg.Store,
+		pauses:        s.cfg.Pauses,
+		spend:         s.cfg.Spend,
+		auditLog:      s.cfg.Audit,
 		manager:       s.cfg.Manager,
 		resolver:      NewWorkflowResolver(s.cfg.WorkflowsDir, s.logger),
 		authenticator: s.cfg.Auth,

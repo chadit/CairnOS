@@ -51,13 +51,15 @@ const (
 // globChars are the characters that make a ref a tag pattern rather than a name.
 const globChars = "*?["
 
-// Exit statuses the ancestry probe reads. merge-base --is-ancestor documents 1
-// as "not an ancestor" and reserves every other non-zero status for a real
-// failure, so the two must never be confused. unknownExit stands for a failure
-// that never became a process exit at all.
+// Exit statuses the probes read. merge-base --is-ancestor documents 1 as "not
+// an ancestor", and symbolic-ref -q exits 1 when HEAD is detached. Both
+// reserve every other non-zero status for a real failure, so the two must
+// never be confused. unknownExit stands for a failure that never became a
+// process exit at all.
 const (
-	exitNotAncestor = 1
-	unknownExit     = -1
+	exitNotAncestor    = 1
+	exitNotSymbolicRef = 1
+	unknownExit        = -1
 )
 
 // parentPerm is the mode for a parent directory created on the way to dest:
@@ -178,8 +180,19 @@ func Sync(ctx context.Context, git Git, spec Spec) (Result, error) {
 		return Result{}, err
 	}
 
-	if blocking != "" {
-		return resolveBlocked(runCtx, git, spec, want, old, blocking)
+	// A tree that cannot move on its own is either forced back onto the ref or
+	// reported as a skip that writes nothing. A skip is a success, which is the
+	// whole point of dirty_reset = false: a run that fails every few minutes
+	// notifies every few minutes.
+	reset := blocking != ""
+	if reset && !spec.DirtyReset {
+		return Result{Old: old, New: old, Skipped: blocking}, nil
+	}
+
+	if reset {
+		if forceErr := forceOnto(runCtx, git, spec, want); forceErr != nil {
+			return Result{}, forceErr
+		}
 	}
 
 	moved, err := shortHead(runCtx, git, spec.Dest)
@@ -187,7 +200,7 @@ func Sync(ctx context.Context, git Git, spec Spec) (Result, error) {
 		return Result{}, err
 	}
 
-	return Result{Old: old, New: moved}, nil
+	return Result{Old: old, New: moved, Reset: reset}, nil
 }
 
 // fetchOrigin updates every remote-tracking ref and tag from origin. The
@@ -196,7 +209,10 @@ func Sync(ctx context.Context, git Git, spec Spec) (Result, error) {
 // the next call.
 func fetchOrigin(ctx context.Context, git Git, spec Spec) error {
 	if _, err := git(ctx, spec.Dest, "fetch", "--prune", "--tags", "origin"); err != nil {
-		return transientf(err, CodeFetch, "fetch origin in %s: %v", spec.Dest, err)
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: CodeFetch,
+			Message: fmt.Sprintf("fetch origin in %s: %v", spec.Dest, err), Cause: err,
+		}
 	}
 
 	return nil
@@ -235,29 +251,6 @@ func tryAdvance(ctx context.Context, git Git, spec Spec, want target) (string, e
 	return advance(ctx, git, spec, want)
 }
 
-// resolveBlocked settles a tree that cannot move on its own: force it back onto
-// the ref, or report the skip and write nothing. A skip is a success, which is
-// the whole point of dirty_reset = false: a run that fails every few minutes
-// notifies every few minutes.
-func resolveBlocked(
-	ctx context.Context, git Git, spec Spec, want target, old, blocking string,
-) (Result, error) {
-	if !spec.DirtyReset {
-		return Result{Old: old, New: old, Skipped: blocking}, nil
-	}
-
-	if err := forceOnto(ctx, git, spec, want); err != nil {
-		return Result{}, err
-	}
-
-	moved, err := shortHead(ctx, git, spec.Dest)
-	if err != nil {
-		return Result{}, err
-	}
-
-	return Result{Old: old, New: moved, Reset: true}, nil
-}
-
 // destPresent reports whether dest already exists. A stat that fails for any
 // reason other than absence is permanent: serve cannot clone over a path it
 // cannot even read.
@@ -271,7 +264,10 @@ func destPresent(dest string) (bool, error) {
 		return false, nil
 	}
 
-	return false, permanentf(err, CodeGit, "read %s: %v", dest, err)
+	return false, &runner.Error{
+		Class: runner.ClassPermanent, Code: CodeGit,
+		Message: fmt.Sprintf("read %s: %v", dest, err), Cause: err,
+	}
 }
 
 // cloneInto clones the repository and leaves the configured ref checked out.
@@ -283,11 +279,17 @@ func cloneInto(ctx context.Context, git Git, spec Spec) error {
 	parent := filepath.Dir(spec.Dest)
 
 	if err := os.MkdirAll(parent, parentPerm); err != nil {
-		return permanentf(err, CodeGit, "create %s: %v", parent, err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("create %s: %v", parent, err), Cause: err,
+		}
 	}
 
 	if _, err := git(ctx, parent, "clone", "--", spec.Repo, spec.Dest); err != nil {
-		return transientf(err, CodeClone, "clone %s into %s: %v", spec.Repo, spec.Dest, err)
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: CodeClone,
+			Message: fmt.Sprintf("clone %s into %s: %v", spec.Repo, spec.Dest, err), Cause: err,
+		}
 	}
 
 	return checkoutRef(ctx, git, spec)
@@ -312,7 +314,10 @@ func verifyExisting(ctx context.Context, git Git, spec Spec, logger *slog.Logger
 func verifyOrigin(ctx context.Context, git Git, spec Spec) error {
 	toplevel, err := git(ctx, spec.Dest, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return permanentf(err, CodeNotWorktree, "%s is not a git work tree: %v", spec.Dest, err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeNotWorktree,
+			Message: fmt.Sprintf("%s is not a git work tree: %v", spec.Dest, err), Cause: err,
+		}
 	}
 
 	if rootErr := sameDir(toplevel, spec.Dest); rootErr != nil {
@@ -321,12 +326,17 @@ func verifyOrigin(ctx context.Context, git Git, spec Spec) error {
 
 	origin, err := git(ctx, spec.Dest, "config", "--get", "remote.origin.url")
 	if err != nil {
-		return permanentf(err, CodeMismatch, "%s has no origin remote: %v", spec.Dest, err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeMismatch,
+			Message: fmt.Sprintf("%s has no origin remote: %v", spec.Dest, err), Cause: err,
+		}
 	}
 
 	if origin != spec.Repo {
-		return permanentf(nil, CodeMismatch, "%s has origin %q, but source %s is %q",
-			spec.Dest, origin, spec.Name, spec.Repo)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeMismatch,
+			Message: fmt.Sprintf("%s has origin %q, but source %s is %q", spec.Dest, origin, spec.Name, spec.Repo),
+		}
 	}
 
 	return nil
@@ -350,8 +360,10 @@ func sameDir(toplevel, dest string) error {
 		return nil
 	}
 
-	return permanentf(nil, CodeNotWorktree,
-		"%s is inside the work tree rooted at %s, not the root of one", dest, root)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: CodeNotWorktree,
+		Message: fmt.Sprintf("%s is inside the work tree rooted at %s, not the root of one", dest, root),
+	}
 }
 
 // positionExisting leaves an existing tree on the configured ref. Moving a pin
@@ -485,7 +497,10 @@ func checkoutTarget(ctx context.Context, git Git, spec Spec, want target) error 
 	}
 
 	if _, err := git(ctx, spec.Dest, "checkout", want.name, "--"); err != nil {
-		return permanentf(err, CodeGit, "check out branch %s in %s: %v", want.name, spec.Dest, err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("check out branch %s in %s: %v", want.name, spec.Dest, err), Cause: err,
+		}
 	}
 
 	return nil
@@ -504,15 +519,19 @@ func resolveRef(ctx context.Context, git Git, spec Spec) (target, error) {
 
 	switch {
 	case isBranch && isTag:
-		return target{}, permanentf(nil, CodeAmbiguous,
-			"ref %q of source %s names both a branch and a tag", spec.Ref, spec.Name)
+		return target{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeAmbiguous,
+			Message: fmt.Sprintf("ref %q of source %s names both a branch and a tag", spec.Ref, spec.Name),
+		}
 	case isBranch:
 		return target{name: spec.Ref, branch: true}, nil
 	case isTag:
 		return target{name: spec.Ref}, nil
 	default:
-		return target{}, permanentf(nil, CodeNoRef,
-			"ref %q of source %s names no remote branch or tag", spec.Ref, spec.Name)
+		return target{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeNoRef,
+			Message: fmt.Sprintf("ref %q of source %s names no remote branch or tag", spec.Ref, spec.Name),
+		}
 	}
 }
 
@@ -523,15 +542,20 @@ func resolveRef(ctx context.Context, git Git, spec Spec) (target, error) {
 func resolveGlob(ctx context.Context, git Git, spec Spec) (target, error) {
 	listed, err := git(ctx, spec.Dest, "tag", "--list", spec.Ref, "--sort=-v:refname")
 	if err != nil {
-		return target{}, permanentf(err, CodeGit, "list tags matching %q: %v", spec.Ref, err)
+		return target{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("list tags matching %q: %v", spec.Ref, err), Cause: err,
+		}
 	}
 
 	newest, _, _ := strings.Cut(listed, "\n")
 
 	newest = strings.TrimSpace(newest)
 	if newest == "" {
-		return target{}, permanentf(nil, CodeNoRef,
-			"tag pattern %q of source %s matches no tag", spec.Ref, spec.Name)
+		return target{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeNoRef,
+			Message: fmt.Sprintf("tag pattern %q of source %s matches no tag", spec.Ref, spec.Name),
+		}
 	}
 
 	return target{name: newest}, nil
@@ -551,7 +575,10 @@ func refExists(ctx context.Context, git Git, dir, ref string) bool {
 func localChanges(ctx context.Context, git Git, spec Spec) (bool, error) {
 	status, err := git(ctx, spec.Dest, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
-		return false, permanentf(err, CodeGit, "read the status of %s: %v", spec.Dest, err)
+		return false, &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("read the status of %s: %v", spec.Dest, err), Cause: err,
+		}
 	}
 
 	return status != "", nil
@@ -575,8 +602,15 @@ func advance(ctx context.Context, git Git, spec Spec, want target) (string, erro
 // resolveRef to decide what it means.
 func fastForward(ctx context.Context, git Git, spec Spec, want target) (string, error) {
 	head, err := git(ctx, spec.Dest, "symbolic-ref", "--short", "-q", "HEAD")
+	if exitCode(err) == exitNotSymbolicRef {
+		return reasonDetached, nil
+	}
+
 	if err != nil {
-		return reasonDetached, nil //nolint:nilerr // -q means a non-zero exit here is a detached HEAD, not a failure
+		return "", &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("read the branch of %s: %v", spec.Dest, err), Cause: err,
+		}
 	}
 
 	if head != want.name {
@@ -595,8 +629,10 @@ func fastForward(ctx context.Context, git Git, spec Spec, want target) (string, 
 	}
 
 	if _, mergeErr := git(ctx, spec.Dest, "merge", "--ff-only", remote); mergeErr != nil {
-		return "", permanentf(mergeErr, CodeGit,
-			"fast-forward %s to %s: %v", spec.Dest, remote, mergeErr)
+		return "", &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("fast-forward %s to %s: %v", spec.Dest, remote, mergeErr), Cause: mergeErr,
+		}
 	}
 
 	return "", nil
@@ -617,7 +653,10 @@ func remoteIsAhead(ctx context.Context, git Git, dir, remote string) (bool, erro
 		return false, nil
 	}
 
-	return false, permanentf(err, CodeGit, "compare %s with %s: %v", dir, remote, err)
+	return false, &runner.Error{
+		Class: runner.ClassPermanent, Code: CodeGit,
+		Message: fmt.Sprintf("compare %s with %s: %v", dir, remote, err), Cause: err,
+	}
 }
 
 // exitCode reports the status a failed git invocation exited with, or
@@ -657,7 +696,10 @@ func forceOntoBranch(ctx context.Context, git Git, spec Spec, want target) error
 	remote := remoteRef(want.name)
 
 	if _, err := git(ctx, spec.Dest, "checkout", "-f", "-B", want.name, remote); err != nil {
-		return permanentf(err, CodeGit, "force %s onto %s: %v", spec.Dest, remote, err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("force %s onto %s: %v", spec.Dest, remote, err), Cause: err,
+		}
 	}
 
 	return nil
@@ -667,7 +709,10 @@ func forceOntoBranch(ctx context.Context, git Git, spec Spec, want target) error
 // shape an ordinary pinned-tag sync leaves behind.
 func forceOntoTag(ctx context.Context, git Git, spec Spec, tag string) error {
 	if _, err := git(ctx, spec.Dest, "checkout", "-f", "--detach", "refs/tags/"+tag); err != nil {
-		return permanentf(err, CodeGit, "force %s onto tag %s: %v", spec.Dest, tag, err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("force %s onto tag %s: %v", spec.Dest, tag, err), Cause: err,
+		}
 	}
 
 	return nil
@@ -686,7 +731,10 @@ func detachAtTag(ctx context.Context, git Git, spec Spec, tag string) error {
 	}
 
 	if _, checkoutErr := git(ctx, spec.Dest, "checkout", "--detach", "refs/tags/"+tag); checkoutErr != nil {
-		return permanentf(checkoutErr, CodeGit, "check out tag %s in %s: %v", tag, spec.Dest, checkoutErr)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("check out tag %s in %s: %v", tag, spec.Dest, checkoutErr), Cause: checkoutErr,
+		}
 	}
 
 	return nil
@@ -697,12 +745,18 @@ func detachAtTag(ctx context.Context, git Git, spec Spec, tag string) error {
 func tagAndHead(ctx context.Context, git Git, spec Spec, tag string) (string, string, error) {
 	pinned, err := git(ctx, spec.Dest, "rev-parse", "refs/tags/"+tag+"^{commit}")
 	if err != nil {
-		return "", "", permanentf(err, CodeGit, "resolve tag %s in %s: %v", tag, spec.Dest, err)
+		return "", "", &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("resolve tag %s in %s: %v", tag, spec.Dest, err), Cause: err,
+		}
 	}
 
 	head, err := git(ctx, spec.Dest, "rev-parse", "HEAD")
 	if err != nil {
-		return "", "", permanentf(err, CodeGit, "resolve HEAD in %s: %v", spec.Dest, err)
+		return "", "", &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("resolve HEAD in %s: %v", spec.Dest, err), Cause: err,
+		}
 	}
 
 	return pinned, head, nil
@@ -712,7 +766,10 @@ func tagAndHead(ctx context.Context, git Git, spec Spec, tag string) (string, st
 func shortHead(ctx context.Context, git Git, dir string) (string, error) {
 	head, err := git(ctx, dir, "rev-parse", "--short", "HEAD")
 	if err != nil {
-		return "", permanentf(err, CodeGit, "resolve HEAD in %s: %v", dir, err)
+		return "", &runner.Error{
+			Class: runner.ClassPermanent, Code: CodeGit,
+			Message: fmt.Sprintf("resolve HEAD in %s: %v", dir, err), Cause: err,
+		}
 	}
 
 	return head, nil
@@ -736,24 +793,4 @@ func logReady(ctx context.Context, git Git, spec Spec, logger *slog.Logger) {
 	}
 
 	logger.Info("source ready", "source", spec.Name, "dest", spec.Dest, "ref", spec.Ref, "head", head)
-}
-
-// permanentf builds a classified failure retrying cannot clear. cause is the
-// git error behind it, or nil when this package decided on its own. Setting
-// Cause is what %w would do here: runner.Error unwraps to it, so a caller can
-// still tell a DNS failure from an auth failure inside one code.
-func permanentf(cause error, code, format string, args ...any) error {
-	return &runner.Error{
-		Class: runner.ClassPermanent, Code: code,
-		Message: fmt.Sprintf(format, args...), Cause: cause,
-	}
-}
-
-// transientf builds a classified failure a later attempt may clear on its own,
-// carrying its cause the same way permanentf does.
-func transientf(cause error, code, format string, args ...any) error {
-	return &runner.Error{
-		Class: runner.ClassTransient, Code: code,
-		Message: fmt.Sprintf(format, args...), Cause: cause,
-	}
 }

@@ -204,15 +204,6 @@ func Install(ctx context.Context, opts *Options) (Result, error) {
 	return Result{Path: opts.Dest, Version: version, Previous: previous, Installed: true}, nil
 }
 
-// installError builds a refusal or failure this package reaches while it
-// fetches, checks, or places the bw binary. It returns the concrete type on
-// purpose: a constructor never returns nil, so the typed-nil interface trap
-// cannot apply, and a caller holding the result keeps Code and Details without
-// a type assertion.
-func installError(code, format string, args ...any) *cairnerr.Error {
-	return cairnerr.Newf(code, format, args...)
-}
-
 // checkSource refuses any source but a Bitwarden CLI release archive, before
 // anything is fetched. The URL is built from a generated pin, and this keeps a
 // pin edited by hand, or the next caller, from pointing the install anywhere
@@ -220,7 +211,7 @@ func installError(code, format string, args ...any) *cairnerr.Error {
 // to https as well.
 func checkSource(source string) error {
 	if !releaseURL.MatchString(source) {
-		return installError(CodeSource, "the download URL %s is not a Bitwarden CLI release archive", source)
+		return fmt.Errorf("check download source: %w", cairnerr.Newf(CodeSource, "the download URL %s is not a Bitwarden CLI release archive", source))
 	}
 
 	return nil
@@ -263,9 +254,9 @@ func existingBinary(opts *Options) (bool, string, error) {
 		return false, sum, nil
 	}
 
-	return false, "", installError(CodeExisting,
+	return false, "", fmt.Errorf("check existing binary: %w", cairnerr.Newf(CodeExisting,
 		"%s has sha256 %s; the pinned version %s has sha256 %s; re-run with --force to replace it",
-		opts.Dest, sum, opts.Version, opts.BinarySHA256)
+		opts.Dest, sum, opts.Version, opts.BinarySHA256))
 }
 
 // sidecarPath is where the digest of the installed binary is recorded, beside
@@ -301,7 +292,11 @@ func recordDigest(opts *Options) error {
 
 	body := []byte(strings.ToLower(opts.BinarySHA256) + "\n")
 	if err := os.WriteFile(path, body, sidecarPerm); err != nil {
-		return cairnerr.Wrapf(err, CodeInstall, "record the installed digest in %s: %v", path, err)
+		return &cairnerr.Error{
+			Code:    CodeInstall,
+			Message: fmt.Sprintf("record the installed digest in %s: %v", path, err),
+			Cause:   err,
+		}
 	}
 
 	return nil
@@ -321,14 +316,14 @@ func exists(path string) bool {
 func FileDigest(path string) (string, error) {
 	file, err := os.Open(path) // #nosec G304 -- the caller names the file it wants hashed
 	if err != nil {
-		return "", cairnerr.Wrapf(err, CodeChecksum, "open %s: %v", path, err)
+		return "", &cairnerr.Error{Code: CodeChecksum, Message: fmt.Sprintf("open %s: %v", path, err), Cause: err}
 	}
 
 	defer func() { _ = file.Close() }()
 
 	sum, err := EntryDigest(file)
 	if err != nil {
-		return "", cairnerr.Wrapf(err, CodeChecksum, "read %s: %v", path, err)
+		return "", &cairnerr.Error{Code: CodeChecksum, Message: fmt.Sprintf("read %s: %v", path, err), Cause: err}
 	}
 
 	return sum, nil
@@ -341,7 +336,7 @@ func FileDigest(path string) (string, error) {
 func EntryDigest(source io.Reader) (string, error) {
 	digest := sha256.New()
 	if _, err := io.Copy(digest, source); err != nil {
-		return "", cairnerr.Wrapf(err, CodeChecksum, "hash the stream: %v", err)
+		return "", &cairnerr.Error{Code: CodeChecksum, Message: fmt.Sprintf("hash the stream: %v", err), Cause: err}
 	}
 
 	return hex.EncodeToString(digest.Sum(nil)), nil
@@ -352,12 +347,12 @@ func EntryDigest(source io.Reader) (string, error) {
 // which is what verifying it at install time cannot catch.
 func prepareDir(dir string) error {
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
-		return cairnerr.Wrapf(err, CodeInstall, "create %s: %v", dir, err)
+		return &cairnerr.Error{Code: CodeInstall, Message: fmt.Sprintf("create %s: %v", dir, err), Cause: err}
 	}
 
 	info, err := os.Stat(dir)
 	if err != nil {
-		return cairnerr.Wrapf(err, CodeBinDir, "inspect %s: %v", dir, err)
+		return &cairnerr.Error{Code: CodeBinDir, Message: fmt.Sprintf("inspect %s: %v", dir, err), Cause: err}
 	}
 
 	return dirTakeoverRisk(dir, info)
@@ -382,24 +377,24 @@ func ProbeVersion(ctx context.Context, lookup environ.Lookup, binary string, tim
 
 	out, err := execretry.Output(probe, func() (*exec.Cmd, error) {
 		command := exec.CommandContext(probe, binary, "--version") // #nosec G204 -- the caller names the binary to probe
-		command.Env = probeEnv(lookup)
+		// The whole environment mirrors the allowlist the Bitwarden client
+		// builds for its own children, minus the vault variables, which a
+		// version probe never needs.
+		command.Env = environ.Environ(lookup, "PATH", "HOME")
 		command.Stdin = nil
 		command.WaitDelay = waitDelay
 
 		return command, nil
 	})
 	if err != nil {
-		return "", cairnerr.Wrapf(err, CodeVersion, "run %s --version: %v", binary, err)
+		return "", &cairnerr.Error{
+			Code:    CodeVersion,
+			Message: fmt.Sprintf("run %s --version: %v", binary, err),
+			Cause:   err,
+		}
 	}
 
 	return strings.TrimSpace(string(out)), nil
-}
-
-// probeEnv is the child's whole environment. It mirrors the allowlist the
-// Bitwarden client builds for its own children, minus the vault variables,
-// which a version probe never needs.
-func probeEnv(lookup environ.Lookup) []string {
-	return environ.Environ(lookup, "PATH", "HOME")
 }
 
 // download fetches the archive into a temp file beside the destination and
@@ -420,7 +415,11 @@ func download(ctx context.Context, opts *Options, dir string) (string, error) {
 
 	temp, err := os.CreateTemp(dir, "bw-download-*")
 	if err != nil {
-		return "", cairnerr.Wrapf(err, CodeDownload, "create a temp file in %s: %v", dir, err)
+		return "", &cairnerr.Error{
+			Code:    CodeDownload,
+			Message: fmt.Sprintf("create a temp file in %s: %v", dir, err),
+			Cause:   err,
+		}
 	}
 
 	sum, err := copyChecked(temp, body, maxArchive(opts))
@@ -433,8 +432,8 @@ func download(ctx context.Context, opts *Options, dir string) (string, error) {
 	if !strings.EqualFold(sum, opts.ArchiveSHA256) {
 		removeTemp(temp.Name(), opts.log())
 
-		return "", installError(CodeChecksum,
-			"%s has sha256 %s, want the pinned %s", opts.URL, sum, opts.ArchiveSHA256)
+		return "", fmt.Errorf("verify archive checksum: %w", cairnerr.Newf(CodeChecksum,
+			"%s has sha256 %s, want the pinned %s", opts.URL, sum, opts.ArchiveSHA256))
 	}
 
 	return temp.Name(), nil
@@ -445,18 +444,22 @@ func download(ctx context.Context, opts *Options, dir string) (string, error) {
 func open(ctx context.Context, opts *Options) (io.ReadCloser, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, opts.URL, http.NoBody)
 	if err != nil {
-		return nil, cairnerr.Wrapf(err, CodeDownload, "build a request for %s: %v", opts.URL, err)
+		return nil, &cairnerr.Error{
+			Code:    CodeDownload,
+			Message: fmt.Sprintf("build a request for %s: %v", opts.URL, err),
+			Cause:   err,
+		}
 	}
 
 	response, err := client(opts).Do(request)
 	if err != nil {
-		return nil, cairnerr.Wrapf(err, CodeDownload, "fetch %s: %v", opts.URL, err)
+		return nil, &cairnerr.Error{Code: CodeDownload, Message: fmt.Sprintf("fetch %s: %v", opts.URL, err), Cause: err}
 	}
 
 	if response.StatusCode != http.StatusOK {
 		_ = response.Body.Close()
 
-		return nil, installError(CodeDownload, "%s answered HTTP %d", opts.URL, response.StatusCode)
+		return nil, fmt.Errorf("open download: %w", cairnerr.Newf(CodeDownload, "%s answered HTTP %d", opts.URL, response.StatusCode))
 	}
 
 	return response.Body, nil
@@ -475,11 +478,15 @@ func copyChecked(file *os.File, source io.Reader, limit int64) (string, error) {
 	}
 
 	if err != nil {
-		return "", cairnerr.Wrapf(err, CodeDownload, "write %s: %v", file.Name(), err)
+		return "", &cairnerr.Error{
+			Code:    CodeDownload,
+			Message: fmt.Sprintf("write %s: %v", file.Name(), err),
+			Cause:   err,
+		}
 	}
 
 	if written > limit {
-		return "", installError(CodeDownload, "the download is larger than the %d byte limit", limit)
+		return "", fmt.Errorf("copy download: %w", cairnerr.Newf(CodeDownload, "the download is larger than the %d byte limit", limit))
 	}
 
 	return hex.EncodeToString(digest.Sum(nil)), nil
@@ -491,7 +498,11 @@ func copyChecked(file *os.File, source io.Reader, limit int64) (string, error) {
 func extract(archive string, opts *Options) error {
 	reader, err := zip.OpenReader(archive)
 	if err != nil {
-		return cairnerr.Wrapf(err, CodeArchive, "read %s as a zip: %v", archive, err)
+		return &cairnerr.Error{
+			Code:    CodeArchive,
+			Message: fmt.Sprintf("read %s as a zip: %v", archive, err),
+			Cause:   err,
+		}
 	}
 
 	defer func() { _ = reader.Close() }()
@@ -503,7 +514,11 @@ func extract(archive string, opts *Options) error {
 
 	source, err := entry.Open()
 	if err != nil {
-		return cairnerr.Wrapf(err, CodeArchive, "open %s inside the archive: %v", entry.Name, err)
+		return &cairnerr.Error{
+			Code:    CodeArchive,
+			Message: fmt.Sprintf("open %s inside the archive: %v", entry.Name, err),
+			Cause:   err,
+		}
 	}
 
 	defer func() { _ = source.Close() }()
@@ -522,15 +537,15 @@ func findEntry(reader *zip.ReadCloser) (*zip.File, error) {
 		}
 
 		if !file.Mode().IsRegular() {
-			return nil, installError(CodeArchive,
-				"the %q entry is mode %s, not a regular file", entryName, file.Mode())
+			return nil, fmt.Errorf("find archive entry: %w", cairnerr.Newf(CodeArchive,
+				"the %q entry is mode %s, not a regular file", entryName, file.Mode()))
 		}
 
 		return file, nil
 	}
 
-	return nil, installError(CodeArchive,
-		"the archive holds no entry named %q; it holds %s", entryName, entryNames(reader))
+	return nil, fmt.Errorf("find archive entry: %w", cairnerr.Newf(CodeArchive,
+		"the archive holds no entry named %q; it holds %s", entryName, entryNames(reader)))
 }
 
 // entryNames lists what the archive did hold, so a refusal says what arrived.
@@ -555,7 +570,11 @@ func entryNames(reader *zip.ReadCloser) string {
 func place(source io.Reader, opts *Options) error {
 	temp, err := os.CreateTemp(filepath.Dir(opts.Dest), "bw-install-*")
 	if err != nil {
-		return cairnerr.Wrapf(err, CodeInstall, "create a temp file beside %s: %v", opts.Dest, err)
+		return &cairnerr.Error{
+			Code:    CodeInstall,
+			Message: fmt.Sprintf("create a temp file beside %s: %v", opts.Dest, err),
+			Cause:   err,
+		}
 	}
 
 	if err := fill(temp, source, opts); err != nil {
@@ -567,7 +586,11 @@ func place(source io.Reader, opts *Options) error {
 	if err := os.Rename(temp.Name(), opts.Dest); err != nil {
 		removeTemp(temp.Name(), opts.log())
 
-		return cairnerr.Wrapf(err, CodeInstall, "move the binary into %s: %v", opts.Dest, err)
+		return &cairnerr.Error{
+			Code:    CodeInstall,
+			Message: fmt.Sprintf("move the binary into %s: %v", opts.Dest, err),
+			Cause:   err,
+		}
 	}
 
 	return nil
@@ -579,7 +602,11 @@ func place(source io.Reader, opts *Options) error {
 func fill(temp *os.File, source io.Reader, opts *Options) (err error) {
 	defer func() {
 		if closeErr := temp.Close(); closeErr != nil && err == nil {
-			err = cairnerr.Wrapf(closeErr, CodeInstall, "close %s: %v", temp.Name(), closeErr)
+			err = &cairnerr.Error{
+				Code:    CodeInstall,
+				Message: fmt.Sprintf("close %s: %v", temp.Name(), closeErr),
+				Cause:   closeErr,
+			}
 		}
 	}()
 
@@ -588,27 +615,31 @@ func fill(temp *os.File, source io.Reader, opts *Options) (err error) {
 
 	written, err := io.Copy(io.MultiWriter(temp, digest), io.LimitReader(source, limit+1))
 	if err != nil {
-		return cairnerr.Wrapf(err, CodeInstall, "write %s: %v", temp.Name(), err)
+		return &cairnerr.Error{Code: CodeInstall, Message: fmt.Sprintf("write %s: %v", temp.Name(), err), Cause: err}
 	}
 
 	if written > limit {
-		return installError(CodeInstall, "the binary is larger than the %d byte limit", limit)
+		return fmt.Errorf("copy binary: %w", cairnerr.Newf(CodeInstall, "the binary is larger than the %d byte limit", limit))
 	}
 
 	if sum := hex.EncodeToString(digest.Sum(nil)); !strings.EqualFold(sum, opts.BinarySHA256) {
-		return installError(CodeChecksum,
-			"the binary inside the archive has sha256 %s, want the pinned %s", sum, opts.BinarySHA256)
+		return fmt.Errorf("verify binary checksum: %w", cairnerr.Newf(CodeChecksum,
+			"the binary inside the archive has sha256 %s, want the pinned %s", sum, opts.BinarySHA256))
 	}
 
 	if err := temp.Chmod(binaryPerm); err != nil {
-		return cairnerr.Wrapf(err, CodeInstall, "set the mode of %s: %v", temp.Name(), err)
+		return &cairnerr.Error{
+			Code:    CodeInstall,
+			Message: fmt.Sprintf("set the mode of %s: %v", temp.Name(), err),
+			Cause:   err,
+		}
 	}
 
 	// The probe execs this file a moment from now. Flushing here means the exec
 	// reads what the digest above was taken over, not a page cache the host has
 	// not committed yet.
 	if err := temp.Sync(); err != nil {
-		return cairnerr.Wrapf(err, CodeInstall, "flush %s: %v", temp.Name(), err)
+		return &cairnerr.Error{Code: CodeInstall, Message: fmt.Sprintf("flush %s: %v", temp.Name(), err), Cause: err}
 	}
 
 	return nil
@@ -634,12 +665,12 @@ func client(opts *Options) *http.Client {
 // standard library's own hop limit.
 func refuseDowngrade(request *http.Request, via []*http.Request) error {
 	if request.URL.Scheme != httpsScheme {
-		return installError(CodeSource, "the download was redirected to %q, which is not https",
-			request.URL.Scheme)
+		return fmt.Errorf("follow redirect: %w", cairnerr.Newf(CodeSource, "the download was redirected to %q, which is not https",
+			request.URL.Scheme))
 	}
 
 	if len(via) >= maxRedirects {
-		return installError(CodeDownload, "the download was redirected %d times", len(via))
+		return fmt.Errorf("follow redirect: %w", cairnerr.Newf(CodeDownload, "the download was redirected %d times", len(via)))
 	}
 
 	return nil

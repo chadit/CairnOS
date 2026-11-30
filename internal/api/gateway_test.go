@@ -289,7 +289,7 @@ func TestGatewayRejectsBadRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			code, body := httpRequest(t, fix.transport, tt.method, fix.httpBase+tt.path, tt.body)
+			code, body := httpDo(t, fix.transport, gatewayCall{method: tt.method, url: fix.httpBase + tt.path, body: tt.body})
 			if code != tt.wantCode {
 				t.Fatalf("%s %s = %d (%s), want %d", tt.method, tt.path, code, body, tt.wantCode)
 			}
@@ -310,39 +310,6 @@ func TestGatewayRejectsBadRequests(t *testing.T) {
 			}
 		})
 	}
-}
-
-// httpRequest sends one gateway request with an optional body and returns the
-// status code and the whole body, which the routing failures answer in one
-// piece.
-func httpRequest(t *testing.T, transport *nettest.Network, method, url, body string) (int, []byte) {
-	t.Helper()
-
-	var payload io.Reader = http.NoBody
-	if body != "" {
-		payload = strings.NewReader(body)
-	}
-
-	req, err := http.NewRequestWithContext(t.Context(), method, url, payload)
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-
-	req.Header.Set("Content-Type", jsonContentType)
-
-	resp, err := transport.Client().Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, url, err)
-	}
-
-	defer func() { _ = resp.Body.Close() }()
-
-	read, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read body: %v", err)
-	}
-
-	return resp.StatusCode, read
 }
 
 func TestServerRefusesNetworkBinds(t *testing.T) {
@@ -396,13 +363,19 @@ func newGuardServer(t *testing.T, grpcAddr, httpAddr string, policy api.BindPoli
 	t.Cleanup(func() { _ = mem.Close() })
 
 	manager := api.NewManager(nil)
-	manager.Bind(engine.New(testEngineConfig(manager), testRegistry(t), db))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	return api.NewServer(&api.Config{
 		GRPCAddr:     grpcAddr,
 		HTTPAddr:     httpAddr,
 		WorkflowsDir: dir,
-		Store:        db,
+		Runs:         db,
+		Approvals:    db,
+		Versions:     db,
+		Suggestions:  db,
+		Pauses:       db,
+		Spend:        db,
+		Audit:        db,
 		Memory:       mem,
 		Registry:     testRegistry(t),
 		Manager:      manager,

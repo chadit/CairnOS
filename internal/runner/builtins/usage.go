@@ -209,7 +209,7 @@ type UsageWindow struct {
 func NewUsage(cfg map[string]any, opts UsageOptions) (*Usage, error) {
 	script, err := decodeUsageScript(cfg, opts.Hosts)
 	if err != nil {
-		return nil, &configError{runner: UsageName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, UsageName, err)
 	}
 
 	fallback := defaultUsageTimeout
@@ -219,12 +219,12 @@ func NewUsage(cfg map[string]any, opts UsageOptions) (*Usage, error) {
 
 	timeout, err := decodeUsageTimeout(cfg, fallback)
 	if err != nil {
-		return nil, &configError{runner: UsageName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, UsageName, err)
 	}
 
 	resetDue, err := decodeUsageResetRule(cfg)
 	if err != nil {
-		return nil, &configError{runner: UsageName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, UsageName, err)
 	}
 
 	now := opts.Now
@@ -250,12 +250,12 @@ func NewUsage(cfg map[string]any, opts UsageOptions) (*Usage, error) {
 
 	usage.claudeGap, err = decodeUsageClaudeGap(cfg)
 	if err != nil {
-		return nil, &configError{runner: UsageName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, UsageName, err)
 	}
 
 	usage.launchers, err = decodeUsageLaunchers(cfg)
 	if err != nil {
-		return nil, &configError{runner: UsageName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, UsageName, err)
 	}
 
 	return usage, nil
@@ -300,7 +300,7 @@ func (u *Usage) Execute(ctx context.Context, task *runner.Task) (runner.Result, 
 
 	output, err := report.Map()
 	if err != nil {
-		return runner.Result{}, runner.Wrapf(err, runner.ClassPermanent, codeUsageUnavailable, "%v", err)
+		return runner.Result{}, &runner.Error{Class: runner.ClassPermanent, Code: codeUsageUnavailable, Message: err.Error(), Cause: err}
 	}
 
 	meta := make(map[string]string, len(report.Logins))
@@ -471,19 +471,14 @@ func (l *UsageLogin) resetDueLine(rule usageResetRule, now time.Time) (string, b
 	firstExpiry := slices.MinFunc(l.ResetCredits, time.Time.Compare)
 
 	return fmt.Sprintf("%s login %s: %s%% of the week left, %s days to the reset, %s, the first expires in %s days",
-		l.Protocol, l.Launcher, oneDecimal(remaining), usageDays(untilReset),
+		l.Protocol, l.Launcher, strconv.FormatFloat(remaining, 'f', 1, 64), usageDays(untilReset),
 		bankedResets(len(l.ResetCredits)), usageDays(firstExpiry.Sub(now))), true
 }
 
 // usageDays renders a span in days to one decimal, the grain an operator
 // deciding whether to spend a reset reads at.
 func usageDays(span time.Duration) string {
-	return oneDecimal(span.Hours() / hoursPerDay)
-}
-
-// oneDecimal renders a value with exactly one decimal place.
-func oneDecimal(value float64) string {
-	return strconv.FormatFloat(value, 'f', 1, 64)
+	return strconv.FormatFloat(span.Hours()/hoursPerDay, 'f', 1, 64)
 }
 
 // bankedResets counts the credits with the noun agreeing.
@@ -534,7 +529,7 @@ func (l *UsageLogin) summary() string {
 	parts := make([]string, 0, len(l.Windows))
 
 	for _, window := range l.Windows {
-		parts = append(parts, window.Name+" "+formatPercent(window.UsedPercent)+"%")
+		parts = append(parts, window.Name+" "+strconv.FormatFloat(window.UsedPercent, 'f', percentPrecision, 64)+"%")
 	}
 
 	return strings.Join(parts, " ")
@@ -556,7 +551,7 @@ func (l *UsageLogin) rows(ranked bool) [][]string {
 
 	for _, window := range l.Windows {
 		row := []string{
-			name, plan, window.Name, formatPercent(window.UsedPercent) + "%",
+			name, plan, window.Name, strconv.FormatFloat(window.UsedPercent, 'f', percentPrecision, 64) + "%",
 			window.ResetsAt.UTC().Format(usageResetLayout),
 		}
 
@@ -577,7 +572,7 @@ func (l *UsageLogin) rows(ranked bool) [][]string {
 func (l *UsageLogin) rankCells() []string {
 	score := "-"
 	if l.Score != nil {
-		score = oneDecimal(*l.Score)
+		score = strconv.FormatFloat(*l.Score, 'f', 1, 64)
 	}
 
 	return []string{score, strconv.Itoa(len(l.ResetCredits))}
@@ -674,11 +669,9 @@ func writeMarkdownRule(table *strings.Builder, widths []int) {
 	table.WriteString("\n")
 }
 
-// formatPercent prints a whole number without a trailing ".0" and keeps a
+// percentPrecision prints a whole percent without a trailing ".0" and keeps a
 // fractional one intact, since the CLIs report both shapes.
-func formatPercent(value float64) string {
-	return strconv.FormatFloat(value, 'f', -1, 64)
-}
+const percentPrecision = -1
 
 // validateHost checks the optional host param against the configured table. An
 // empty value reads as "run here", which is what an unset workflow input
@@ -689,23 +682,23 @@ func (u *Usage) validateHost(task *runner.Task) error {
 		return nil
 	}
 
-	if !task.Resolved && containsRefDelimiter(name) {
+	if !task.Resolved && strings.Contains(name, refOpen) {
 		return nil
 	}
 
 	if u.script != nil && name != u.script.host {
-		return taskError(runner.ClassPermanent, codeUsageUnknownHost,
+		return permanentError(codeUsageUnknownHost,
 			"[runner.%s] reads its report from %s, so it has none for host %s", UsageName, u.script.where(), name)
 	}
 
 	host, known := u.hosts[name]
 	if !known {
-		return taskError(runner.ClassPermanent, codeUsageUnknownHost,
+		return permanentError(codeUsageUnknownHost,
 			"no [host.%s] block is configured", name)
 	}
 
 	if host.SSH == "" {
-		return taskError(runner.ClassPermanent, codeUsageHostNoSSH,
+		return permanentError(codeUsageHostNoSSH,
 			"host %s has no ssh alias, so %s cannot reach it", name, UsageName)
 	}
 
@@ -721,7 +714,7 @@ func (u *Usage) validateLaunchers(task *runner.Task) error {
 		return nil
 	}
 
-	if deferred, isText := raw.(string); isText && !task.Resolved && containsRefDelimiter(deferred) {
+	if deferred, isText := raw.(string); isText && !task.Resolved && strings.Contains(deferred, refOpen) {
 		return nil
 	}
 
@@ -739,7 +732,7 @@ func (u *Usage) validateLaunchers(task *runner.Task) error {
 	for index, item := range items {
 		name, isString := item.(string)
 		if !isString {
-			return taskError(runner.ClassPermanent, codeUsageBadLaunchers,
+			return permanentError(codeUsageBadLaunchers,
 				"%s[%d] must be a string, got %T", paramUsageLaunchers, index, item)
 		}
 
@@ -755,7 +748,7 @@ func (u *Usage) validateLaunchers(task *runner.Task) error {
 // it still carries a reference. A script's report names its own launchers, so
 // in that mode the name is checked against the file when it is read.
 func (u *Usage) checkKnownLauncher(task *runner.Task, name string) error {
-	if u.script != nil || (!task.Resolved && containsRefDelimiter(name)) {
+	if u.script != nil || (!task.Resolved && strings.Contains(name, refOpen)) {
 		return nil
 	}
 
@@ -763,7 +756,7 @@ func (u *Usage) checkKnownLauncher(task *runner.Task, name string) error {
 		return nil
 	}
 
-	return taskError(runner.ClassPermanent, codeUsageUnknownLauncher,
+	return permanentError(codeUsageUnknownLauncher,
 		"launcher %s is not listed in [runner.%s]", name, UsageName)
 }
 
@@ -913,7 +906,7 @@ func (u *Usage) runContext(ctx context.Context, task *runner.Task) (context.Cont
 // when no retry could ever find the binaries.
 func usageOutcome(probes []usageProbe) error {
 	if len(probes) == 0 {
-		return taskError(runner.ClassPermanent, codeUsageUnavailable,
+		return permanentError(codeUsageUnavailable,
 			"no launchers are configured for %s", UsageName)
 	}
 
@@ -939,8 +932,10 @@ func usageOutcome(probes []usageProbe) error {
 		class = runner.ClassPermanent
 	}
 
-	return taskError(class, codeUsageUnavailable,
-		"no login reported usage: %s", strings.Join(reasons, "; "))
+	return &runner.Error{
+		Class: class, Code: codeUsageUnavailable,
+		Message: "no login reported usage: " + strings.Join(reasons, "; "),
+	}
 }
 
 // unexpiredCredits keeps the credits that expire after now, the same cut the

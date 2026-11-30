@@ -101,15 +101,13 @@ type RegistrationWriter interface {
 // MintToken returns a fresh path token and its stored hash, in that order. The
 // token is 32 crypto/rand bytes hex-encoded (64 chars), shown to the operator
 // exactly once; only the hash is ever persisted.
-func MintToken() (string, string, error) {
+func MintToken() (string, string) {
 	raw := make([]byte, tokenBytes)
-	if _, err := rand.Read(raw); err != nil {
-		return "", "", fmt.Errorf("mint webhook token: %w", err)
-	}
+	rand.Read(raw)
 
 	token := hex.EncodeToString(raw)
 
-	return token, HashToken(token), nil
+	return token, HashToken(token)
 }
 
 // HashToken returns the hex SHA-256 of a token string. The handler hashes the

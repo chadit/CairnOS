@@ -145,8 +145,14 @@ func jittered(ceiling time.Duration) time.Duration {
 }
 
 // wait blocks for delay, returning early with a wrapped ctx error when the
-// run is canceled mid-backoff.
+// run is canceled mid-backoff. A context already done fails first, because a
+// zero delay's timer is ready at once and the select below would pick it about
+// half the time, starting another attempt after the run ended.
 func wait(ctx context.Context, delay time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("retry wait canceled: %w", err)
+	}
+
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 

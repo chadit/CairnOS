@@ -14,15 +14,9 @@ import (
 func TestNewPseudonymRotatesAndHidesHost(t *testing.T) {
 	t.Parallel()
 
-	first, err := hive.NewPseudonym()
-	if err != nil {
-		t.Fatalf("first pseudonym: %v", err)
-	}
+	first := hive.NewPseudonym()
 
-	second, err := hive.NewPseudonym()
-	if err != nil {
-		t.Fatalf("second pseudonym: %v", err)
-	}
+	second := hive.NewPseudonym()
 
 	if first == second {
 		t.Errorf("two pseudonyms are identical (%q); a pseudonym must rotate", first)

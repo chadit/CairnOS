@@ -33,7 +33,7 @@ func TestOpenAIEmbedderPostsAndDecodes(t *testing.T) {
 	}))
 
 	// An empty model falls back to the default, proving the fallback is wired.
-	embedder := builtins.NewOpenAIEmbedder("", server.URL, server.Client(), openAIKey(testAPIKey))
+	embedder := builtins.NewOpenAIEmbedder("", server.URL, server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 
 	vec, err := embedder.Embed(t.Context(), "vectorize me")
 	if err != nil {
@@ -71,7 +71,7 @@ func TestOpenAIEmbedderEmptyVectorIsError(t *testing.T) {
 		writeBody(t, w, `{"data":[]}`)
 	}))
 
-	embedder := builtins.NewOpenAIEmbedder("text-embedding-3-large", server.URL, server.Client(), openAIKey(testAPIKey))
+	embedder := builtins.NewOpenAIEmbedder("text-embedding-3-large", server.URL, server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 
 	if _, err := embedder.Embed(t.Context(), "x"); err == nil {
 		t.Fatal("an embeddings response with no vector must be an error")

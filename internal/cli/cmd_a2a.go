@@ -45,7 +45,7 @@ func (a *App) cmdA2ACard(args []string) int {
 	flags := flag.NewFlagSet("a2a card", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code

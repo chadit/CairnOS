@@ -39,7 +39,7 @@ func TestRunCarriesDefinitionToTheRunner(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 
-	parsed, err := workflow.Parse([]byte(workflowPathTOML))
+	parsed, err := workflow.ParseInDir([]byte(workflowPathTOML), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

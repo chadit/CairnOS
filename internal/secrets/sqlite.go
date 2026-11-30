@@ -77,9 +77,9 @@ func (s *SQLite) Set(ctx context.Context, name, value string) error {
 	canonical := NormalizeName(name)
 	updatedAt := nowStamp()
 
-	keyID, nonce, ciphertext, err := s.sealer.Seal(workspace, canonical, storeVersion(updatedAt), value)
+	env, err := s.sealer.Seal(Binding{Workspace: workspace, Name: canonical, Version: storeVersion(updatedAt)}, value)
 	if err != nil {
-		return &envelopeError{step: stepSeal, name: canonical, err: err}
+		return fmt.Errorf("seal secret %q: %w", canonical, err)
 	}
 
 	createdAt, err := s.createdAt(ctx, workspace, canonical, updatedAt)
@@ -93,7 +93,7 @@ func (s *SQLite) Set(ctx context.Context, name, value string) error {
 		 ON CONFLICT(workspace, name) DO UPDATE SET
 		     key_id = excluded.key_id, nonce = excluded.nonce,
 		     ciphertext = excluded.ciphertext, updated_at = excluded.updated_at`,
-		workspace, canonical, keyID, nonce, ciphertext, storedTime(createdAt), storedTime(updatedAt))
+		workspace, canonical, env.KeyID, env.Nonce, env.Ciphertext, storedTime(createdAt), storedTime(updatedAt))
 	if err != nil {
 		return fmt.Errorf("write secret %q: %w", canonical, err)
 	}
@@ -121,14 +121,15 @@ func (s *SQLite) Get(ctx context.Context, name string) (string, error) {
 
 	switch err := row.Scan(&keyID, &nonce, &ciphertext, &updatedAt); {
 	case errors.Is(err, sql.ErrNoRows):
-		return "", &notFoundError{name: name}
+		return "", fmt.Errorf("%w: %s", ErrNotFound, name)
 	case err != nil:
 		return "", fmt.Errorf("read secret %q: %w", canonical, err)
 	}
 
-	value, err := s.sealer.Open(workspace, canonical, storeVersion(updatedAt.Time), keyID, nonce, ciphertext)
+	value, err := s.sealer.Open(Binding{Workspace: workspace, Name: canonical, Version: storeVersion(updatedAt.Time)},
+		Envelope{KeyID: keyID, Nonce: nonce, Ciphertext: ciphertext})
 	if err != nil {
-		return "", &envelopeError{step: stepOpen, name: canonical, err: err}
+		return "", fmt.Errorf("open secret %q: %w", canonical, err)
 	}
 
 	return value, nil
@@ -152,7 +153,7 @@ func (s *SQLite) Delete(ctx context.Context, name string) error {
 	}
 
 	if affected == 0 {
-		return &notFoundError{name: name}
+		return fmt.Errorf("%w: %s", ErrNotFound, name)
 	}
 
 	return nil

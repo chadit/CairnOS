@@ -15,7 +15,7 @@ import (
 func TestLoadStdinFileRefusesFIFOWithoutBlocking(t *testing.T) {
 	t.Parallel()
 
-	path := stageWorkflow(t, includeFlow(promptParam), nil)
+	path := stageWorkflow(t, includeFlowOn("exec", promptParam), nil)
 
 	if err := syscall.Mkfifo(filepath.Join(filepath.Dir(path), promptFile), 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)

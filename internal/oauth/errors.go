@@ -1,10 +1,6 @@
 package oauth
 
-import (
-	"errors"
-
-	"github.com/chadit/CairnOS/internal/tenancy"
-)
+import "errors"
 
 // Sentinel errors for the OAuth handler. The browser-facing responses stay
 // generic; these let tests and logs name the real cause.
@@ -36,9 +32,3 @@ var (
 	// allowlist.
 	ErrSubjectNotAllowed = errors.New("oauth subject is not allowed to auto-provision")
 )
-
-// isMemberNotFound reports whether err is tenancy's not-a-member signal, the
-// case the handler treats as a first login to auto-provision.
-func isMemberNotFound(err error) bool {
-	return errors.Is(err, tenancy.ErrMemberNotFound)
-}

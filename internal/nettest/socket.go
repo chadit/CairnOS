@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/chadit/CairnOS/internal/unixsock"
 )
 
 // socketFileName is short on purpose, since every byte of the path counts
@@ -13,12 +15,11 @@ const socketFileName = "socket"
 // SocketPath returns a unix socket path in a fresh folder that the test's
 // cleanup removes. On macOS a socket path must be shorter than 104 bytes, and
 // t.TempDir adds up to 64 bytes of test name to a 49-byte TMPDIR, so bind fails
-// with EINVAL. An empty MkdirTemp pattern keeps the folder name to its random
-// digits.
+// with EINVAL. The folder comes from unixsock.Dir, as a plugin's does.
 func SocketPath(t *testing.T) string {
 	t.Helper()
 
-	dir, err := os.MkdirTemp("", "") //nolint:usetesting // t.TempDir's folder name is what overflows the socket path
+	dir, err := unixsock.Dir("", socketFileName)
 	if err != nil {
 		t.Fatalf("make a socket directory: %v", err)
 	}

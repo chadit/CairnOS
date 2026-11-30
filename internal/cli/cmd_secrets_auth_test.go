@@ -14,6 +14,7 @@ import (
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // The answers a piped stdin gives the four prompts, and the chezmoi fixture's
@@ -635,9 +636,7 @@ func TestSecretsAuthRefusesADanglingSymlink(t *testing.T) {
 	link := filepath.Join(dir, credentialsFileName)
 	target := filepath.Join(t.TempDir(), "gone.env")
 
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("stage the dangling link: %v", err)
-	}
+	symlinktest.Link(t, target, link)
 
 	code, _, stderr := runAuth(t, emptyHome(t), typedAnswers(authTypedItem, authTypedKey), flagDirArg, dir)
 	if code != cli.ExitFailure {

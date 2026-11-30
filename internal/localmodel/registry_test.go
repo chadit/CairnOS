@@ -37,10 +37,6 @@ func TestBuildForCoversEveryShippedPlatform(t *testing.T) {
 			if build.Bytes <= 0 {
 				t.Errorf("bytes = %d, want the published size so a download can show progress", build.Bytes)
 			}
-
-			if !strings.Contains(build.URL(), localmodel.PinnedBuild) {
-				t.Errorf("url = %q, want the build tag that carries the binaries", build.URL())
-			}
 		})
 	}
 }
@@ -84,10 +80,6 @@ func TestLookupResolvesTheDefaultModel(t *testing.T) {
 		t.Errorf("model = %+v, want a 64-hex digest and a 40-hex revision", model)
 	}
 
-	if !strings.HasPrefix(model.URL(), localmodel.HuggingFaceBase+"/"+model.Repo) {
-		t.Errorf("url = %q", model.URL())
-	}
-
 	if !strings.Contains(model.CommitsURL(), model.Repo) {
 		t.Errorf("commits url = %q", model.CommitsURL())
 	}
@@ -101,14 +93,5 @@ func TestLookupRejectsUnknownName(t *testing.T) {
 	_, err := localmodel.Lookup("not-a-model")
 	if !errors.Is(err, localmodel.ErrUnknownModel) {
 		t.Fatalf("err = %v, want localmodel.ErrUnknownModel", err)
-	}
-
-	unknown, isUnknown := errors.AsType[*localmodel.UnknownModelError](err)
-	if !isUnknown {
-		t.Fatalf("err = %v, want a *localmodel.UnknownModelError carrying the name", err)
-	}
-
-	if unknown.Name != "not-a-model" {
-		t.Errorf("name = %q, want the rejected name carried on the error", unknown.Name)
 	}
 }

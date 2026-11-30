@@ -32,8 +32,18 @@ const (
 // MessageThreads remembers the root post each thread_key opened; the run store
 // satisfies it. A lookup miss is store.ErrMessageThreadNotFound.
 type MessageThreads interface {
-	LookupMessageThread(ctx context.Context, identity, target, key string) (string, error)
-	BindMessageThread(ctx context.Context, identity, target, key, rootID string) error
+	LookupMessageThread(ctx context.Context, thread store.MessageThread) (string, error)
+	BindMessageThread(ctx context.Context, thread store.MessageThread, rootID string) error
+}
+
+// OutgoingMessage is one post the runner hands the send seam. To is a target
+// in any form the message params accept, and Thread is the root post to reply
+// under, empty for a new top-level post.
+type OutgoingMessage struct {
+	Identity string
+	To       string
+	Text     string
+	Thread   string
 }
 
 // MessageSender is the send seam this runner drives. It is declared here rather
@@ -41,9 +51,9 @@ type MessageThreads interface {
 // boundary an external runner author sees: serve adapts its identity registry
 // onto this one call, and a test substitutes a recorder.
 type MessageSender interface {
-	// Send posts text as identity to a target, rooted on thread when one is
-	// given, and returns the created message's id.
-	Send(ctx context.Context, identity, to, text, thread string) (string, error)
+	// Send posts msg.Text as msg.Identity to msg.To, rooted on msg.Thread when
+	// it is set, and returns the created message's id.
+	Send(ctx context.Context, msg OutgoingMessage) (string, error)
 }
 
 // Message posts a chat message through one of serve's configured identities, so
@@ -99,7 +109,7 @@ func (*Message) Validate(task *runner.Task) error {
 	// Validate treats a null as absent, so a null thread beside a thread_key
 	// names one root, not two.
 	if task.Params[paramThread] != nil && task.Params[paramThreadKey] != nil {
-		return taskError(runner.ClassPermanent, codeMessageThreadBoth,
+		return permanentError(codeMessageThreadBoth,
 			"%s and %s are mutually exclusive: pick a fixed root or a remembered one", paramThread, paramThreadKey)
 	}
 
@@ -114,7 +124,7 @@ func (m *Message) Execute(ctx context.Context, task *runner.Task) (runner.Result
 	}
 
 	if m.sender == nil {
-		return runner.Result{}, taskError(runner.ClassPermanent, codeMessageUnavailable,
+		return runner.Result{}, permanentError(codeMessageUnavailable,
 			"no messaging identity is reachable; the message runner sends only from cairnos serve")
 	}
 
@@ -126,7 +136,7 @@ func (m *Message) Execute(ctx context.Context, task *runner.Task) (runner.Result
 
 	start := time.Now()
 
-	messageID, err := m.dispatch(ctx, identity, target, text, thread, key)
+	messageID, err := m.dispatch(ctx, OutgoingMessage{Identity: identity, To: target, Text: text, Thread: thread}, key)
 	if err != nil {
 		return runner.Result{}, classifySend(err)
 	}
@@ -140,14 +150,14 @@ func (m *Message) Execute(ctx context.Context, task *runner.Task) (runner.Result
 
 // dispatch sends a keyed message through the thread store so every run of the
 // workflow lands under the root post its key opened.
-func (m *Message) dispatch(ctx context.Context, identity, target, text, thread, key string) (string, error) {
+func (m *Message) dispatch(ctx context.Context, msg OutgoingMessage, key string) (string, error) {
 	if key != "" {
-		return m.sendKeyed(ctx, identity, target, text, key)
+		return m.sendKeyed(ctx, msg, key)
 	}
 
-	messageID, err := m.sender.Send(ctx, identity, target, text, thread)
+	messageID, err := m.sender.Send(ctx, msg)
 	if err != nil {
-		return "", fmt.Errorf("post to %s: %w", target, err)
+		return "", fmt.Errorf("post to %s: %w", msg.To, err)
 	}
 
 	return messageID, nil
@@ -155,19 +165,27 @@ func (m *Message) dispatch(ctx context.Context, identity, target, text, thread, 
 
 // sendKeyed replies under the root this key opened, or opens one. A root the
 // server lost is replaced rather than failing every later run of the workflow.
-func (m *Message) sendKeyed(ctx context.Context, identity, target, text, key string) (string, error) {
+func (m *Message) sendKeyed(ctx context.Context, msg OutgoingMessage, key string) (string, error) {
 	if m.threads == nil {
-		return "", taskError(runner.ClassPermanent, codeMessageThreadStore,
+		return "", permanentError(codeMessageThreadStore,
 			"%s needs the run store, which this host did not hand the message runner", paramThreadKey)
 	}
 
-	rootID, err := m.threads.LookupMessageThread(ctx, identity, target, key)
+	thread := store.MessageThread{Identity: msg.Identity, Target: msg.To, Key: key}
+
+	rootID, err := m.threads.LookupMessageThread(ctx, thread)
 	if err != nil && !errors.Is(err, store.ErrMessageThreadNotFound) {
-		return "", runner.Wrapf(err, runner.ClassTransient, codeMessageThreadStore, "look up thread: %v", err)
+		return "", &runner.Error{
+			Class: runner.ClassTransient, Code: codeMessageThreadStore,
+			Message: fmt.Sprintf("look up thread: %v", err), Cause: err,
+		}
 	}
 
 	if rootID != "" {
-		messageID, err := m.sender.Send(ctx, identity, target, text, rootID)
+		reply := msg
+		reply.Thread = rootID
+
+		messageID, err := m.sender.Send(ctx, reply)
 		if err == nil {
 			return messageID, nil
 		}
@@ -177,20 +195,25 @@ func (m *Message) sendKeyed(ctx context.Context, identity, target, text, key str
 		}
 	}
 
-	return m.openThread(ctx, identity, target, text, key)
+	return m.openThread(ctx, msg, thread)
 }
 
-// openThread posts a new root and remembers it. A failed bind is permanent,
-// because a retry would post the same root a second time.
-func (m *Message) openThread(ctx context.Context, identity, target, text, key string) (string, error) {
-	rootID, err := m.sender.Send(ctx, identity, target, text, "")
+// openThread posts msg as a new root and remembers it under thread. A failed
+// bind is permanent, because a retry would post the same root a second time.
+func (m *Message) openThread(ctx context.Context, msg OutgoingMessage, thread store.MessageThread) (string, error) {
+	msg.Thread = ""
+
+	rootID, err := m.sender.Send(ctx, msg)
 	if err != nil {
-		return "", fmt.Errorf("open thread %s: %w", key, err)
+		return "", fmt.Errorf("open thread %s: %w", thread.Key, err)
 	}
 
-	if err := m.threads.BindMessageThread(ctx, identity, target, key, rootID); err != nil {
-		return "", runner.Wrapf(err, runner.ClassPermanent, codeMessageThreadStore,
-			"posted %s but could not remember it for %s %s: %v", rootID, paramThreadKey, key, err)
+	if err := m.threads.BindMessageThread(ctx, thread, rootID); err != nil {
+		return "", &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMessageThreadStore,
+			Message: fmt.Sprintf("posted %s but could not remember it for %s %s: %v", rootID, paramThreadKey, thread.Key, err),
+			Cause:   err,
+		}
 	}
 
 	return rootID, nil
@@ -198,11 +221,12 @@ func (m *Message) openThread(ctx context.Context, identity, target, text, key st
 
 // classifySend keeps whatever classification the send seam already made, since
 // that is the layer that knows an unknown identity from a dropped connection,
-// and treats anything unclassified as transient because a send that failed for
-// an unnamed reason is usually a connection that comes back.
+// and returns that error as received so the wrap naming the target survives.
+// Anything unclassified is transient because a send that failed for an unnamed
+// reason is usually a connection that comes back.
 func classifySend(cause error) error {
-	if classified, ok := errors.AsType[*runner.Error](cause); ok {
-		return classified
+	if _, ok := errors.AsType[*runner.Error](cause); ok {
+		return cause
 	}
 
 	return &runner.Error{

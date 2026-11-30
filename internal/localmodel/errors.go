@@ -44,7 +44,8 @@ var ErrModelMissing = errors.New("localmodel: model file not installed; run `cai
 var ErrNoServerInArchive = errors.New("localmodel: release archive carries no llama-server binary")
 
 // ErrArchiveMember means an archive entry could not be written: an unreadable
-// member, or a name that escapes the destination directory.
+// member, a member over the per-member ceiling, or a name that escapes the
+// destination directory.
 var ErrArchiveMember = errors.New("localmodel: cannot install archive member")
 
 // ErrNoRelease means the llama.cpp releases endpoint answered without a usable

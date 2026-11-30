@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/config"
+	"github.com/chadit/CairnOS/internal/environ"
 )
 
 // bwItem is the vault item every fixture names, bwTokenVar one rendered
@@ -40,7 +41,7 @@ func TestLoadBitwardenParsesBlockAndDefaults(t *testing.T) {
 		[]string{bwTokenVar + ` = "openai key"`, `CAIRNOS_SECRET_WEBHOOK = "webhook secret"`},
 	)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -79,7 +80,7 @@ func TestLoadBitwardenKeepsConfiguredPaths(t *testing.T) {
 		[]string{bwTokenVar + ` = "openai key"`},
 	)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -109,7 +110,7 @@ func TestLoadBitwardenReadsCLIPath(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg, err := config.Load(writeConfig(t, bitwardenTOML(testCase.lines, nil)))
+			cfg, err := config.LoadWith(writeConfig(t, bitwardenTOML(testCase.lines, nil)), environ.Map(nil))
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
@@ -142,12 +143,12 @@ func TestLoadBitwardenRefusesABadCLIPath(t *testing.T) {
 
 			itemLine := `item = "` + bwItem + `"`
 
-			_, err := config.Load(writeConfig(t, bitwardenTOML([]string{itemLine, testCase.line}, nil)))
+			_, err := config.LoadWith(writeConfig(t, bitwardenTOML([]string{itemLine, testCase.line}, nil)), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("load error = %v, want one wrapping ErrInvalidConfig", err)
 			}
 
-			if _, err := config.Load(writeConfig(t, bitwardenTOML([]string{itemLine}, nil))); err != nil {
+			if _, err := config.LoadWith(writeConfig(t, bitwardenTOML([]string{itemLine}, nil)), environ.Map(nil)); err != nil {
 				t.Fatalf("load without the cli_path line = %v, want nil", err)
 			}
 		})
@@ -159,7 +160,7 @@ func TestLoadBitwardenRefusesABadCLIPath(t *testing.T) {
 func TestLoadWithoutBitwardenLeavesTheBlockNil(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, "[secrets]\nbackend = \"env\"\n"))
+	cfg, err := config.LoadWith(writeConfig(t, "[secrets]\nbackend = \"env\"\n"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -176,7 +177,7 @@ func TestLoadWithoutBitwardenLeavesTheBlockNil(t *testing.T) {
 func TestLoadBitwardenAcceptsABareBlock(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, "[secrets.bitwarden]\n"))
+	cfg, err := config.LoadWith(writeConfig(t, "[secrets.bitwarden]\n"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -201,7 +202,7 @@ func TestLoadBitwardenAcceptsABareBlock(t *testing.T) {
 func TestLoadBitwardenAcceptsFieldsWithoutAnItem(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, bitwardenTOML(nil, []string{bwTokenVar + ` = "openai key"`})))
+	cfg, err := config.LoadWith(writeConfig(t, bitwardenTOML(nil, []string{bwTokenVar + ` = "openai key"`})), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -276,7 +277,7 @@ func TestLoadBitwardenRejectsBadBlocks(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, testCase.toml))
+			_, err := config.LoadWith(writeConfig(t, testCase.toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("load error = %v, want one wrapping ErrInvalidConfig", err)
 			}

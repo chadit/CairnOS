@@ -42,7 +42,7 @@ func TestServeRunsTheUsageReportScriptOnStart(t *testing.T) {
 
 	t.Parallel()
 
-	stdout, _, exit, cancel := serveUntilReady(t, dir, nil)
+	stdout, stderr, exit, cancel := serveUntilReady(t, dir, nil)
 
 	ran := make(chan usageScriptRun, oneShotChanSize)
 
@@ -57,10 +57,20 @@ func TestServeRunsTheUsageReportScriptOnStart(t *testing.T) {
 			t.Fatalf("script signal = %q, %v; want ran", run.data, run.err)
 		}
 	case code := <-exit:
-		t.Fatalf("serve exited %d before running the usage script", code)
+		t.Fatalf("serve exited %d before running the usage script\nstdout: %s\nstderr: %s",
+			code, stdout.String(), stderr.String())
 	case <-time.After(time.Minute):
 		cancel()
-		t.Fatalf("serve never ran the usage script:\n%s", stdout.String())
+
+		// stderr is a plain buffer serve writes to, so it is read only after
+		// the exit drain shows serve has stopped writing.
+		select {
+		case code := <-exit:
+			t.Fatalf("serve never ran the usage script (exit %d)\nstdout: %s\nstderr: %s",
+				code, stdout.String(), stderr.String())
+		case <-time.After(interruptExitBound):
+			t.Fatalf("serve never ran the usage script and did not exit within %s of the interrupt", interruptExitBound)
+		}
 	}
 
 	cancel()

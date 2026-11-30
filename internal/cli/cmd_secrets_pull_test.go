@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/bitwarden"
 	"github.com/chadit/CairnOS/internal/cli"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // The vault item, the two fields, and the variables they render into. Spelled
@@ -83,7 +85,7 @@ const bwStatusCmd = "status"
 
 // runFakeBW is the fake CLI. It answers --version, status and login, and serves
 // the item fixture over HTTP for the daemon protocol.
-func runFakeBW(argv []string) int {
+func runFakeBW(ctx context.Context, argv []string) int {
 	if len(argv) == 0 {
 		return 2
 	}
@@ -92,7 +94,7 @@ func runFakeBW(argv []string) int {
 	// Everything after the bind is invisible to the caller's readiness probe,
 	// which is what keeps that wait off a stopwatch.
 	if argv[0] == "serve" {
-		return runFakeServe(argv)
+		return runFakeServe(ctx, argv)
 	}
 
 	settings, err := loadBWFakeSettings()
@@ -208,9 +210,10 @@ func runFakeStatus(settings bwFakeSettings) int {
 // runFakeServe binds a real port because this runs in a re-executed child
 // process standing in for `bw serve`, which the pull reaches over TCP. It then
 // answers the endpoints the pull drives.
-func runFakeServe(argv []string) int {
-	//nolint:noctx // this runs in the re-executed fake process, which has no context to cancel
-	listener, err := net.Listen("tcp", "127.0.0.1:"+bwFlagValue(argv, "--port"))
+func runFakeServe(ctx context.Context, argv []string) int {
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:"+bwFlagValue(argv, "--port"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fake bw: %v\n", err)
 
@@ -395,9 +398,7 @@ func stageFakeBWAt(t *testing.T, dir string, fields map[string]string, settings 
 		t.Fatalf("locate the test binary: %v", err)
 	}
 
-	if linkErr := os.Symlink(self, filepath.Join(dir, bwFakeName)); linkErr != nil {
-		t.Fatalf("link the fake bw: %v", linkErr)
-	}
+	symlinktest.Link(t, self, filepath.Join(dir, bwFakeName))
 }
 
 // Keys of the bw list response the fake answers with. The payload nests a data

@@ -8,7 +8,6 @@ import (
 	"github.com/chadit/CairnOS/internal/api"
 	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/secrets"
-	"github.com/chadit/CairnOS/internal/telemetry"
 	"github.com/chadit/CairnOS/internal/webhook"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
@@ -36,27 +35,28 @@ type webhookDeps struct {
 // Kept out of runServe so that function stays under the complexity ceiling.
 
 // attachWebhookServe mounts the webhook ingress extension when [webhook]
-// enabled is true, appending it to apiCfg and returning the store closer for
-// shutdown. A disabled config logs one line and returns a no-op closer. The
-// bool is false only on a build failure, carrying the exit code with telemetry
-// flushed; it stays true when disabled so serve keeps starting.
-func (a *App) attachWebhookServe(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry, dir string, apiCfg *api.Config, deps *webhookDeps) (func() error, int, bool) {
+// enabled is true, appending it to the API config and returning the
+// store closer for shutdown. A disabled config logs one line and returns a
+// no-op closer. The bool is false only on a build failure, carrying the exit
+// code with telemetry flushed; it stays true when disabled so serve keeps
+// starting.
+func (a *App) attachWebhookServe(ctx context.Context, mount *serveMount, dir string, deps *webhookDeps) (func() error, int, bool) {
 	noop := func() error { return nil }
 
-	if !cfg.Webhook.Enabled {
+	if !mount.cfg.Webhook.Enabled {
 		deps.logger.Info("webhook ingress disabled")
 
 		return noop, ExitOK, true
 	}
 
-	ext, closeHooks, err := buildWebhookExtension(ctx, cfg, dir, deps)
+	ext, closeHooks, err := buildWebhookExtension(ctx, mount.cfg, dir, deps)
 	if err != nil {
-		return noop, a.failServe(ctx, tel, webhookComponent, err), false
+		return noop, a.failServe(ctx, mount.tel, webhookComponent, err), false
 	}
 
-	apiCfg.Extensions = append(apiCfg.Extensions, ext)
+	mount.apiCfg.Extensions = append(mount.apiCfg.Extensions, ext)
 
-	a.printOutf("webhook ingress available at %s%s\n", "http://"+cfg.API.HTTP, webhookIngressPath)
+	a.printOutf("webhook ingress available at %s%s\n", "http://"+mount.cfg.API.HTTP, webhookIngressPath)
 
 	return closeHooks, ExitOK, true
 }
@@ -116,7 +116,7 @@ func (s *webhookRunStarter) StartRun(ctx context.Context, workflowPath string, i
 		return webhook.StartedRun{}, fmt.Errorf("load webhook workflow: %w", err)
 	}
 
-	handle, err := s.manager.StartRun(ctx, flow, inputs, false, trigger)
+	handle, err := s.manager.StartRun(ctx, flow, inputs, trigger)
 	if err != nil {
 		return webhook.StartedRun{}, fmt.Errorf("start webhook run: %w", err)
 	}

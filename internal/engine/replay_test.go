@@ -46,8 +46,8 @@ func TestReplayRerunsFromFailedActionAndSeedsSucceeded(t *testing.T) {
 	flow := parseFlow(t, replayFlowTOML)
 
 	first := mustFail(t, eng, flow)
-	wantActionStatus(t, db, first.ID, "fetch", store.ActionSucceeded)
-	wantActionStatus(t, db, first.ID, "score", store.ActionFailed)
+	db.wantActionStatus(t, first.ID, "fetch", store.ActionSucceeded)
+	db.wantActionStatus(t, first.ID, "score", store.ActionFailed)
 
 	if fetch.count() != 1 {
 		t.Fatalf("fetch ran %d times in the first run, want 1", fetch.count())
@@ -83,7 +83,7 @@ func TestReplayRerunsFromFailedActionAndSeedsSucceeded(t *testing.T) {
 		t.Fatalf("fetch re-executed on replay: %d total calls, want 1", fetch.count())
 	}
 
-	fetchRow := wantActionStatus(t, db, replay.ID, "fetch", store.ActionSucceeded)
+	fetchRow := db.wantActionStatus(t, replay.ID, "fetch", store.ActionSucceeded)
 	if fetchRow.Meta["replayed_from"] != first.ID {
 		t.Errorf("seeded fetch meta[replayed_from] = %q, want %q", fetchRow.Meta["replayed_from"], first.ID)
 	}
@@ -94,7 +94,7 @@ func TestReplayRerunsFromFailedActionAndSeedsSucceeded(t *testing.T) {
 		t.Fatalf("score ran %d times across both runs, want 2 (one failed, one replayed)", score.count())
 	}
 
-	scoreRow := wantActionStatus(t, db, replay.ID, "score", store.ActionSucceeded)
+	scoreRow := db.wantActionStatus(t, replay.ID, "score", store.ActionSucceeded)
 	if scoreRow.Output != fetchOutput {
 		t.Errorf("replayed score output = %v, want the seeded fetch output", scoreRow.Output)
 	}

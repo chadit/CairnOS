@@ -2,7 +2,6 @@ package runner
 
 import (
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -39,7 +38,9 @@ const (
 )
 
 // Error is the classified failure a runner returns so the engine can decide
-// retry behavior and surface a stable code.
+// retry behavior and surface a stable code. Error() returns Message alone, so
+// the wire message never repeats the cause, while Cause stays reachable
+// through errors.Is and errors.As.
 type Error struct {
 	Cause      error  // wrapped underlying error
 	Code       string // stable machine code, e.g. "openai.rate_limited"
@@ -51,21 +52,6 @@ type Error struct {
 // NewError builds a classified runner error.
 func NewError(class ErrorClass, code, message string) *Error {
 	return &Error{Class: class, Code: code, Message: message}
-}
-
-// Wrapf builds a classified runner error that keeps cause reachable through
-// errors.Is and errors.As, so a failure that came from another error, such as a
-// context deadline or a missing file, does not end its chain at the runner
-// boundary. Error() never appends the cause, so the wire message is exactly
-// what format says.
-func Wrapf(cause error, class ErrorClass, code, format string, args ...any) *Error {
-	return &Error{Class: class, Code: code, Message: fmt.Sprintf(format, args...), Cause: cause}
-}
-
-// NewReauthError builds a NeedsReauth runner error for a credential a human must
-// refresh. message should name the remediation (e.g. "run: codex login").
-func NewReauthError(code, message string) *Error {
-	return &Error{Class: ClassNeedsReauth, Code: code, Message: message}
 }
 
 // IsReauth reports whether err is, or wraps, a runner error that needs re-auth,

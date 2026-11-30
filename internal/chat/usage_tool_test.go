@@ -9,7 +9,6 @@ import (
 	"github.com/chadit/CairnOS/internal/chat"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/store/sqlite"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -117,7 +116,7 @@ func TestUsageToolFeedsTheTableBackUnescaped(t *testing.T) {
 		Tools:         set.Tools,
 		Specs:         set.Specs,
 		Personalities: chat.NewPersonalities(nil, ""),
-		NewID:         sqlite.NewID,
+		NewID:         store.NewID,
 	})
 	sessionID := newSession(t, agent)
 

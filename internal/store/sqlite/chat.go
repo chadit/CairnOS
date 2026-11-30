@@ -70,16 +70,16 @@ func (s *Store) GetSession(ctx context.Context, id string) (*store.ChatSession, 
 // ListSessions returns the request workspace's sessions, most-recently-updated
 // first, with the session id as tie-break so two sessions touched in the same
 // instant still list in a stable order.
-func (s *Store) ListSessions(ctx context.Context, filter store.ChatSessionFilter) ([]*store.ChatSession, error) {
+func (s *Store) ListSessions(ctx context.Context, limit int) ([]*store.ChatSession, error) {
 	query := "SELECT " + chatSessionColumns +
 		" FROM chat_sessions WHERE workspace_id = ? ORDER BY updated_at DESC, id DESC"
 
 	args := []any{store.WorkspaceFromContext(ctx)}
 
-	if filter.Limit > 0 {
+	if limit > 0 {
 		query += limitClause
 
-		args = append(args, filter.Limit)
+		args = append(args, limit)
 	}
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -244,7 +244,7 @@ func scanChatSession(row rowScanner) (*store.ChatSession, error) {
 
 	err := row.Scan(&session.ID, &session.WorkspaceID, &session.Personality, &createdAt, &updatedAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and session id
+		return nil, fmt.Errorf("scan chat session: %w", err)
 	}
 
 	session.CreatedAt = parseTime(createdAt)
@@ -262,7 +262,7 @@ func scanChatMessage(row rowScanner) (*store.ChatMessage, error) {
 
 	err := row.Scan(&message.SessionID, &message.Seq, &message.Role, &message.Content, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and session id
+		return nil, fmt.Errorf("scan chat message: %w", err)
 	}
 
 	message.CreatedAt = parseTime(createdAt)

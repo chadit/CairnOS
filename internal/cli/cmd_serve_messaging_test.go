@@ -11,6 +11,7 @@ import (
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/messaging"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
+	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/store/sqlite"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -62,7 +63,7 @@ func keyedAdapterPost(t *testing.T, sender messaging.Sender) (*sqlite.Store, err
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	if bindErr := db.BindMessageThread(t.Context(), adapterIdentity, adapterTarget, adapterKey, adapterOldRoot); bindErr != nil {
+	if bindErr := db.BindMessageThread(t.Context(), store.MessageThread{Identity: adapterIdentity, Target: adapterTarget, Key: adapterKey}, adapterOldRoot); bindErr != nil {
 		t.Fatalf("bind old root: %v", bindErr)
 	}
 
@@ -101,7 +102,7 @@ func TestServeSenderTurnsAMissingRootIntoAFreshThread(t *testing.T) {
 		t.Fatalf("sends named threads %q, want a reply on %s and then a root post", sender.threads, adapterOldRoot)
 	}
 
-	rootID, err := db.LookupMessageThread(t.Context(), adapterIdentity, adapterTarget, adapterKey)
+	rootID, err := db.LookupMessageThread(t.Context(), store.MessageThread{Identity: adapterIdentity, Target: adapterTarget, Key: adapterKey})
 	if err != nil || rootID != adapterNewRoot {
 		t.Fatalf("stored root = %q (%v), want %q", rootID, err, adapterNewRoot)
 	}
@@ -121,8 +122,34 @@ func TestServeSenderKeepsTheThreadOnAnUnrelatedFailure(t *testing.T) {
 		t.Fatalf("sends named threads %q, want only the failed reply", sender.threads)
 	}
 
-	rootID, err := db.LookupMessageThread(t.Context(), adapterIdentity, adapterTarget, adapterKey)
+	rootID, err := db.LookupMessageThread(t.Context(), store.MessageThread{Identity: adapterIdentity, Target: adapterTarget, Key: adapterKey})
 	if err != nil || rootID != adapterOldRoot {
 		t.Fatalf("stored root = %q (%v), want the old root %q kept", rootID, err, adapterOldRoot)
+	}
+}
+
+// TestServeSenderRefusesAnUnknownIdentityPermanently proves an identity no
+// bridge registered fails as a permanent runner error with its own code, so the
+// engine fails the action instead of retrying a send that can never resolve.
+func TestServeSenderRefusesAnUnknownIdentityPermanently(t *testing.T) {
+	t.Parallel()
+
+	const identityNotFound = "message.identity_not_found"
+
+	registry := messaging.NewRegistry()
+	registry.Add(adapterIdentity, &replyFailingSender{})
+
+	ref, err := cli.NewMessageSender(registry, slog.New(slog.DiscardHandler)).Send(t.Context(), builtins.OutgoingMessage{
+		Identity: "unregistered", To: adapterTarget, Text: "never sent",
+	})
+
+	refusal, classified := errors.AsType[*runner.Error](err)
+	if !classified {
+		t.Fatalf("Send = %q, %v; want a *runner.Error", ref, err)
+	}
+
+	if refusal.Class != runner.ClassPermanent || refusal.Code != identityNotFound {
+		t.Fatalf("refusal class %v code %q, want class %v code %q",
+			refusal.Class, refusal.Code, runner.ClassPermanent, identityNotFound)
 	}
 }

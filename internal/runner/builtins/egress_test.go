@@ -86,7 +86,7 @@ func TestHTTPRefusesLoopbackByDefault(t *testing.T) {
 
 	server := loopbackServer(t)
 
-	guarded, err := builtins.HTTPFactory()(nil)
+	guarded, err := builtins.HTTPFactoryWithCredentials(nil)(nil)
 	if err != nil {
 		t.Fatalf("build guarded http runner: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestHTTPAllowsLoopbackWhenOptedIn(t *testing.T) {
 
 	server := loopbackServer(t)
 
-	guarded, err := builtins.HTTPFactory()(map[string]any{allowPrivateKey: true})
+	guarded, err := builtins.HTTPFactoryWithCredentials(nil)(map[string]any{allowPrivateKey: true})
 	if err != nil {
 		t.Fatalf("build opted-in http runner: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestHTTPRefusesRedirectToLoopback(t *testing.T) {
 	}))
 	t.Cleanup(redirector.Close)
 
-	guarded, err := builtins.HTTPFactory()(nil)
+	guarded, err := builtins.HTTPFactoryWithCredentials(nil)(nil)
 	if err != nil {
 		t.Fatalf("build guarded http runner: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestHTTPRefusesRedirectToFileScheme(t *testing.T) {
 	}))
 	t.Cleanup(redirector.Close)
 
-	guarded, err := builtins.HTTPFactory()(map[string]any{allowPrivateKey: true})
+	guarded, err := builtins.HTTPFactoryWithCredentials(nil)(map[string]any{allowPrivateKey: true})
 	if err != nil {
 		t.Fatalf("build opted-in http runner: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestHTTPRefusesRedirectToFileScheme(t *testing.T) {
 func TestHTTPRefusesFileScheme(t *testing.T) {
 	t.Parallel()
 
-	guarded, err := builtins.HTTPFactory()(nil)
+	guarded, err := builtins.HTTPFactoryWithCredentials(nil)(nil)
 	if err != nil {
 		t.Fatalf("build guarded http runner: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestWebhookAllowsLoopbackWhenOptedIn(t *testing.T) {
 func TestMCPClientRefusesLoopbackByDefault(t *testing.T) {
 	t.Parallel()
 
-	guarded, err := builtins.MCPClientFactory()(map[string]any{
+	guarded, err := builtins.MCPClientFactoryWithCredentials(nil, nil)(map[string]any{
 		serverURLKey: loopbackMCPServer(t),
 		toolKey:      echoTool,
 	})
@@ -237,7 +237,7 @@ func TestMCPClientRefusesLoopbackByDefault(t *testing.T) {
 func TestMCPClientAllowsLoopbackWhenOptedIn(t *testing.T) {
 	t.Parallel()
 
-	guarded, err := builtins.MCPClientFactory()(map[string]any{
+	guarded, err := builtins.MCPClientFactoryWithCredentials(nil, nil)(map[string]any{
 		serverURLKey:    loopbackMCPServer(t),
 		toolKey:         echoTool,
 		allowPrivateKey: true,
@@ -264,7 +264,7 @@ func TestMCPClientAllowsLoopbackWhenOptedIn(t *testing.T) {
 func TestMCPClientRefusesFileScheme(t *testing.T) {
 	t.Parallel()
 
-	guarded, err := builtins.MCPClientFactory()(map[string]any{
+	guarded, err := builtins.MCPClientFactoryWithCredentials(nil, nil)(map[string]any{
 		serverURLKey:    fileTarget,
 		toolKey:         echoTool,
 		allowPrivateKey: true,

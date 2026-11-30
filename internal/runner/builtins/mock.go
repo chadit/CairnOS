@@ -5,6 +5,7 @@ package builtins
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -149,7 +150,7 @@ func mockSleep(ctx context.Context, task *runner.Task) error {
 
 	select {
 	case <-ctx.Done():
-		return runner.Wrapf(ctx.Err(), runner.ClassTransient, "mock.canceled", "canceled during delay")
+		return fmt.Errorf("mock delay: %w", ctx.Err())
 	case <-timer.C:
 		return nil
 	}
@@ -168,11 +169,11 @@ func (m *Mock) maybeFail(task *runner.Task) error {
 
 	switch classText {
 	case mockClassTransient:
-		return taskError(runner.ClassTransient, "mock.transient", "configured transient failure")
+		return &runner.Error{Class: runner.ClassTransient, Code: "mock.transient", Message: "configured transient failure"}
 	case mockClassRateLimited:
-		return taskError(runner.ClassRateLimited, "mock.rate_limited", "configured rate limit")
+		return &runner.Error{Class: runner.ClassRateLimited, Code: "mock.rate_limited", Message: "configured rate limit"}
 	default:
-		return taskError(runner.ClassPermanent, "mock.permanent", "configured failure %v", classText)
+		return permanentError("mock.permanent", "configured failure %v", classText)
 	}
 }
 

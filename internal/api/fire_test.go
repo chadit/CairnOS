@@ -52,7 +52,7 @@ func newFireRunner(t *testing.T) (*api.FireRunner, *sqlite.Store, string) {
 
 	logger := slog.New(slog.DiscardHandler)
 	manager := api.NewManager(logger)
-	manager.Bind(engine.New(testEngineConfig(manager), testRegistry(t), db))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	writeWorkflow(t, dir, fireFlowName+".toml", fireWorkflow)
 
@@ -60,7 +60,7 @@ func newFireRunner(t *testing.T) (*api.FireRunner, *sqlite.Store, string) {
 }
 
 // latestRun returns the newest run for a workflow, failing when there is none.
-func latestRun(t *testing.T, db store.Store, workflowName string) *store.Run {
+func latestRun(t *testing.T, db store.RunReader, workflowName string) *store.Run {
 	t.Helper()
 
 	runs, err := db.ListRuns(t.Context(), store.ListFilter{WorkflowName: workflowName})

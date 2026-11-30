@@ -89,44 +89,6 @@ func nowStamp() time.Time {
 	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
-// notFoundError reports a referenced secret with no row in the store. It names
-// the secret, never a value.
-type notFoundError struct {
-	name string
-}
-
-func (e *notFoundError) Error() string {
-	return fmt.Sprintf("%v: %s", ErrNotFound, e.name)
-}
-
-// Unwrap keeps errors.Is(err, ErrNotFound) true for a missing secret.
-func (*notFoundError) Unwrap() error {
-	return ErrNotFound
-}
-
-// The two crypto steps an envelopeError names. Seal only fails on a nonce-source
-// read error; Open collapses every decrypt and auth failure to ErrOpenSealed.
-const (
-	stepSeal = "seal"
-	stepOpen = "open"
-)
-
-// envelopeError wraps a Seal or Open failure with the secret name, which keeps the
-// diagnostic useful while the wrapped error carries no plaintext.
-type envelopeError struct {
-	err  error
-	step string
-	name string
-}
-
-func (e *envelopeError) Error() string {
-	return fmt.Sprintf("%s secret %q: %v", e.step, e.name, e.err)
-}
-
-func (e *envelopeError) Unwrap() error {
-	return e.err
-}
-
 // sealedRow is one envelope the rotate pass re-seals: identity, recency stamp,
 // and the sealed bytes it opens under the row's current key. Both backends
 // materialize their rows-to-rotate into this shape so the re-seal transform is
@@ -145,15 +107,17 @@ type sealedRow struct {
 // opens the row. It returns the new envelope the backend writes back. A row that
 // opens under no loaded key fails naming the secret only, never a value.
 func resealRow(sealer *Sealer, row *sealedRow) (string, []byte, []byte, error) {
-	value, err := sealer.Open(row.workspace, row.name, row.version, row.keyID, row.nonce, row.ciphertext)
+	bind := Binding{Workspace: row.workspace, Name: row.name, Version: row.version}
+
+	value, err := sealer.Open(bind, Envelope{KeyID: row.keyID, Nonce: row.nonce, Ciphertext: row.ciphertext})
 	if err != nil {
-		return "", nil, nil, &envelopeError{step: stepOpen, name: row.name, err: err}
+		return "", nil, nil, fmt.Errorf("open secret %q: %w", row.name, err)
 	}
 
-	keyID, nonce, ciphertext, err := sealer.Seal(row.workspace, row.name, row.version, value)
+	env, err := sealer.Seal(bind, value)
 	if err != nil {
-		return "", nil, nil, &envelopeError{step: stepSeal, name: row.name, err: err}
+		return "", nil, nil, fmt.Errorf("seal secret %q: %w", row.name, err)
 	}
 
-	return keyID, nonce, ciphertext, nil
+	return env.KeyID, env.Nonce, env.Ciphertext, nil
 }

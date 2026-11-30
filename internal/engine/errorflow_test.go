@@ -8,7 +8,6 @@ import (
 	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/workflow"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -341,7 +340,3 @@ func wantNoHandlerRun(t *testing.T, db *fakeStore) {
 		t.Fatalf("error workflow fired %d times, want 0", len(runs))
 	}
 }
-
-// _ keeps the workflow import used even if a future refactor drops the only
-// reference; the fixtures above parse through workflow.Parse via parseFlow.
-var _ = workflow.KindWorkflow

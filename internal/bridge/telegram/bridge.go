@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -104,7 +105,9 @@ func New(cfg *Config) *Bridge {
 
 	api := cfg.API
 	if api == nil {
-		api = NewClientOver(cfg.Token, DefaultBaseURL, cfg.SendTimeout, cfg.PollTimeout, cfg.Transport)
+		api = NewClientOver(ClientConfig{
+			Token: cfg.Token, BaseURL: DefaultBaseURL, SendTimeout: cfg.SendTimeout, PollTimeout: cfg.PollTimeout,
+		}, cfg.Transport)
 	}
 
 	backoffBase := cfg.BackoffBase
@@ -201,7 +204,7 @@ func (b *Bridge) dispatch(ctx context.Context, update *Update) {
 	from, routable := route(update)
 	if !routable {
 		b.log.DebugContext(ctx, "dropping unroutable telegram update", "update_id", update.UpdateID)
-		b.metrics.Update(transportName, identityName, bridge.OutcomeError)
+		b.metrics.Update(ctx, transportName, identityName, bridge.OutcomeError)
 
 		return
 	}
@@ -209,7 +212,7 @@ func (b *Bridge) dispatch(ctx context.Context, update *Update) {
 	grant, allowed := b.users[from.sender]
 	if !allowed {
 		b.log.DebugContext(ctx, "dropping update from unauthorized sender", "user_id", from.sender)
-		b.metrics.Update(transportName, identityName, bridge.OutcomeUnauthorized)
+		b.metrics.Update(ctx, transportName, identityName, bridge.OutcomeUnauthorized)
 
 		return
 	}
@@ -227,8 +230,8 @@ func (b *Bridge) dispatch(ctx context.Context, update *Update) {
 		// The count comes last: it is the only signal another goroutine can observe,
 		// so counting after the log is what makes the count mean the drop is done.
 		b.log.WarnContext(ctx, "bridge bad callback",
-			"error", errf(CodeBadCallback, "callback data %q", update.CallbackQuery.Data))
-		b.metrics.Update(transportName, identityName, bridge.OutcomeHandled)
+			"error", fmt.Errorf("%w: %q", errBadCallback, update.CallbackQuery.Data))
+		b.metrics.Update(ctx, transportName, identityName, bridge.OutcomeHandled)
 
 		return
 	}

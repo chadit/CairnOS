@@ -16,8 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oklog/ulid/v2"
-
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -92,7 +90,7 @@ const (
 	ReplaySkipped  = "skipped"
 )
 
-// RunSource is the slice of the store the engine reads. store.Store
+// RunSource is the slice of the store the engine reads. store.RunReader
 // satisfies it; tests may seed a real SQLite file or fake it.
 type RunSource interface {
 	// ListRuns returns runs newest-first, narrowed by the filter.
@@ -185,10 +183,11 @@ type runRecord struct {
 
 // New builds an engine over a run source. Zero config thresholds fall back
 // to the defaults, including the savings floor: a floor of exactly zero is
-// not representable, by design, because an unfloored queue is noise.
-//
-//nolint:gocritic // hugeParam: New runs once per scan and keeps its own Config copy, so the value pass is deliberate
-func New(source RunSource, cfg Config) *Engine {
+// not representable, by design, because an unfloored queue is noise. The
+// engine keeps its own copy of config with the defaults filled in, so the
+// caller's struct is never written.
+func New(source RunSource, config *Config) *Engine {
+	cfg := *config
 	defaults := DefaultConfig()
 
 	if cfg.MinSavingsUSD <= 0 {
@@ -224,7 +223,7 @@ func New(source RunSource, cfg Config) *Engine {
 	}
 
 	if cfg.NewID == nil {
-		cfg.NewID = newULID
+		cfg.NewID = store.NewID
 	}
 
 	return &Engine{source: source, cfg: cfg}
@@ -318,12 +317,6 @@ func compareSuggestions(left, right *store.Suggestion) int {
 	}
 
 	return strings.Compare(string(left.Kind), string(right.Kind))
-}
-
-// newULID is the default suggestion ID minter: time-sortable and
-// coordination-free, matching the run store's IDs.
-func newULID() string {
-	return ulid.Make().String()
 }
 
 // canonicalJSON renders a value in its canonical JSON form: encoding/json

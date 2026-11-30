@@ -1,11 +1,6 @@
 package engine
 
-import (
-	"errors"
-	"fmt"
-
-	"github.com/chadit/CairnOS/internal/cairnerr"
-)
+import "errors"
 
 // Sentinel errors for the engine package. Run and action failures carry
 // canonical cairnerr codes instead; these sentinels cover the argument and
@@ -30,11 +25,3 @@ var (
 	// resolved to an object or a list; only scalars render into strings.
 	ErrNonScalarEmbed = errors.New("embedded reference resolves to a non-scalar value")
 )
-
-// errf builds a canonical engine error. A local constructor instead of
-// cairnerr.Newf keeps wrapcheck satisfied where these errors return
-// unwrapped: the codes are the engine's own surface, not a foreign failure
-// that needs wrapping context.
-func errf(code, format string, args ...any) *cairnerr.Error {
-	return &cairnerr.Error{Code: code, Message: fmt.Sprintf(format, args...)}
-}

@@ -3,10 +3,12 @@ package cli
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/chadit/CairnOS/internal/rules"
 )
@@ -59,7 +61,7 @@ func (a *App) cmdRulesSet(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	descFlag := flags.String("description", "", "optional human note on the rule")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	positionals, code, proceed := parseThreePositionals(flags, args)
 	if !proceed {
@@ -75,7 +77,7 @@ func (a *App) cmdRulesSet(ctx context.Context, args []string) int {
 
 	rule.Description = *descFlag
 
-	svc, _, code, proceed := openAt(ctx, a, "rules set", *dirFlag, rulesBackends())
+	svc, _, code, proceed := openAt(ctx, a, storeCommand{label: "rules set", dir: *dirFlag}, rulesBackends())
 	if !proceed {
 		return code
 	}
@@ -113,7 +115,7 @@ func (a *App) cmdRulesGet(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("rules get", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	positionals, code, proceed := parseThreePositionals(flags, args)
 	if !proceed {
@@ -133,7 +135,7 @@ func (a *App) cmdRulesGet(ctx context.Context, args []string) int {
 		project = positionals[1]
 	}
 
-	svc, _, code, proceed := openAt(ctx, a, "rules get", *dirFlag, rulesBackends())
+	svc, _, code, proceed := openAt(ctx, a, storeCommand{label: "rules get", dir: *dirFlag}, rulesBackends())
 	if !proceed {
 		return code
 	}
@@ -146,7 +148,7 @@ func (a *App) cmdRulesGet(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "KEY\tVALUE\n")
 
@@ -163,7 +165,7 @@ func (a *App) cmdRulesImport(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("rules import", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	srcDir, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -176,7 +178,7 @@ func (a *App) cmdRulesImport(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	svc, _, code, proceed := openAt(ctx, a, "rules import", *dirFlag, rulesBackends())
+	svc, _, code, proceed := openAt(ctx, a, storeCommand{label: "rules import", dir: *dirFlag}, rulesBackends())
 	if !proceed {
 		return code
 	}
@@ -201,7 +203,7 @@ func (a *App) cmdRulesImport(ctx context.Context, args []string) int {
 func importRulesDir(ctx context.Context, svc rules.Service, srcDir string) (int, error) {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
-		return 0, &importError{op: "read rules dir", err: err}
+		return 0, fmt.Errorf("read rules dir: %w", err)
 	}
 
 	var total int
@@ -211,9 +213,7 @@ func importRulesDir(ctx context.Context, svc rules.Service, srcDir string) (int,
 			continue
 		}
 
-		language, project := splitRuleFileName(entry.Name())
-
-		count, fileErr := importRuleFile(ctx, svc, filepath.Join(srcDir, entry.Name()), language, project)
+		count, fileErr := importRuleFile(ctx, svc, srcDir, entry.Name())
 		if fileErr != nil {
 			return total, fileErr
 		}
@@ -224,10 +224,12 @@ func importRulesDir(ctx context.Context, svc rules.Service, srcDir string) (int,
 	return total, nil
 }
 
-// importRuleFile parses one flat rules file and upserts every key under the
-// language and optional project the file name encodes.
-func importRuleFile(ctx context.Context, svc rules.Service, path, language, project string) (int, error) {
-	pairs, err := readFlatRuleFile(path)
+// importRuleFile parses the flat rules file name in srcDir and upserts every
+// key under the language and optional project the name encodes.
+func importRuleFile(ctx context.Context, svc rules.Service, srcDir, name string) (int, error) {
+	language, project := splitRuleFileName(name)
+
+	pairs, err := readFlatRuleFile(filepath.Join(srcDir, name))
 	if err != nil {
 		return 0, err
 	}
@@ -238,7 +240,7 @@ func importRuleFile(ctx context.Context, svc rules.Service, path, language, proj
 		rule := &rules.Rule{Language: language, Project: project, Key: key, Value: value}
 
 		if putErr := svc.PutRule(ctx, rule); putErr != nil {
-			return count, &importError{op: "put rule", err: putErr}
+			return count, fmt.Errorf("put rule: %w", putErr)
 		}
 
 		count++
@@ -270,7 +272,7 @@ func readFlatRuleFile(path string) (map[string]string, error) {
 	// directory entry name; reading local files is the command's whole job.
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, &importError{op: "read rules file", err: err}
+		return nil, fmt.Errorf("read rules file: %w", err)
 	}
 
 	lines := strings.Split(string(raw), "\n")
@@ -291,22 +293,6 @@ func readFlatRuleFile(path string) (map[string]string, error) {
 	}
 
 	return pairs, nil
-}
-
-// importError tags an import failure with the operation that hit it, so the
-// command surfaces a wrapped error (wrapcheck) rather than a bare os/store
-// error, and errors.Is still reaches the cause.
-type importError struct {
-	err error
-	op  string
-}
-
-func (e *importError) Error() string {
-	return e.op + ": " + e.err.Error()
-}
-
-func (e *importError) Unwrap() error {
-	return e.err
 }
 
 // unquoteRuleValue strips TOML basic-string quoting, tolerating bare values so

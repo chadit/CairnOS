@@ -43,9 +43,8 @@ const (
 )
 
 // httpError is one adapter failure carrying the HTTP status plus the OpenAI
-// error triple. writeError renders it; the constructors below build one per
-// class so a handler returns a typed value instead of assembling the shape at
-// each call site, the way internal/chat keeps its codes typed per package.
+// error triple. writeError renders it, so a handler returns a typed value and
+// the status, type and code a client branches on travel together.
 type httpError struct {
 	Type    string
 	Code    string
@@ -57,42 +56,6 @@ type httpError struct {
 // still sees the canonical code.
 func (e *httpError) Error() string {
 	return e.Code + ": " + e.Message
-}
-
-func errUnauthenticated(message string) *httpError {
-	return &httpError{Status: http.StatusUnauthorized, Type: typeAuthentication, Code: codeAuthUnauthenticated, Message: message}
-}
-
-func errTokenExpired(message string) *httpError {
-	return &httpError{Status: http.StatusUnauthorized, Type: typeAuthentication, Code: codeAuthTokenExpired, Message: message}
-}
-
-func errForbidden(message string) *httpError {
-	return &httpError{Status: http.StatusForbidden, Type: typePermission, Code: codeAuthForbidden, Message: message}
-}
-
-func errModelNotFound(message string) *httpError {
-	return &httpError{Status: http.StatusNotFound, Type: typeInvalidRequest, Code: codeModelNotFound, Message: message}
-}
-
-func errInvalidBody(message string) *httpError {
-	return &httpError{Status: http.StatusBadRequest, Type: typeInvalidRequest, Code: codeInvalidBody, Message: message}
-}
-
-func errMissingMessages(message string) *httpError {
-	return &httpError{Status: http.StatusBadRequest, Type: typeInvalidRequest, Code: codeMissingMessages, Message: message}
-}
-
-func errTrailingNotUser(message string) *httpError {
-	return &httpError{Status: http.StatusBadRequest, Type: typeInvalidRequest, Code: codeTrailingNotUser, Message: message}
-}
-
-func errUnsupportedPart(message string) *httpError {
-	return &httpError{Status: http.StatusBadRequest, Type: typeInvalidRequest, Code: codeUnsupportedPart, Message: message}
-}
-
-func errRequestTooLarge(message string) *httpError {
-	return &httpError{Status: http.StatusRequestEntityTooLarge, Type: typeInvalidRequest, Code: codeRequestTooLarge, Message: message}
 }
 
 // errorEnvelope is the OpenAI error wire shape: {"error": {...}}.
@@ -107,17 +70,24 @@ type errorBody struct {
 	Code    string `json:"code"`
 }
 
+// envelope is e on the OpenAI error wire shape. An HTTP error answer and a
+// mid-stream error frame both carry it, so a client reads the same canonical
+// code either way.
+func (e *httpError) envelope() errorEnvelope {
+	return errorEnvelope{Error: errorBody{
+		Message: e.Message,
+		Type:    e.Type,
+		Code:    e.Code,
+	}}
+}
+
 // writeError renders any error onto the OpenAI shape: an *httpError as-is, a
 // *cairnerr.Error (the chat.* turn failures) as 500 server_error carrying the
 // canonical chat code, and anything else as 500 server_error / internal_error.
 func (s *Service) writeError(w http.ResponseWriter, err error) {
 	rendered := asHTTPError(err)
 
-	s.writeJSON(w, rendered.Status, errorEnvelope{Error: errorBody{
-		Message: rendered.Message,
-		Type:    rendered.Type,
-		Code:    rendered.Code,
-	}})
+	s.writeJSON(w, rendered.Status, rendered.envelope())
 }
 
 // asHTTPError classifies an error into the HTTP-shaped triple writeError

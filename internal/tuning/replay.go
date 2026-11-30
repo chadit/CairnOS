@@ -106,7 +106,7 @@ func (e *Engine) Replay(ctx context.Context, suggestion *store.Suggestion, sampl
 	}
 
 	if len(samples) == 0 {
-		markReplay(suggestion, ReplaySkipped, "no recorded samples were available to replay", 0)
+		markReplay(suggestion, replayVerdict{outcome: ReplaySkipped, reason: "no recorded samples were available to replay"})
 
 		return nil
 	}
@@ -150,7 +150,7 @@ func (e *Engine) Replay(ctx context.Context, suggestion *store.Suggestion, sampl
 	}
 
 	recordSimilarity(suggestion, scores, threshold)
-	markReplay(suggestion, ReplayMatch, "", len(samples))
+	markReplay(suggestion, replayVerdict{outcome: ReplayMatch, samples: len(samples)})
 
 	return nil
 }
@@ -222,20 +222,28 @@ func downgrade(suggestion *store.Suggestion, reason string, sampleCount int) {
 	suggestion.EstSavings.Confidence = store.ConfidenceLow
 	suggestion.Rationale += " Replay against recorded inputs diverged, so this suggestion is held at low confidence: " + reason
 
-	markReplay(suggestion, ReplayDiverged, reason, sampleCount)
+	markReplay(suggestion, replayVerdict{outcome: ReplayDiverged, reason: reason, samples: sampleCount})
+}
+
+// replayVerdict is one replay outcome as the evidence records it. An empty
+// reason leaves the reason key out of the evidence.
+type replayVerdict struct {
+	outcome string
+	reason  string
+	samples int
 }
 
 // markReplay stamps the replay outcome into the suggestion's evidence.
-func markReplay(suggestion *store.Suggestion, outcome, reason string, sampleCount int) {
+func markReplay(suggestion *store.Suggestion, verdict replayVerdict) {
 	if suggestion.Evidence == nil {
 		suggestion.Evidence = map[string]any{}
 	}
 
-	suggestion.Evidence[EvidenceReplayOutcome] = outcome
-	suggestion.Evidence[EvidenceReplaySamples] = sampleCount
+	suggestion.Evidence[EvidenceReplayOutcome] = verdict.outcome
+	suggestion.Evidence[EvidenceReplaySamples] = verdict.samples
 
-	if reason != "" {
-		suggestion.Evidence[EvidenceReplayReason] = reason
+	if verdict.reason != "" {
+		suggestion.Evidence[EvidenceReplayReason] = verdict.reason
 	}
 }
 

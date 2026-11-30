@@ -1,12 +1,10 @@
 package a2a
 
 import (
-	"context"
 	"crypto/ed25519"
 	"log/slog"
 	"net/http"
 
-	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
@@ -36,7 +34,7 @@ type BundleConfig struct {
 	Bridge BridgeHandler
 
 	// Store, Resolver, and Manager back the A2A service handlers.
-	Store store.Store
+	Store store.RunReader
 
 	// Logger receives the well-known handler's write failures.
 	Logger *slog.Logger
@@ -139,14 +137,19 @@ func NewBundle(cfg *BundleConfig) (*Bundle, error) {
 		creds = credentials.NewTLS(serverTLS)
 	}
 
-	service := NewService(cfg.Manager, cfg.Resolver, cfg.Store, cfg.Bridge)
+	service := NewService(&ServiceConfig{
+		Manager:  cfg.Manager,
+		Resolver: cfg.Resolver,
+		Store:    cfg.Store,
+		Bridge:   cfg.Bridge,
+	})
 
 	extension := &api.Extension{
 		Name: "a2a",
 		RegisterGRPC: func(server *grpc.Server) {
 			a2av1.RegisterA2AServiceServer(server, service)
 		},
-		RegisterGateway: registerGateway,
+		RegisterGateway: a2av1.RegisterA2AServiceHandler,
 		HTTPRoutes: map[string]http.HandlerFunc{
 			"GET " + WellKnownPath: CardHandler(cardJSON, cfg.Logger),
 		},
@@ -177,13 +180,4 @@ func (b *Bundle) Attach(cfg *api.Config) error {
 	cfg.GatewayDialCreds = credentials.NewTLS(clientTLS)
 
 	return nil
-}
-
-// registerGateway adapts the generated A2A gateway registrar to the
-// Extension hook, wrapping its error so the gateway wiring reports which
-// handler failed.
-//
-//nolint:wrapcheck // the generated registrar returns a plain error; the api server wraps it with the handler context
-func registerGateway(ctx context.Context, mux *runtime.ServeMux, conn *grpc.ClientConn) error {
-	return a2av1.RegisterA2AServiceHandler(ctx, mux, conn)
 }

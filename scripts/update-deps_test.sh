@@ -508,6 +508,23 @@ check_github_token() {
 	fi
 }
 
+# check_time_limits records a violation for a request sent without both of
+# curl's time limits, since a server that never answers would then hold the
+# run forever. A host the case names in FAKE_SILENT_HOST never answers, so a
+# request to it exits 28, the status curl gives once a limit runs out.
+check_time_limits() {
+	local host="$1" connect total
+	shift
+	connect="$(option_value --connect-timeout "$@")"
+	total="$(option_value --max-time "$@")"
+	if [[ ! "$connect" =~ ^[0-9]+$ || ! "$total" =~ ^[0-9]+$ ]]; then
+		printf 'curl was handed no connect and total time limit for %s\n' "$host" >>"$FAKE_VIOLATIONS"
+	fi
+	if [[ -n "${FAKE_SILENT_HOST:-}" && "$host" == "$FAKE_SILENT_HOST" ]]; then
+		exit 28
+	fi
+}
+
 # serve_file prints a fixture, and fails the way curl -f fails on an HTTP
 # error when the fixture is missing or empty.
 serve_file() {
@@ -571,6 +588,7 @@ if [[ " $* " == *" -K - "* ]]; then
 fi
 check_authorization "$host" "$config" "$@"
 check_github_token "$host" "$config" "$@"
+check_time_limits "$host" "$@"
 out="$(option_value -o "$@")"
 if [[ -n "$out" ]]; then
 	exec >"$out"
@@ -985,9 +1003,9 @@ new_case() {
 # Returns 0 on success.
 make_repo() {
 	local repo="$1/repo"
-	mkdir -p -- "${repo}/scripts" "${repo}/.github/workflows" "${repo}/tests/integration" "${repo}/web" "${repo}/internal/cli"
+	mkdir -p -- "${repo}/scripts" "${repo}/.github/workflows" "${repo}/web" "${repo}/internal/cli"
 	cp -- "$SUBJECT" "${repo}/scripts/update-deps.sh"
-	printf 'package integration\n\nconst (\n\tpgImage = "postgres:17-alpine@%s"\n)\n' "$PG17" >"${repo}/tests/integration/support.go"
+	printf 'readonly PG_IMAGE="postgres:17-alpine@%s"\n' "$PG17" >"${repo}/scripts/integration.sh"
 	printf 'package cli\n\nconst (\n\tbwVersion = "2026.8.0"\n)\n' >"${repo}/internal/cli/bwpin_gen.go"
 	printf '%s\n' '{"engines": {"node": "^24.11.0 || >=26.0.0"}, "dependencies": {"react": "19.3.0", "typescript": "6.0.3", "zod": "4.1.0"}}' \
 		>"${repo}/web/package.json"
@@ -1013,7 +1031,7 @@ require go.lsp.dev/protocol v0.11.0
 
 tool golang.org/x/tools/cmd/stringer
 GOMOD
-	chmod 644 "${repo}/Makefile" "${repo}/buf.yaml" "${repo}/tests/integration/support.go" "${repo}/Dockerfile" \
+	chmod 644 "${repo}/Makefile" "${repo}/buf.yaml" "${repo}/scripts/integration.sh" "${repo}/Dockerfile" \
 		"${repo}/.github/workflows/ci.yml" "${repo}/.github/workflows/release.yaml"
 	printf '%s\n' "$repo"
 }
@@ -1060,7 +1078,7 @@ run_subject() {
 		FAKE_RELEASEAGE="${STUB_DIR}/releaseage" FAKE_SECRET_FILE="${dir}/secret" \
 		FAKE_HANDED="${dir}/handed.log" FAKE_TIMES="${dir}/times.log" FAKE_REQUESTS="${dir}/requests.log" \
 		FAKE_VIOLATIONS="${dir}/violations.log" \
-		FAKE_FAIL="${FAKE_FAIL:-}" \
+		FAKE_FAIL="${FAKE_FAIL:-}" FAKE_SILENT_HOST="${FAKE_SILENT_HOST:-}" \
 		FAKE_CHECK_CANNOT_FINISH="${FAKE_CHECK_CANNOT_FINISH:-}" FAKE_LOCK_ON_TAG="${FAKE_LOCK_ON_TAG:-}" \
 		FAKE_BW_REPORT="${FAKE_BW_REPORT:-}" \
 		FAKE_IMPORTS="${FAKE_IMPORTS:-${DEFAULTS}/imports.txt}" FAKE_UPDATES="${FAKE_UPDATES:-${DEFAULTS}/updates.txt}" \
@@ -1316,7 +1334,7 @@ case_live_run_moves_every_pin() {
 
 	assert_contains "$name" "${repo}/Makefile" "GOLANGCI_LINT_VERSION := v2.15.0"
 	assert_contains "$name" "${repo}/Makefile" "GOSEC_VERSION := v2.30.0"
-	assert_contains "$name" "${repo}/tests/integration/support.go" "\"postgres:18-alpine@${PG18}\""
+	assert_contains "$name" "${repo}/scripts/integration.sh" "\"postgres:18-alpine@${PG18}\""
 	assert_contains "$name" "${repo}/internal/cli/bwpin_gen.go" 'bwVersion = "2026.10.0"'
 	assert_contains "$name" "$ci" "          node-version: 26.13.0"
 	assert_logged "$name" "$dir" 26.14.0
@@ -1327,7 +1345,7 @@ case_live_run_moves_every_pin() {
 	assert_contains "$name" "${repo}/Dockerfile" "FROM golang:1.27.4-alpine@${GOLANG_1274} AS builder"
 	assert_contains "$name" "${repo}/Dockerfile" "FROM alpine:3.24.4@${ALPINE_3244}"
 	assert_logged "$name" "$dir" alpine:3.25.0
-	assert_mode "$name" 644 "$ci" "$rel" "${repo}/Makefile" "${repo}/buf.yaml" "${repo}/tests/integration/support.go" \
+	assert_mode "$name" 644 "$ci" "$rel" "${repo}/Makefile" "${repo}/buf.yaml" "${repo}/scripts/integration.sh" \
 		"${repo}/Dockerfile"
 
 	assert_contains "$name" "${dir}/stdout" " M fake-git-status"
@@ -1617,13 +1635,13 @@ npm install*|web/package.json|web/package-lock.json .github/workflows/ci.yml
 npm update*|web/package-lock.json|.github/workflows/ci.yml
 curl *api.github.com/repos/actions/setup-go/releases*|web/package.json|.github/workflows/ci.yml Makefile
 curl *api.github.com/repos/actions/setup-go/commits/*|web/package.json|.github/workflows/ci.yml .github/workflows/release.yaml Makefile
-curl *hub.docker.com/v2/repositories/library/postgres*|Makefile|tests/integration/support.go
+curl *hub.docker.com/v2/repositories/library/postgres*|Makefile|scripts/integration.sh
 releaseage npm *|web/package.json|scripts/update-deps.sh .github/workflows/release.yaml
 curl *nodejs.org*|.github/workflows/release.yaml|Makefile
 curl *api.github.com/repos/nodejs/node/releases*|.github/workflows/release.yaml|Makefile
-curl *hub.docker.com/v2/repositories/library/golang*|tests/integration/support.go|Dockerfile
+curl *hub.docker.com/v2/repositories/library/golang*||go.mod go.sum buf.yaml scripts/integration.sh Dockerfile
 curl *library/alpine*|Dockerfile|internal/cli/bwpin_gen.go
-bwpin run ./tools/bwpin -cutoff ${CUTOFF}|tests/integration/support.go|internal/cli/bwpin_gen.go
+bwpin run ./tools/bwpin -cutoff ${CUTOFF}|scripts/integration.sh|internal/cli/bwpin_gen.go
 ROWS
 }
 
@@ -1652,6 +1670,78 @@ curl *hub.docker.com/v2/repositories/library/golang*
 curl *library/alpine*
 bwpin run ./tools/bwpin -cutoff ${CUTOFF} -dry-run
 ROWS
+}
+
+# case_silent_host_stops: a host that never answers stops either mode once
+# curl's time limit runs out, with an error that names the host and the
+# timeout status, and a dry run prints nothing. Each row is `<mode> <host>`.
+# Returns 0 always.
+case_silent_host_stops() {
+	local name="silent_host_stops" mode host index=0 dir repo before status
+	while read -r mode host; do
+		index=$((index + 1))
+		dir="$(new_case "${name}_${index}")"
+		repo="$(make_repo "$dir")"
+		before="$(tree_digest "$repo")"
+		status=0
+		FAKE_SILENT_HOST="$host" run_in_mode "$dir" "$mode" || status=$?
+		assert_stopped "${name} (${mode} ${host})" "$dir" "$status"
+		assert_error_names "${name} (${mode} ${host})" "$dir" "$host"
+		assert_error_names "${name} (${mode} ${host})" "$dir" "curl exit 28"
+		if [[ "$mode" == dry ]]; then
+			check_stopped_untouched "${name} (${mode} ${host})" "$dir" "$status" "$before"
+		fi
+	done <<ROWS
+dry buf.build
+dry api.github.com
+dry nodejs.org
+dry hub.docker.com
+live api.github.com
+ROWS
+}
+
+# case_go_line_hold_read_failure_stops: when Docker Hub never answers the read
+# that decides whether the go line can move, either mode stops at that read
+# with an error naming the host. The go line is not held on it, no later step
+# sends a request, the tree is left as it was, and nothing is printed.
+# Returns 0 always.
+case_go_line_hold_read_failure_stops() {
+	local name="go_line_hold_read_failure_stops" mode dir repo before status hub_reads
+	for mode in live dry; do
+		dir="$(new_case "${name}_${mode}")"
+		repo="$(make_repo "$dir")"
+		before="$(tree_digest "$repo")"
+		status=0
+		FAKE_SILENT_HOST=hub.docker.com run_in_mode "$dir" "$mode" || status=$?
+
+		check_stopped_untouched "${name} (${mode})" "$dir" "$status" "$before"
+		assert_error_names "${name} (${mode})" "$dir" "hub.docker.com did not answer within the time limit, curl exit 28"
+		assert_lacks "${name} (${mode})" "${dir}/stderr" "held the go line"
+		assert_lacks "${name} (${mode})" "${dir}/requests.log" "buf.build"
+		hub_reads="$(grep -c 'hub.docker.com' "${dir}/requests.log" || true)"
+		[[ "$hub_reads" -eq 1 ]] || fail "${name} (${mode}): Docker Hub got ${hub_reads} requests, want 1"
+		assert_contains "${name} (${mode})" "${dir}/requests.log" "library/golang/tags?page_size=100&name=1.27.4-alpine"
+	done
+}
+
+# case_builder_step_read_failure_stops: with no go line move, the plan needs no
+# Docker Hub read, so the first one is the builder step's own. When it fails,
+# the live run stops there, the steps before it stay applied, and the
+# Dockerfile is left as it was.
+# Returns 0 always.
+case_builder_step_read_failure_stops() {
+	local name="builder_step_read_failure_stops" dir repo status=0
+	dir="$(new_case "$name")"
+	repo="$(make_repo "$dir")"
+	keep_original "$dir"
+	grep -v '^go ' "${DEFAULTS}/updates.txt" >"${dir}/updates.txt"
+	FAKE_UPDATES="${dir}/updates.txt" FAKE_FAIL="curl *hub.docker.com/v2/repositories/library/golang*" \
+		run_subject "$dir" "$repo" || status=$?
+
+	assert_stopped "$name" "$dir" "$status"
+	assert_error_names "$name" "$dir" "the request to hub.docker.com failed"
+	assert_changed "$name" "$dir" scripts/integration.sh
+	assert_unchanged "$name" "$dir" Dockerfile
 }
 
 # ─── Linters ────────────────────────────────────────────────────────────────
@@ -1818,7 +1908,7 @@ case_action_not_pinned_stops() {
 			assert_stopped "${name} (${to}, ${mode})" "$dir" "$status"
 			assert_quiet "${name} (${to}, ${mode})" "$dir"
 			assert_contains "${name} (${to}, ${mode})" "${repo}/Makefile" "GOLANGCI_LINT_VERSION := v2.14.0"
-			assert_contains "${name} (${to}, ${mode})" "${repo}/tests/integration/support.go" "\"postgres:17-alpine@${PG17}\""
+			assert_contains "${name} (${to}, ${mode})" "${repo}/scripts/integration.sh" "\"postgres:17-alpine@${PG17}\""
 		done
 	done
 }
@@ -1838,7 +1928,7 @@ case_workflows_dir_without_files_stops() {
 
 		assert_stopped "${name} (${mode})" "$dir" "$status"
 		assert_quiet "${name} (${mode})" "$dir"
-		assert_contains "${name} (${mode})" "${repo}/tests/integration/support.go" "\"postgres:17-alpine@${PG17}\""
+		assert_contains "${name} (${mode})" "${repo}/scripts/integration.sh" "\"postgres:17-alpine@${PG17}\""
 	done
 }
 
@@ -1861,7 +1951,7 @@ case_local_actions_only() {
 			assert_not_reported "${name} (${mode})" "$dir" action
 			assert_reported "${name} (${mode})" "$dir" image postgres
 		else
-			assert_contains "${name} (${mode})" "${repo}/tests/integration/support.go" "\"postgres:18-alpine@${PG18}\""
+			assert_contains "${name} (${mode})" "${repo}/scripts/integration.sh" "\"postgres:18-alpine@${PG18}\""
 		fi
 	done
 }
@@ -2083,7 +2173,7 @@ case_postgres_tags() {
 
 # check_postgres runs one Docker Hub page against a pin in one mode, in case
 # directory postgres_<label>_<mode>, and holds the run to the pin it leaves
-# in support.go or the report.
+# in scripts/integration.sh or the report.
 # Args: label, live or dry, pin before, pin after, then write_pg_tags records.
 # Returns 0 always; records a failure through fail.
 check_postgres() {
@@ -2091,13 +2181,13 @@ check_postgres() {
 	shift 4
 	dir="$(new_case "postgres_${label}_${mode}")"
 	make_repo "$dir" >/dev/null
-	printf 'package integration\n\nconst (\n\tpgImage = "postgres:%s"\n)\n' "$pin" >"${dir}/repo/tests/integration/support.go"
+	printf 'readonly PG_IMAGE="postgres:%s"\n' "$pin" >"${dir}/repo/scripts/integration.sh"
 	tags="$(write_pg_tags "$dir" "$@")"
 	FAKE_PG_TAGS="$tags" run_in_mode "$dir" "$mode" || status=$?
 
 	assert_succeeded "postgres ${label} (${mode})" "$dir" "$status"
 	if [[ "$mode" == live ]]; then
-		assert_contains "postgres ${label} (${mode})" "${dir}/repo/tests/integration/support.go" "\"postgres:${want}\""
+		assert_contains "postgres ${label} (${mode})" "${dir}/repo/scripts/integration.sh" "\"postgres:${want}\""
 	elif [[ "$want" == "$pin" ]]; then
 		assert_not_reported "postgres ${label} (${mode})" "$dir" image postgres
 	else
@@ -2106,7 +2196,7 @@ check_postgres() {
 }
 
 # case_docker_hub_answer_not_json_stops: a Docker Hub answer that is not JSON
-# stops either mode with support.go as it was and nothing printed.
+# stops either mode with scripts/integration.sh as it was and nothing printed.
 # Returns 0 always.
 case_docker_hub_answer_not_json_stops() {
 	local name="docker_hub_answer_not_json_stops" mode dir repo status
@@ -2119,25 +2209,25 @@ case_docker_hub_answer_not_json_stops() {
 
 		assert_stopped "${name} (${mode})" "$dir" "$status"
 		assert_quiet "${name} (${mode})" "$dir"
-		assert_contains "${name} (${mode})" "${repo}/tests/integration/support.go" "\"postgres:17-alpine@${PG17}\""
+		assert_contains "${name} (${mode})" "${repo}/scripts/integration.sh" "\"postgres:17-alpine@${PG17}\""
 	done
 }
 
-# case_postgres_pin_malformed_stops: a pgImage that is not a digest pin stops
-# either mode before support.go or the Bitwarden pin moves.
+# case_postgres_pin_malformed_stops: a PG_IMAGE that is not a digest pin stops
+# either mode before scripts/integration.sh or the Bitwarden pin moves.
 # Returns 0 always.
 case_postgres_pin_malformed_stops() {
 	local name="postgres_pin_malformed_stops" mode dir repo status
 	for mode in live dry; do
 		dir="$(new_case "${name}_${mode}")"
 		repo="$(make_repo "$dir")"
-		printf 'package integration\n\nconst (\n\tpgImage = "postgres:17-alpine"\n)\n' >"${repo}/tests/integration/support.go"
+		printf 'readonly PG_IMAGE="postgres:17-alpine"\n' >"${repo}/scripts/integration.sh"
 		status=0
 		run_in_mode "$dir" "$mode" || status=$?
 
 		assert_stopped "${name} (${mode})" "$dir" "$status"
 		assert_quiet "${name} (${mode})" "$dir"
-		assert_contains "${name} (${mode})" "${repo}/tests/integration/support.go" '"postgres:17-alpine"'
+		assert_contains "${name} (${mode})" "${repo}/scripts/integration.sh" '"postgres:17-alpine"'
 		assert_contains "${name} (${mode})" "${repo}/internal/cli/bwpin_gen.go" 'bwVersion = "2026.8.0"'
 	done
 }
@@ -2418,6 +2508,29 @@ case_builder_image_held() {
 	done
 }
 
+# case_builder_empty_answer_holds_go_line: when Docker Hub answers the go line
+# read with an empty page, both modes keep the go line and the builder where
+# they are, and the log says the answer was empty rather than that the read
+# failed.
+# Returns 0 always.
+case_builder_empty_answer_holds_go_line() {
+	local name="builder_empty_answer_holds_go_line" mode dir status
+	for mode in live dry; do
+		dir="$(new_case "${name}_${mode}")"
+		make_repo "$dir" >/dev/null
+		printf '\n' >"${dir}/golang-tags.json"
+		status=0
+		FAKE_GOLANG_TAGS="${dir}/golang-tags.json" run_in_mode "$dir" "$mode" || status=$?
+
+		assert_succeeded "${name} (${mode})" "$dir" "$status"
+		assert_logged "${name} (${mode})" "$dir" "held the go line at 1.27.2" \
+			"golang:1.27.4-alpine could not be judged, because Docker Hub's answer was empty"
+		check_pin_stays "${name} (${mode})" "$dir" "$mode" Dockerfile \
+			"FROM golang:1.27.2-alpine@${GOLANG_1272} AS builder" image golang
+		check_pin_stays "${name} (${mode})" "$dir" "$mode" go.mod "go 1.27.2" go-toolchain go
+	done
+}
+
 # case_runtime_image_moves: in both modes the runtime image moves to the
 # newest alpine release Docker Hub pushed before the cutoff, past a newer one
 # too young and across a minor or a major release alike, and a rebuild of the
@@ -2635,7 +2748,7 @@ ncu|scripts/update-deps.sh|readonly NCU_VERSION="23.2.0"|NCU_VERSION="23.1.1" is
 node|.github/workflows/ci.yml|          node-version: 26.13.0|node-version: 24.11.1 # a second job
 builder|Dockerfile|FROM golang:1.27.4-alpine@${GOLANG_1274} AS builder|golang:1.27.2-alpine@${GOLANG_1272}
 runtime|Dockerfile|FROM alpine:3.24.4@${ALPINE_3244}|alpine:3.24.3@${ALPINE_3243}
-postgres|tests/integration/support.go|"postgres:18-alpine@${PG18}"|postgres:17-alpine@${PG17}
+postgres|scripts/integration.sh|"postgres:18-alpine@${PG18}"|postgres:17-alpine@${PG17}
 ROWS
 }
 
@@ -2650,7 +2763,7 @@ add_survivor() {
 	node) printf '%s\n' '          node-version: 24.11.1 # a second job' >>"$1/.github/workflows/ci.yml" ;;
 	builder) printf '# golang:1.27.2-alpine@%s golang:1.27.2-alpine@%s\n' "$GOLANG_1272" "$GOLANG_1272" >>"$1/Dockerfile" ;;
 	runtime) printf '# alpine:3.24.3@%s alpine:3.24.3@%s\n' "$ALPINE_3243" "$ALPINE_3243" >>"$1/Dockerfile" ;;
-	postgres) printf '// postgres:17-alpine@%s postgres:17-alpine@%s\n' "$PG17" "$PG17" >>"$1/tests/integration/support.go" ;;
+	postgres) printf '# postgres:17-alpine@%s postgres:17-alpine@%s\n' "$PG17" "$PG17" >>"$1/scripts/integration.sh" ;;
 	esac
 }
 
@@ -2687,7 +2800,7 @@ ROWS
 # ─── The real pin files ─────────────────────────────────────────────────────
 
 # case_dry_run_reads_the_real_pin_files: a dry run over copies of this
-# repository's real Makefile, workflows, go.mod, buf.yaml, support.go,
+# repository's real Makefile, workflows, go.mod, buf.yaml, integration.sh,
 # package.json, and Bitwarden pin file, with a newer release of everything,
 # reports each pin with the value those files hold today.
 # Returns 0 always.
@@ -2697,7 +2810,7 @@ case_dry_run_reads_the_real_pin_files() {
 	repo="$(make_repo "$dir")"
 	rm -f -- "${repo}/.github/workflows/"*
 	cp -- "${REPO_DIR}/.github/workflows/"* "${repo}/.github/workflows/"
-	for file in Makefile go.mod buf.yaml Dockerfile tests/integration/support.go web/package.json internal/cli/bwpin_gen.go; do
+	for file in Makefile go.mod buf.yaml Dockerfile scripts/integration.sh web/package.json internal/cli/bwpin_gen.go; do
 		cp -- "${REPO_DIR}/${file}" "${repo}/${file}"
 	done
 	write_real_fixtures "$dir"
@@ -2728,7 +2841,7 @@ case_dry_run_reads_the_real_pin_files() {
 	done < <(real_workflow_pins "$repo")
 	assert_reported "$name" "$dir" buf buf.build/googleapis/googleapis "$(real_buf_pin "$repo")"
 	assert_reported "$name" "$dir" image postgres \
-		"$(sed -n 's/^.*pgImage = "postgres:\([^"]*\)".*$/\1/p' "${repo}/tests/integration/support.go")"
+		"$(sed -n 's/^readonly PG_IMAGE="postgres:\([^"]*\)"$/\1/p' "${repo}/scripts/integration.sh")"
 	assert_reported "$name" "$dir" bitwarden bw "$(sed -n 's/^.*bwVersion *= *"\([^"]*\)".*$/\1/p' "${repo}/internal/cli/bwpin_gen.go")"
 	assert_reported "$name" "$dir" npm npm-check-updates \
 		"$(sed -n 's/^readonly NCU_VERSION="\([^"]*\)"$/\1/p' "${repo}/scripts/update-deps.sh")"
@@ -2859,6 +2972,9 @@ main() {
 		case_go_plan_stops
 		case_live_outside_step_failures
 		case_dry_outside_step_failures
+		case_silent_host_stops
+		case_go_line_hold_read_failure_stops
+		case_builder_step_read_failure_stops
 		case_linter_pin_drift_stops
 		case_held_action_releases_logged
 		case_releases_at_the_cutoff_are_young
@@ -2889,6 +3005,7 @@ main() {
 		case_node_pin_must_be_exact
 		case_builder_image_follows_the_go_line
 		case_builder_image_held
+		case_builder_empty_answer_holds_go_line
 		case_runtime_image_moves
 		case_runtime_image_held
 		case_runtime_answer_unreadable_stops

@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/oklog/ulid/v2"
+
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // pgVaultSchema mirrors the sqlite vault tables, down to the links table and
@@ -101,7 +103,7 @@ func (s *Postgres) Put(ctx context.Context, doc *Document) (string, error) {
 		id = ulid.Make().String()
 	}
 
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -109,16 +111,18 @@ func (s *Postgres) Put(ctx context.Context, doc *Document) (string, error) {
 	}
 	defer rollbackPG(ctx, tx)
 
-	createdAt, err := pgPutCreatedAt(ctx, tx, id, workspace, doc.CreatedAt)
+	write := pgDocWrite{tx: tx, id: id, workspace: workspace}
+
+	createdAt, err := write.createdAt(ctx, doc.CreatedAt)
 	if err != nil {
 		return "", err
 	}
 
-	if err := pgUpsertDocument(ctx, tx, id, workspace, doc, createdAt); err != nil {
+	if err := write.upsertDocument(ctx, doc, createdAt); err != nil {
 		return "", err
 	}
 
-	if err := pgRewriteLinks(ctx, tx, id, workspace, doc.Links); err != nil {
+	if err := write.rewriteLinks(ctx, doc.Links); err != nil {
 		return "", err
 	}
 
@@ -129,69 +133,76 @@ func (s *Postgres) Put(ctx context.Context, doc *Document) (string, error) {
 	return id, nil
 }
 
-// pgPutCreatedAt picks the created_at to store: the document's own value when
-// set, the existing row's value when overwriting, and now for a fresh
-// document.
-func pgPutCreatedAt(ctx context.Context, tx pgx.Tx, id, workspace string, declared time.Time) (time.Time, error) {
+// pgDocWrite is one Put's write: the transaction it runs in and the document
+// id and workspace that key every row it touches.
+type pgDocWrite struct {
+	tx        pgx.Tx
+	id        string
+	workspace string
+}
+
+// createdAt picks the created_at to store: the document's own value when set,
+// the existing row's value when overwriting, and now for a fresh document.
+func (w pgDocWrite) createdAt(ctx context.Context, declared time.Time) (time.Time, error) {
 	if !declared.IsZero() {
 		return declared, nil
 	}
 
 	var existing time.Time
 
-	row := tx.QueryRow(ctx,
-		"SELECT created_at FROM documents WHERE id = $1 AND workspace_id = $2", id, workspace)
+	row := w.tx.QueryRow(ctx,
+		"SELECT created_at FROM documents WHERE id = $1 AND workspace_id = $2", w.id, w.workspace)
 
 	switch err := row.Scan(&existing); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return time.Now(), nil
 	case err != nil:
-		return time.Time{}, fmt.Errorf("read existing created_at for %s: %w", id, err)
+		return time.Time{}, fmt.Errorf("read existing created_at for %s: %w", w.id, err)
 	default:
 		return existing, nil
 	}
 }
 
-// pgUpsertDocument writes the document row, replacing an existing id in place
+// upsertDocument writes the document row, replacing an existing id in place
 // so Put doubles as an update. updated_at is always now.
-func pgUpsertDocument(ctx context.Context, tx pgx.Tx, id, workspace string, doc *Document, createdAt time.Time) error {
+func (w pgDocWrite) upsertDocument(ctx context.Context, doc *Document, createdAt time.Time) error {
 	tags, err := marshalTagsJSON(doc.Tags)
 	if err != nil {
 		return err
 	}
 
-	_, err = tx.Exec(ctx,
+	_, err = w.tx.Exec(ctx,
 		`INSERT INTO documents (id, workspace_id, title, body, tags_json, created_at, updated_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 ON CONFLICT(id) DO UPDATE SET
 		     title = excluded.title, body = excluded.body, tags_json = excluded.tags_json,
 		     updated_at = excluded.updated_at`,
-		id, workspace, doc.Title, doc.Body, tags, createdAt.UTC(), time.Now().UTC())
+		w.id, w.workspace, doc.Title, doc.Body, tags, createdAt.UTC(), time.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("upsert document %s: %w", id, err)
+		return fmt.Errorf("upsert document %s: %w", w.id, err)
 	}
 
 	return nil
 }
 
-// pgRewriteLinks replaces a document's outbound link rows wholesale in one
+// rewriteLinks replaces a document's outbound link rows wholesale in one
 // batch insert, matching the sqlite backend's behavior and avoiding a per-link
 // round trip.
-func pgRewriteLinks(ctx context.Context, tx pgx.Tx, id, workspace string, links []string) error {
-	if _, err := tx.Exec(ctx,
-		"DELETE FROM document_links WHERE doc_id = $1 AND workspace_id = $2", id, workspace); err != nil {
-		return fmt.Errorf("clear links for %s: %w", id, err)
+func (w pgDocWrite) rewriteLinks(ctx context.Context, links []string) error {
+	if _, err := w.tx.Exec(ctx,
+		"DELETE FROM document_links WHERE doc_id = $1 AND workspace_id = $2", w.id, w.workspace); err != nil {
+		return fmt.Errorf("clear links for %s: %w", w.id, err)
 	}
 
-	targets := dedupeLinks(links, id)
+	targets := dedupeLinks(links, w.id)
 	if len(targets) == 0 {
 		return nil
 	}
 
-	query, args := pgBuildLinkInsert(id, workspace, targets)
+	query, args := pgBuildLinkInsert(w.id, w.workspace, targets)
 
-	if _, err := tx.Exec(ctx, query, args...); err != nil {
-		return fmt.Errorf("insert links for %s: %w", id, err)
+	if _, err := w.tx.Exec(ctx, query, args...); err != nil {
+		return fmt.Errorf("insert links for %s: %w", w.id, err)
 	}
 
 	return nil
@@ -233,7 +244,7 @@ func placeholderRun(base, count int) string {
 // Get fetches one document by id within the request workspace and populates
 // its derived Backlinks. A document in another workspace reads as not-found.
 func (s *Postgres) Get(ctx context.Context, id string) (Document, error) {
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
 	row := s.pool.QueryRow(ctx,
 		"SELECT "+pgDocColumns+" FROM documents WHERE id = $1 AND workspace_id = $2", id, workspace)
@@ -267,7 +278,7 @@ func (s *Postgres) Get(ctx context.Context, id string) (Document, error) {
 // Delete removes one document, its outbound link rows, and every inbound link
 // pointing at it in one transaction, so no dangling backlink survives.
 func (s *Postgres) Delete(ctx context.Context, id string) error {
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -305,7 +316,7 @@ func (s *Postgres) List(ctx context.Context, limit int) ([]Document, error) {
 		 WHERE workspace_id = $1
 		 ORDER BY created_at DESC, id DESC
 		 LIMIT $2`,
-		workspaceFromContext(ctx), limitOrNull(limit))
+		store.WorkspaceFromContext(ctx), limitOrNull(limit))
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}
@@ -378,7 +389,7 @@ func scanPGDocument(row rowScanner) (Document, error) {
 
 	err := row.Scan(&doc.ID, &doc.Title, &doc.Body, &tags, &createdAt, &updatedAt)
 	if err != nil {
-		return Document{}, err //nolint:wrapcheck // callers wrap with their operation and id
+		return Document{}, fmt.Errorf("scan document: %w", err)
 	}
 
 	if err := json.Unmarshal(tags, &doc.Tags); err != nil {
@@ -406,7 +417,7 @@ func collectPGDocuments(rows pgx.Rows) ([]Document, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan documents: %w", err)
 	}
 
 	return docs, nil
@@ -427,7 +438,7 @@ func collectPGIDs(rows pgx.Rows) ([]string, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan ids: %w", err)
 	}
 
 	return ids, nil

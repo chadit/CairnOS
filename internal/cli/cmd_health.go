@@ -8,22 +8,22 @@ import (
 )
 
 func (a *App) cmdHealth(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("health", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdHealth, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "health", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: subcmdHealth, dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	if _, err := db.ListRuns(ctx, store.ListFilter{Limit: 1}); err != nil {
+	if _, err := db.reader.ListRuns(ctx, store.ListFilter{Limit: 1}); err != nil {
 		a.printErrf("health: query store: %v\n", err)
 
 		return ExitFailure

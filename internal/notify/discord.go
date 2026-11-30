@@ -33,14 +33,9 @@ type DiscordNotifier struct {
 	webhookURL string
 }
 
-// NewDiscordNotifier builds a notifier that posts to webhookURL with a bounded
-// per-request timeout.
-func NewDiscordNotifier(webhookURL string) *DiscordNotifier {
-	return NewDiscordNotifierOver(webhookURL, nil)
-}
-
-// NewDiscordNotifierOver is NewDiscordNotifier over a caller-supplied round
-// tripper. A nil transport keeps the default one.
+// NewDiscordNotifierOver builds a notifier that posts to webhookURL over
+// transport with a bounded per-request timeout. A nil transport keeps the
+// default one.
 func NewDiscordNotifierOver(webhookURL string, transport http.RoundTripper) *DiscordNotifier {
 	return &DiscordNotifier{
 		webhookURL: webhookURL,

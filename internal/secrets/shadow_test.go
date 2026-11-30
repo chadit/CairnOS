@@ -15,7 +15,7 @@ const apiTokenName = "api_token"
 func TestEnvVarNameCanonicalizes(t *testing.T) {
 	t.Parallel()
 
-	env := secrets.NewEnv()
+	env := secrets.NewEnvWith(environ.Map(nil))
 
 	for _, name := range []string{testName, "db-password", dottedName} {
 		if got := env.EnvVarName(name); got != "CAIRNOS_SECRET_DB_PASSWORD" {

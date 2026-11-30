@@ -16,7 +16,7 @@ func TestPostgresCoordinatorRejectsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	coord := scheduler.NewPostgresCoordinator(nil)
+	coord := scheduler.NewPostgresCoordinatorWithKey(nil, scheduler.AdvisoryLockKey)
 
 	if _, err := coord.Leader(ctx); err == nil {
 		t.Fatal("Leader with a canceled context returned no error")

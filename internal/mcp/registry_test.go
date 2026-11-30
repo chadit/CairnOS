@@ -119,27 +119,15 @@ func TestRegistryPublishSurfacesStatusError(t *testing.T) {
 	record := mcp.ServerRecord("https://node.example/mcp", true)
 
 	err = client.Publish(t.Context(), &record)
-	if err == nil {
-		t.Fatal("publish to a 403 registry returned no error")
-	}
-
-	regErr, ok := errors.AsType[*mcp.RegistryError](err)
-	if !ok {
-		t.Fatalf("error %v is not a *RegistryError", err)
-	}
-
-	if regErr.StatusCode != http.StatusForbidden {
-		t.Errorf("status code = %d, want 403", regErr.StatusCode)
-	}
-
-	if !strings.Contains(regErr.Body, "token rejected") {
-		t.Errorf("body = %q, want the registry message", regErr.Body)
+	if !errors.Is(err, mcp.ErrRegistryStatus) {
+		t.Fatalf("error %v does not wrap mcp.ErrRegistryStatus", err)
 	}
 }
 
 // TestRegistryStatusErrorSurvivesATruncatedBody proves a registry that drops
-// the connection mid-body still yields a typed RegistryError with its status,
-// and the read failure stays visible next to the partial body.
+// the connection mid-body still yields ErrRegistryStatus rather than a bare
+// read error. The line the operator reads, status and partial body included,
+// is pinned where it prints, by the cli's mcp import case.
 func TestRegistryStatusErrorSurvivesATruncatedBody(t *testing.T) {
 	t.Parallel()
 
@@ -165,17 +153,8 @@ func TestRegistryStatusErrorSurvivesATruncatedBody(t *testing.T) {
 
 	_, err = client.List(t.Context())
 
-	regErr, ok := errors.AsType[*mcp.RegistryError](err)
-	if !ok {
-		t.Fatalf("error %v is not a *RegistryError", err)
-	}
-
-	if regErr.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("status code = %d, want 503", regErr.StatusCode)
-	}
-
-	if !strings.Contains(regErr.Body, partialBody) || !strings.Contains(regErr.Body, "reading the body failed") {
-		t.Errorf("body = %q, want the partial body and the read failure", regErr.Body)
+	if !errors.Is(err, mcp.ErrRegistryStatus) {
+		t.Fatalf("error %v does not wrap mcp.ErrRegistryStatus", err)
 	}
 }
 

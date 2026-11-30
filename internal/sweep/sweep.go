@@ -11,7 +11,7 @@ import (
 	"github.com/chadit/CairnOS/internal/store"
 )
 
-// Pruner is the slice of the store the sweeper needs; store.Store
+// Pruner is the slice of the store the sweeper needs; store.Maintainer
 // satisfies it.
 type Pruner interface {
 	Prune(ctx context.Context, opts store.PruneOptions) (store.PruneStats, error)

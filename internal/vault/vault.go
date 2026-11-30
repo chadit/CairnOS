@@ -4,6 +4,10 @@
 // prompt-bound, vault documents are full documents meant for query through the
 // typed graph DSL, not automatic prompt injection. Backlinks are derived from
 // the links table, so a document never stores its inbound edges.
+//
+// Every backend method scopes to the workspace on its context, because vault
+// documents isolate the way memory entries and runs do: the boundary lives on
+// the context.
 package vault
 
 import (
@@ -47,7 +51,7 @@ type Retriever interface {
 	// Query runs the typed graph query: tag and project filtering, bounded
 	// link traversal, and keyword text match, returning documents with their
 	// bodies (a typed DSL, not GraphQL).
-	Query(ctx context.Context, query Query) (QueryResult, error)
+	Query(ctx context.Context, query *Query) (QueryResult, error)
 }
 
 // Document is one vault entry. Links holds outbound references to other

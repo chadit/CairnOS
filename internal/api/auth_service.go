@@ -107,14 +107,14 @@ func (s *loginService) Revoke(ctx context.Context, req *cairnosv1.RevokeRequest)
 
 	if jti != "" {
 		if err := s.authenticator.RevokeToken(ctx, jti); err != nil {
-			return nil, canonicalStatus(err)
+			return nil, CanonicalStatus(err)
 		}
 
 		return &cairnosv1.RevokeResponse{Denied: deniedJTIPrefix + jti}, nil
 	}
 
 	if err := s.authenticator.RevokeKey(ctx, keyID); err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	return &cairnosv1.RevokeResponse{Denied: deniedKeyPrefix + keyID}, nil

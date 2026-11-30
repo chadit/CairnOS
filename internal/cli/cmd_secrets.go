@@ -5,6 +5,7 @@ import (
 	"flag"
 	"io"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/chadit/CairnOS/internal/secrets"
 )
@@ -111,7 +112,7 @@ func (a *App) cmdSecretsSet(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -124,7 +125,7 @@ func (a *App) cmdSecretsSet(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	secretStore, _, code, proceed := openAt(ctx, a, label, *dirFlag, secretBackends(ctx, a.envLookup()))
+	secretStore, _, code, proceed := openAt(ctx, a, storeCommand{label: label, dir: *dirFlag}, secretBackends(ctx, a.envLookup()))
 	if !proceed {
 		return code
 	}
@@ -156,7 +157,7 @@ func (a *App) cmdSecretsGet(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -169,7 +170,7 @@ func (a *App) cmdSecretsGet(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	secretStore, _, code, proceed := openAt(ctx, a, label, *dirFlag, secretBackends(ctx, a.envLookup()))
+	secretStore, _, code, proceed := openAt(ctx, a, storeCommand{label: label, dir: *dirFlag}, secretBackends(ctx, a.envLookup()))
 	if !proceed {
 		return code
 	}
@@ -195,7 +196,7 @@ func (a *App) cmdSecretsRm(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -208,7 +209,7 @@ func (a *App) cmdSecretsRm(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	secretStore, _, code, proceed := openAt(ctx, a, label, *dirFlag, secretBackends(ctx, a.envLookup()))
+	secretStore, _, code, proceed := openAt(ctx, a, storeCommand{label: label, dir: *dirFlag}, secretBackends(ctx, a.envLookup()))
 	if !proceed {
 		return code
 	}
@@ -234,13 +235,13 @@ func (a *App) cmdSecretsLs(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	secretStore, _, code, proceed := openAt(ctx, a, label, *dirFlag, secretBackends(ctx, a.envLookup()))
+	secretStore, _, code, proceed := openAt(ctx, a, storeCommand{label: label, dir: *dirFlag}, secretBackends(ctx, a.envLookup()))
 	if !proceed {
 		return code
 	}
@@ -263,7 +264,7 @@ func (a *App) cmdSecretsLs(ctx context.Context, args []string) int {
 		shadowed[name] = true
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "NAME\tKEY ID\tCREATED\tUPDATED\tENV_SHADOW\n")
 
@@ -292,13 +293,13 @@ func (a *App) cmdSecretsRotate(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	secretStore, _, code, proceed := openAt(ctx, a, label, *dirFlag, secretBackends(ctx, a.envLookup()))
+	secretStore, _, code, proceed := openAt(ctx, a, storeCommand{label: label, dir: *dirFlag}, secretBackends(ctx, a.envLookup()))
 	if !proceed {
 		return code
 	}

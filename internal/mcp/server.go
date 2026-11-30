@@ -53,7 +53,7 @@ const triggerMCP = "api"
 type Config struct {
 	// Store is the durable run store the runs resource lists and run_workflow
 	// reads a created run back from.
-	Store store.Store
+	Store store.RunReader
 
 	// Memory backs the query_memory tool.
 	Memory memory.Store
@@ -89,7 +89,7 @@ type Config struct {
 // tool and resource handlers enforce scopes without threading a request context
 // through the SDK's typed handler signatures.
 type Service struct {
-	store         store.Store
+	store         store.RunReader
 	memory        memory.Store
 	rules         RulesLookup
 	authenticator Authenticator

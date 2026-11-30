@@ -80,10 +80,7 @@ func testRotateInvalidatesOldHash(t *testing.T, store webhook.Store) {
 	reg := mustAdd(t, store, "beta", baseTime())
 	oldProdHash := reg.ProdTokenHash
 
-	_, newProdHash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint replacement token: %v", err)
-	}
+	_, newProdHash := webhook.MintToken()
 
 	if updateErr := store.UpdateTokenHash(t.Context(), "beta", webhook.EndpointProd, newProdHash); updateErr != nil {
 		t.Fatalf("rotate prod: %v", updateErr)
@@ -136,15 +133,9 @@ func testAddDuplicateWorkflow(t *testing.T, store webhook.Store) {
 
 	mustAdd(t, store, "delta", baseTime())
 
-	_, prodHash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint token: %v", err)
-	}
+	_, prodHash := webhook.MintToken()
 
-	_, testHash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint token: %v", err)
-	}
+	_, testHash := webhook.MintToken()
 
 	dup := &webhook.Registration{
 		WorkflowName:  "delta",
@@ -178,10 +169,7 @@ func testUnknownWorkflow(t *testing.T, store webhook.Store) {
 		t.Errorf("get unknown workflow = %v, want ErrNotFound", err)
 	}
 
-	_, hash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint token: %v", err)
-	}
+	_, hash := webhook.MintToken()
 
 	if updateErr := store.UpdateTokenHash(t.Context(), "ghost", webhook.EndpointProd, hash); !errors.Is(updateErr, webhook.ErrNotFound) {
 		t.Errorf("rotate unknown workflow = %v, want ErrNotFound", updateErr)
@@ -218,15 +206,9 @@ func testListOrdering(t *testing.T, store webhook.Store) {
 func mustAdd(t *testing.T, store webhook.Store, workflowName string, createdAt time.Time) *webhook.Registration {
 	t.Helper()
 
-	_, prodHash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint prod token: %v", err)
-	}
+	_, prodHash := webhook.MintToken()
 
-	_, testHash, err := webhook.MintToken()
-	if err != nil {
-		t.Fatalf("mint test token: %v", err)
-	}
+	_, testHash := webhook.MintToken()
 
 	reg := &webhook.Registration{
 		WorkflowName:  workflowName,

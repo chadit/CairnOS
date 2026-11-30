@@ -112,5 +112,5 @@ func suggestionStatus(err error) error {
 		return errorStatus(codes.NotFound, cairnerr.New(codeSuggestionNotFound, err.Error()))
 	}
 
-	return canonicalStatus(err)
+	return CanonicalStatus(err)
 }

@@ -86,7 +86,7 @@ func TestOpenAIExecuteWithToolsParsesToolCall(t *testing.T) {
 		writeBody(t, w, openaiToolCallBody)
 	}))
 
-	llm, err := builtins.NewOpenAI(pricedConfig(server.URL), server.Client(), openAIKey(testAPIKey))
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestOpenAIExecuteWithToolsReturnsFinalText(t *testing.T) {
 		writeBody(t, w, openaiSuccessBody)
 	}))
 
-	llm, err := builtins.NewOpenAI(pricedConfig(server.URL), server.Client(), openAIKey(testAPIKey))
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestAnthropicExecuteWithToolsParsesToolUse(t *testing.T) {
 		writeBody(t, w, anthropicToolUseBody)
 	}))
 
-	llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+	llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new anthropic: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestAnthropicExecuteWithToolsReturnsFinalText(t *testing.T) {
 		writeBody(t, w, anthropicSuccessBody)
 	}))
 
-	llm, err := builtins.NewAnthropic(pricedConfig(server.URL), server.Client(), anthropicKey(testAPIKey))
+	llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, pricedConfig(server.URL), server.Client(), keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
 	if err != nil {
 		t.Fatalf("new anthropic: %v", err)
 	}

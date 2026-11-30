@@ -49,7 +49,6 @@ const (
 	codeNotConfigured = builtins.SandboxExecName + ".not_configured"
 	codeNoRuntime     = builtins.SandboxExecName + ".no_runtime"
 	codeTimeout       = builtins.SandboxExecName + ".timeout"
-	codeCanceled      = builtins.SandboxExecName + ".canceled"
 	codeExit          = builtins.SandboxExecName + ".exit"
 
 	// containerNamePattern is the injection-safe shape every generated name
@@ -109,11 +108,6 @@ func sandboxConfigNoRuntime() map[string]any {
 	}
 }
 
-// sandboxTask builds a resolved task for the allowed action.
-func sandboxTask() *runner.Task {
-	return sandboxTaskRun(testRunID)
-}
-
 // sandboxTaskRun builds a resolved task with an explicit run id, for the
 // kill-argv injection check.
 func sandboxTaskRun(runID string) *runner.Task {
@@ -134,17 +128,20 @@ echo "` + cannedOutput + `"
 exit 0`
 }
 
+// argvRecord is the file inside the staged dir that the recording stub writes
+// its argv to.
+const argvRecord = "argv.txt"
+
 // stageRecordingStub writes a recording "podman" stub into a fresh dir and
-// returns the dir and its argv record file. The caller aims a probe at the dir
-// rather than editing the process PATH, which keeps the case parallel.
-func stageRecordingStub(t *testing.T) (string, string) {
+// returns the dir. The caller aims a probe at the dir rather than editing the
+// process PATH, which keeps the case parallel.
+func stageRecordingStub(t *testing.T) string {
 	t.Helper()
 
 	dir := t.TempDir()
-	argvFile := filepath.Join(dir, "argv.txt")
-	writeShim(t, dir, rtPodman, recordingStubBody(argvFile))
+	writeShim(t, dir, rtPodman, recordingStubBody(filepath.Join(dir, argvRecord)))
 
-	return dir, argvFile
+	return dir
 }
 
 // stubProbe points runtime detection at one staged directory. DOCKER_HOST is
@@ -157,8 +154,8 @@ func stubProbe(dir string) builtins.SandboxProbe {
 }
 
 // executeRecording builds a runner from cfg, runs task, and returns the argv
-// the recording stub saw.
-func executeRecording(t *testing.T, dir string, cfg map[string]any, task *runner.Task, argvFile string) []string {
+// the recording stub staged in dir saw.
+func executeRecording(t *testing.T, dir string, cfg map[string]any, task *runner.Task) []string {
 	t.Helper()
 
 	sandbox, err := builtins.NewSandboxExecWithProbe(cfg, stubProbe(dir))
@@ -170,7 +167,7 @@ func executeRecording(t *testing.T, dir string, cfg map[string]any, task *runner
 		t.Fatalf("execute: %v", execErr)
 	}
 
-	return readLines(t, argvFile)
+	return readLines(t, filepath.Join(dir, argvRecord))
 }
 
 // readLines reads a newline-delimited record file into a slice.
@@ -208,18 +205,6 @@ func assertContainerName(t *testing.T, name string) {
 	if !regexp.MustCompile(containerNamePattern).MatchString(name) {
 		t.Fatalf("container name %q does not match %q", name, containerNamePattern)
 	}
-}
-
-// sandboxError asserts err is a classified runner error and returns it.
-func sandboxError(t *testing.T, err error) *runner.Error {
-	t.Helper()
-
-	classified, isClassified := errors.AsType[*runner.Error](err)
-	if !isClassified {
-		t.Fatalf("error %v is not a runner.Error", err)
-	}
-
-	return classified
 }
 
 func TestSandboxDetectionPrecedence(t *testing.T) {
@@ -264,7 +249,7 @@ func TestSandboxDetectionPrecedence(t *testing.T) {
 			runtimeName, resolveErr := sandbox.Runtime()
 
 			if testCase.wantErr {
-				if code := sandboxError(t, resolveErr).Code; code != codeNoRuntime {
+				if code := classifiedError(t, resolveErr).Code; code != codeNoRuntime {
 					t.Fatalf("code = %q, want %q", code, codeNoRuntime)
 				}
 
@@ -311,11 +296,11 @@ func TestSandboxDetectionIsPerInstance(t *testing.T) {
 }
 
 func TestSandboxArgvHardenedByDefault(t *testing.T) {
-	dir, argvFile := stageRecordingStub(t)
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
-	argv := executeRecording(t, dir, sandboxConfig(nil), sandboxTask(), argvFile)
+	argv := executeRecording(t, dir, sandboxConfig(nil), sandboxTaskRun(testRunID))
 
 	wantFlags := []string{
 		"--network=none",
@@ -356,11 +341,11 @@ func TestSandboxArgvHardenedByDefault(t *testing.T) {
 }
 
 func TestSandboxArgvNetworkOptIn(t *testing.T) {
-	dir, argvFile := stageRecordingStub(t)
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
-	argv := executeRecording(t, dir, sandboxConfig(map[string]any{cfgNetwork: true}), sandboxTask(), argvFile)
+	argv := executeRecording(t, dir, sandboxConfig(map[string]any{cfgNetwork: true}), sandboxTaskRun(testRunID))
 
 	if slices.Contains(argv, "--network=none") {
 		t.Fatalf("network=true still emitted --network=none: %v", argv)
@@ -368,11 +353,11 @@ func TestSandboxArgvNetworkOptIn(t *testing.T) {
 }
 
 func TestSandboxArgvHardenOptOut(t *testing.T) {
-	dir, argvFile := stageRecordingStub(t)
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
-	argv := executeRecording(t, dir, sandboxConfig(map[string]any{cfgHarden: false}), sandboxTask(), argvFile)
+	argv := executeRecording(t, dir, sandboxConfig(map[string]any{cfgHarden: false}), sandboxTaskRun(testRunID))
 
 	for _, flag := range []string{flagCapDrop, flagNoNewPrivs, flagReadOnly, flagTmpfs} {
 		if slices.Contains(argv, flag) {
@@ -387,12 +372,12 @@ func TestSandboxArgvHardenOptOut(t *testing.T) {
 }
 
 func TestSandboxArgvMountRendersReadOnly(t *testing.T) {
-	dir, argvFile := stageRecordingStub(t)
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
 	cfg := sandboxConfig(map[string]any{cfgMounts: []any{"/hostsrc:/ctrdst"}})
-	argv := executeRecording(t, dir, cfg, sandboxTask(), argvFile)
+	argv := executeRecording(t, dir, cfg, sandboxTaskRun(testRunID))
 
 	mount, found := flagValue(argv, "-v")
 	if !found || mount != "/hostsrc:/ctrdst:ro" {
@@ -401,14 +386,14 @@ func TestSandboxArgvMountRendersReadOnly(t *testing.T) {
 }
 
 func TestSandboxArgvWorkdirParamOverride(t *testing.T) {
-	dir, argvFile := stageRecordingStub(t)
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
-	task := sandboxTask()
+	task := sandboxTaskRun(testRunID)
 	task.Params[wdKey] = customWorkdir
 
-	argv := executeRecording(t, dir, sandboxConfig(nil), task, argvFile)
+	argv := executeRecording(t, dir, sandboxConfig(nil), task)
 
 	if workdir, found := flagValue(argv, "-w"); !found || workdir != customWorkdir {
 		t.Fatalf("workdir flag = %q (found %v), want %q", workdir, found, customWorkdir)
@@ -416,12 +401,12 @@ func TestSandboxArgvWorkdirParamOverride(t *testing.T) {
 }
 
 func TestSandboxKillArgvCannotBeInjected(t *testing.T) {
-	dir, argvFile := stageRecordingStub(t)
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
 	hostileRunID := `run1; rm -rf / $(touch pwned) && echo`
-	argv := executeRecording(t, dir, sandboxConfig(nil), sandboxTaskRun(hostileRunID), argvFile)
+	argv := executeRecording(t, dir, sandboxConfig(nil), sandboxTaskRun(hostileRunID))
 
 	name, found := flagValue(argv, "--name")
 	if !found {
@@ -479,7 +464,7 @@ func TestSandboxGateDeniesByDefault(t *testing.T) {
 				return
 			}
 
-			if code := sandboxError(t, err).Code; code != codeDenied {
+			if code := classifiedError(t, err).Code; code != codeDenied {
 				t.Fatalf("code = %q, want %q", code, codeDenied)
 			}
 		})
@@ -503,7 +488,7 @@ func TestSandboxExecuteRefusesNonAllowlistedAction(t *testing.T) {
 
 	_, err = sandbox.Execute(t.Context(), task)
 
-	if code := sandboxError(t, err).Code; code != codeDenied {
+	if code := classifiedError(t, err).Code; code != codeDenied {
 		t.Fatalf("code = %q, want %q", code, codeDenied)
 	}
 }
@@ -529,7 +514,7 @@ func TestSandboxDenyErrorDoesNotEchoCommand(t *testing.T) {
 		t.Fatal("expected denial")
 	}
 
-	if message := sandboxError(t, validateErr).Message; strings.Contains(message, command) {
+	if message := classifiedError(t, validateErr).Message; strings.Contains(message, command) {
 		t.Fatalf("deny error leaked the command param: %q", message)
 	}
 }
@@ -542,9 +527,9 @@ func TestSandboxNotConfiguredWithoutImage(t *testing.T) {
 		t.Fatalf("new sandbox: %v", err)
 	}
 
-	err = sandbox.Validate(sandboxTask())
+	err = sandbox.Validate(sandboxTaskRun(testRunID))
 
-	if code := sandboxError(t, err).Code; code != codeNotConfigured {
+	if code := classifiedError(t, err).Code; code != codeNotConfigured {
 		t.Fatalf("code = %q, want %q", code, codeNotConfigured)
 	}
 }
@@ -557,16 +542,16 @@ func TestSandboxNoRuntimeAtExecute(t *testing.T) {
 		t.Fatalf("new sandbox: %v", err)
 	}
 
-	_, err = sandbox.Execute(t.Context(), sandboxTask())
+	_, err = sandbox.Execute(t.Context(), sandboxTaskRun(testRunID))
 
-	sbxErr := sandboxError(t, err)
+	sbxErr := classifiedError(t, err)
 	if sbxErr.Class != runner.ClassPermanent || sbxErr.Code != codeNoRuntime {
 		t.Fatalf("class/code = %v/%q, want permanent %q", sbxErr.Class, sbxErr.Code, codeNoRuntime)
 	}
 }
 
 func TestSandboxExecuteSuccessShape(t *testing.T) {
-	dir, _ := stageRecordingStub(t)
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
@@ -575,7 +560,7 @@ func TestSandboxExecuteSuccessShape(t *testing.T) {
 		t.Fatalf("new sandbox: %v", err)
 	}
 
-	result, err := sandbox.Execute(t.Context(), sandboxTask())
+	result, err := sandbox.Execute(t.Context(), sandboxTaskRun(testRunID))
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
@@ -601,33 +586,40 @@ func TestSandboxExecuteSuccessShape(t *testing.T) {
 	}
 }
 
-// TestSandboxDeadlineAtStartIsTransientTimeout proves a deadline already spent
-// when the runtime launches classifies as the transient timeout classifyWait
-// reports once the container runs, not a permanent start fault that would deny
-// a retry the fresh deadline could clear.
-func TestSandboxDeadlineAtStartIsTransientTimeout(t *testing.T) {
-	dir, _ := stageRecordingStub(t)
+// TestSandboxClassifiesOnlyItsOwnTimeout covers each deadline that can end a
+// container run, against a runtime stub that runs until killed. The config
+// timeout is the runner's own, a transient sandbox_exec.timeout. A deadline of
+// the caller's comes back unclassified with the context's error kept, so no
+// retry starts a container after the caller's deadline has passed.
+func TestSandboxClassifiesOnlyItsOwnTimeout(t *testing.T) {
+	dir := t.TempDir()
+	writeShim(t, dir, rtPodman, `if [ "$1" = "kill" ] || [ "$1" = "rm" ]; then exit 0; fi
+exec sleep 30`)
 
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
-	if err != nil {
-		t.Fatalf("new sandbox: %v", err)
+	for _, tt := range deadlineCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(map[string]any{cfgTimeout: tt.timeout}), stubProbe(dir))
+			if err != nil {
+				t.Fatalf("new sandbox: %v", err)
+			}
+
+			err = runUntilDeadline(t, tt, sandbox, sandboxTaskRun(testRunID))
+
+			requireDeadlineOutcome(t, tt, err, codeTimeout)
+		})
 	}
-
-	task := sandboxTask()
-	task.Deadline = time.Now().Add(-time.Second)
-
-	_, err = sandbox.Execute(t.Context(), task)
-
-	requireStopError(t, err, codeTimeout, runner.ClassTransient)
 }
 
-// TestSandboxCancelBeforeStartSaysCanceled covers a cancel that lands before the
-// runtime launches. The start path builds its own error, and a cancel there is
-// permanent like one mid-run, so no retry starts the container again.
-func TestSandboxCancelBeforeStartSaysCanceled(t *testing.T) {
-	dir, _ := stageRecordingStub(t)
+// TestSandboxCancelBeforeStartIsUnclassified covers a cancel that lands before
+// the runtime launches. The start path builds its own error, and a cancel there
+// comes back unclassified like one mid-run, which readers treat as permanent,
+// so no retry starts the container again.
+func TestSandboxCancelBeforeStartIsUnclassified(t *testing.T) {
+	dir := stageRecordingStub(t)
 
 	t.Parallel()
 
@@ -639,9 +631,9 @@ func TestSandboxCancelBeforeStartSaysCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err = sandbox.Execute(ctx, sandboxTask())
+	_, err = sandbox.Execute(ctx, sandboxTaskRun(testRunID))
 
-	requireStopError(t, err, codeCanceled, runner.ClassPermanent)
+	requireCallerStop(t, err, context.Canceled)
 }
 
 func TestSandboxExecuteCapsOutput(t *testing.T) {
@@ -662,7 +654,7 @@ exit 0`
 		t.Fatalf("new sandbox: %v", err)
 	}
 
-	result, err := sandbox.Execute(t.Context(), sandboxTask())
+	result, err := sandbox.Execute(t.Context(), sandboxTaskRun(testRunID))
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
@@ -696,9 +688,9 @@ exit 3`
 		t.Fatalf("new sandbox: %v", err)
 	}
 
-	_, err = sandbox.Execute(t.Context(), sandboxTask())
+	_, err = sandbox.Execute(t.Context(), sandboxTaskRun(testRunID))
 
-	sbxErr := sandboxError(t, err)
+	sbxErr := classifiedError(t, err)
 	if sbxErr.Class != runner.ClassPermanent || sbxErr.Code != codeExit {
 		t.Fatalf("class/code = %v/%q, want permanent %q", sbxErr.Class, sbxErr.Code, codeExit)
 	}
@@ -727,9 +719,9 @@ exec sleep 30`
 		t.Fatalf("new sandbox: %v", err)
 	}
 
-	elapsed, err := executeCanceledOnFirstLine(t, sandbox, sandboxTask())
+	elapsed, err := executeCanceledOnFirstLine(t, sandbox, sandboxTaskRun(testRunID))
 
-	requireStopError(t, err, codeCanceled, runner.ClassPermanent)
+	requireCallerStop(t, err, context.Canceled)
 
 	if elapsed > 5*time.Second {
 		t.Fatalf("kill path took %v, want prompt return", elapsed)
@@ -775,14 +767,14 @@ exec sleep 30`
 	done := make(chan error, oneShotBufferSize)
 
 	go func() {
-		_, runErr := sandbox.Execute(ctx, sandboxTask())
+		_, runErr := sandbox.Execute(ctx, sandboxTaskRun(testRunID))
 		done <- runErr
 	}()
 
 	waitForFile(t, stub+".created")
 	cancel()
 
-	requireStopError(t, <-done, codeCanceled, runner.ClassPermanent)
+	requireCallerStop(t, <-done, context.Canceled)
 
 	removed := readLines(t, removedFile)
 	if len(removed) != 1 {

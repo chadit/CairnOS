@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/environ"
-	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -95,9 +94,9 @@ const (
 
 // Classified error codes this runner returns. The param codes
 // (missing_command, bad_command, bad_workdir) come from requireStringParam /
-// optionalStringParam with the SandboxExecName prefix. sandbox_exec.timeout and
-// sandbox_exec.canceled, for a run its deadline or a cancel ended, come from
-// stopcause.Wrap.
+// optionalStringParam with the SandboxExecName prefix. sandbox_exec.timeout is
+// a run past the config timeout. A run that the caller's Task.Deadline or
+// context ended comes back unclassified, because that caller already knows why.
 const (
 	codeSandboxDenied        = SandboxExecName + ".denied"
 	codeSandboxNotConfigured = SandboxExecName + ".not_configured"
@@ -105,7 +104,12 @@ const (
 	codeSandboxExit          = SandboxExecName + ".exit"
 	codeSandboxStart         = SandboxExecName + ".start"
 	codeSandboxOutput        = SandboxExecName + ".output"
+	codeSandboxTimeout       = SandboxExecName + ".timeout"
 )
+
+// msgSandboxTimedOut is the message classifyStart and classifyWait share, so a
+// run past its deadline reads the same whether it ended at launch or mid-run.
+const msgSandboxTimedOut = "container run timed out"
 
 // SandboxExec runs one shell command in a locked-down podman/docker container.
 // Denied by default and enabled per action name; image, mounts, networking, and
@@ -170,42 +174,42 @@ func NewSandboxExec(cfg map[string]any) (*SandboxExec, error) {
 func NewSandboxExecWithProbe(cfg map[string]any, probe SandboxProbe) (*SandboxExec, error) {
 	allowList, err := configStrings(cfg, cfgKeyAllowActions)
 	if err != nil {
-		return nil, &configError{runner: SandboxExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
 	}
 
 	image, err := configValue(cfg, cfgKeyImage, "")
 	if err != nil {
-		return nil, &configError{runner: SandboxExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
 	}
 
 	workdir, err := configValue(cfg, keyWorkdir, defaultSandboxWorkdir)
 	if err != nil {
-		return nil, &configError{runner: SandboxExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
 	}
 
 	network, err := configValue(cfg, cfgKeyNetwork, false)
 	if err != nil {
-		return nil, &configError{runner: SandboxExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
 	}
 
 	harden, err := configValue(cfg, cfgKeyHarden, true)
 	if err != nil {
-		return nil, &configError{runner: SandboxExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
 	}
 
 	allowRW, err := configValue(cfg, cfgKeyAllowRWMounts, false)
 	if err != nil {
-		return nil, &configError{runner: SandboxExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
 	}
 
 	settings, err := decodeSandboxLimits(cfg)
 	if err != nil {
-		return nil, &configError{runner: SandboxExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
 	}
 
 	mounts, err := decodeMounts(cfg, allowRW)
 	if err != nil {
-		return nil, &configError{runner: SandboxExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
 	}
 
 	sandbox := &SandboxExec{
@@ -463,7 +467,7 @@ func (s *SandboxExec) Validate(task *runner.Task) error {
 	}
 
 	if s.image == "" {
-		return taskError(runner.ClassPermanent, codeSandboxNotConfigured,
+		return permanentError(codeSandboxNotConfigured,
 			"runner config must set image to run %s", task.ActionName)
 	}
 
@@ -492,11 +496,7 @@ func (s *SandboxExec) ExecuteStream(ctx context.Context, task *runner.Task, stre
 		return runner.Result{}, err
 	}
 
-	name, err := containerName(task.RunID)
-	if err != nil {
-		return runner.Result{}, runner.Wrapf(err, runner.ClassPermanent, codeSandboxStart,
-			"generate container name: %v", err)
-	}
+	name := containerName(task.RunID)
 
 	command, _ := task.Params[paramCommand].(string)
 
@@ -584,21 +584,22 @@ func (s *SandboxExec) gate(task *runner.Task) error {
 		return nil
 	}
 
-	return taskError(runner.ClassPermanent, codeSandboxDenied,
+	return permanentError(codeSandboxDenied,
 		"action %s is not in sandbox_exec allow_actions", task.ActionName)
 }
 
 // runContext derives the effective deadline: Task.Deadline when set, else
-// now+timeout as the backstop, the earlier winning. timeout is always positive,
-// so a hung container always has a bound.
+// now+timeout as the backstop, the earlier winning. Only the config timeout
+// ends the context with errConfigTimeout as its cause. timeout is always
+// positive, so a hung container always has a bound.
 func (s *SandboxExec) runContext(ctx context.Context, task *runner.Task) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(s.timeout)
 
 	if !task.Deadline.IsZero() && task.Deadline.Before(deadline) {
-		deadline = task.Deadline
+		return context.WithDeadline(ctx, task.Deadline)
 	}
 
-	return context.WithDeadline(ctx, deadline)
+	return context.WithDeadlineCause(ctx, deadline, errConfigTimeout)
 }
 
 // launch runs the container CLI, drains stdout, and classifies the outcome. The
@@ -619,7 +620,7 @@ func (s *SandboxExec) launch(parent, runCtx context.Context,
 	})
 	if err != nil {
 		if errors.Is(err, errStdoutPipe) {
-			return runner.Result{}, runner.Wrapf(err, runner.ClassPermanent, codeSandboxStart, "%v", err)
+			return runner.Result{}, &runner.Error{Class: runner.ClassPermanent, Code: codeSandboxStart, Message: err.Error(), Cause: err}
 		}
 
 		return runner.Result{}, s.classifyStart(runCtx, err)
@@ -641,8 +642,10 @@ func (s *SandboxExec) launch(parent, runCtx context.Context,
 	}
 
 	if scanErr != nil {
-		return runner.Result{}, runner.Wrapf(scanErr, runner.ClassPermanent, codeSandboxOutput,
-			"read stdout: %v", scanErr)
+		return runner.Result{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeSandboxOutput,
+			Message: fmt.Sprintf("read stdout: %v", scanErr), Cause: scanErr,
+		}
 	}
 
 	return runner.Result{
@@ -690,32 +693,50 @@ type launchArgs struct {
 
 // classifyStart maps a launch failure. A missing runtime binary is permanent
 // no_runtime (the class BuildAll must never hit); anything else at start is
-// permanent start. A context ending mid-launch gets the same stop error
-// classifyWait reports once the container runs. An expired deadline stays
-// transient there, because calling it permanent would deny a retry a fresh
-// deadline could clear.
+// permanent start. The config timeout at launch is the same transient
+// sandbox_exec.timeout classifyWait reports, because calling it permanent would
+// deny a retry that a fresh limit could clear. A caller's deadline or cancel
+// comes back unclassified.
 func (*SandboxExec) classifyStart(runCtx context.Context, err error) error {
+	if errors.Is(context.Cause(runCtx), errConfigTimeout) {
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: codeSandboxTimeout,
+			Message: msgSandboxTimedOut, Cause: runCtx.Err(),
+		}
+	}
+
 	if runCtx.Err() != nil {
-		return stopcause.Wrap(runCtx, runCtx.Err(), SandboxExecName, "container run")
+		return fmt.Errorf("container run: %w", runCtx.Err())
 	}
 
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-		return runner.Wrapf(err, runner.ClassPermanent, codeSandboxNoRuntime,
-			"container runtime not found: %v", err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeSandboxNoRuntime,
+			Message: fmt.Sprintf("container runtime not found: %v", err), Cause: err,
+		}
 	}
 
-	return runner.Wrapf(err, runner.ClassPermanent, codeSandboxStart,
-		"start container runtime: %v", err)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: codeSandboxStart,
+		Message: fmt.Sprintf("start container runtime: %v", err), Cause: err,
+	}
 }
 
-// classifyWait maps a finished-but-failed run. A dead run context wins as the
-// stop error, since CommandContext kills the client on cancellation and the
-// kill path already ran. A non-zero exit is permanent, carrying the stderr
-// tail. First-run image pulls ride the deadline, so a pull failure lands here as
-// a permanent exit (accepted for v1; the docs advise pre-pulling images).
+// classifyWait maps a finished-but-failed run. A dead run context wins, since
+// CommandContext kills the client on cancellation and the kill path already
+// ran. A non-zero exit is permanent, carrying the stderr tail. First-run image
+// pulls ride the deadline, so a pull failure lands here as a permanent exit
+// (accepted for v1; the docs advise pre-pulling images).
 func (*SandboxExec) classifyWait(runCtx context.Context, waitErr error, stderrTail string) error {
+	if errors.Is(context.Cause(runCtx), errConfigTimeout) {
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: codeSandboxTimeout,
+			Message: msgSandboxTimedOut, Cause: runCtx.Err(),
+		}
+	}
+
 	if runCtx.Err() != nil {
-		return stopcause.Wrap(runCtx, runCtx.Err(), SandboxExecName, "container run")
+		return fmt.Errorf("container run: %w", runCtx.Err())
 	}
 
 	if exitErr, isExit := errors.AsType[*exec.ExitError](waitErr); isExit {
@@ -724,11 +745,13 @@ func (*SandboxExec) classifyWait(runCtx context.Context, waitErr error, stderrTa
 			message += ": " + stderrTail
 		}
 
-		return runner.Wrapf(exitErr, runner.ClassPermanent, codeSandboxExit, "%s", message)
+		return &runner.Error{Class: runner.ClassPermanent, Code: codeSandboxExit, Message: message, Cause: exitErr}
 	}
 
-	return runner.Wrapf(waitErr, runner.ClassPermanent, codeSandboxStart,
-		"wait for container runtime: %v", waitErr)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: codeSandboxStart,
+		Message: fmt.Sprintf("wait for container runtime: %v", waitErr), Cause: waitErr,
+	}
 }
 
 // detectRuntime resolves which container CLI to shell out to, memoized per
@@ -753,8 +776,10 @@ func (s *SandboxExec) resolveRuntime() (string, string, error) {
 	if s.runtimeCfg != "" {
 		path, err := s.lookPath(s.runtimeCfg)
 		if err != nil {
-			return "", "", runner.Wrapf(err, runner.ClassPermanent, codeSandboxNoRuntime,
-				"configured runtime %s not found on PATH", s.runtimeCfg)
+			return "", "", &runner.Error{
+				Class: runner.ClassPermanent, Code: codeSandboxNoRuntime,
+				Message: fmt.Sprintf("configured runtime %s not found on PATH", s.runtimeCfg), Cause: err,
+			}
 		}
 
 		return s.runtimeCfg, path, nil
@@ -778,7 +803,7 @@ func (s *SandboxExec) resolveRuntime() (string, string, error) {
 		return runtimeDocker, dockerPath, nil
 	}
 
-	return "", "", taskError(runner.ClassPermanent, codeSandboxNoRuntime,
+	return "", "", permanentError(codeSandboxNoRuntime,
 		"no container runtime found: install podman or docker")
 }
 
@@ -849,13 +874,11 @@ func buildRunArgv(args *runArgs) []string {
 // cairnos-<sanitized RunID>-<8 hex random>. Sanitizing to [A-Za-z0-9_.-] means
 // a hostile RunID cannot inject into the later `<runtime> kill <name>` argv;
 // the random suffix keeps a leaked container attributable.
-func containerName(runID string) (string, error) {
+func containerName(runID string) string {
 	suffix := make([]byte, containerRandBytes)
-	if _, err := rand.Read(suffix); err != nil {
-		return "", fmt.Errorf("read random container-name suffix: %w", err)
-	}
+	rand.Read(suffix)
 
-	return "cairnos-" + sanitizeName(runID) + "-" + hex.EncodeToString(suffix), nil
+	return "cairnos-" + sanitizeName(runID) + "-" + hex.EncodeToString(suffix)
 }
 
 // sanitizeName drops every rune outside [A-Za-z0-9_.-] from the run identifier,

@@ -42,5 +42,5 @@ func (e *Engine) emit(evt *Event) {
 		return
 	}
 
-	e.cfg.OnEvent(*evt)
+	e.cfg.OnEvent(evt)
 }

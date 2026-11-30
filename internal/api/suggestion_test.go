@@ -13,7 +13,6 @@ import (
 
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/store/sqlite"
 )
 
 // Suggestion fixture literals.
@@ -28,7 +27,7 @@ const (
 func seedSuggestion(t *testing.T, fix *fixture) string {
 	t.Helper()
 
-	id := sqlite.NewID()
+	id := store.NewID()
 
 	err := fix.db.SaveSuggestion(t.Context(), &store.Suggestion{
 		ID:        id,

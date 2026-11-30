@@ -13,7 +13,7 @@ import (
 )
 
 // [secrets.bitwarden] keys. The parser matches against these and rejects
-// anything else, so a typo'd key fails Load rather than leaving a variable
+// anything else, so a typo'd key fails LoadWith rather than leaving a variable
 // silently unrendered on the next deploy.
 const (
 	bitwardenKeyItem            = "item"
@@ -186,7 +186,7 @@ func bitwardenCLIPath(entry bitwardenEntry) (string, error) {
 	return path, nil
 }
 
-// validateBitwarden checks the block alongside the backend in Load. Field names
+// validateBitwarden checks the block alongside the backend in LoadWith. Field names
 // are walked sorted so the first invalid entry is reported reproducibly.
 func validateBitwarden(block *Bitwarden) error {
 	if block == nil {

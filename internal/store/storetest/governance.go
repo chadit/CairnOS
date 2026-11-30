@@ -36,26 +36,61 @@ func floatNear(got, want float64) bool {
 	return math.Abs(got-want) < floatEpsilon
 }
 
-// stageActionCost stages one run of workflow with a single action carrying
+// stageActionCost stages run as a succeeded run with a single action carrying
 // costPerAction in usage, so SpendSince has spend to sum.
-func stageActionCost(t *testing.T, db store.Store, runID, workflow string, created time.Time) {
+func stageActionCost(t *testing.T, db store.RunWriter, run *store.Run) {
 	t.Helper()
 
-	createRun(t, db, runID, workflow, store.RunSucceeded, created)
+	run.Status = store.RunSucceeded
+	createRun(t, db, run)
 
 	err := db.UpsertActionResult(t.Context(), &store.ActionResult{
-		RunID:      runID,
+		RunID:      run.ID,
 		ActionName: actionFetch,
 		Runner:     runnerMock,
 		Status:     store.ActionSucceeded,
 		Usage:      runnerUsageWithCost(costPerAction),
 	})
 	if err != nil {
-		t.Fatalf("stage action cost for %s: %v", runID, err)
+		t.Fatalf("stage action cost for %s: %v", run.ID, err)
 	}
 }
 
-func testAuditAppendListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+// spendCases is what the spend cases call: the ledger under test and the run
+// writer that stages the spend it sums.
+type spendCases interface {
+	store.SpendLedger
+	store.RunWriter
+}
+
+// pruneCases is what the retention case calls: the audit and pause rows it
+// stages, the prune it runs, and the reads that prove those rows survived.
+type pruneCases interface {
+	store.AuditLog
+	store.WorkflowPauseStore
+	store.Maintainer
+}
+
+// GovernanceSuite binds the audit, pause, and spend cases to openFn. Each case
+// takes only the store roles it calls, and S covers all of them because one
+// opener serves every case.
+func GovernanceSuite[S interface {
+	spendCases
+	pruneCases
+}](openFn OpenFunc[S]) Suite {
+	return bind(suiteGovernance, openFn, []conformanceCase[S]{
+		{name: "SpendSinceIsolatesByWorkspace", run: testSpendSinceIsolatesByWorkspace},
+		{name: "AuditAppendListNewestFirst", run: testAuditAppendListNewestFirst},
+		{name: "AuditDefaultsStampIDAndTime", run: testAuditDefaultsStampIDAndTime},
+		{name: "WorkflowPauseSetGetClear", run: testWorkflowPauseSetGetClear},
+		{name: "WorkflowPauseIsolatesByWorkspace", run: testWorkflowPauseIsolatesByWorkspace},
+		{name: "AuditIsolatesByWorkspace", run: testAuditIsolatesByWorkspace},
+		{name: "SpendSinceSumsCostInWindow", run: testSpendSinceSumsCostInWindow},
+		{name: "PruneLeavesAuditAndPauseRows", run: testPruneLeavesAuditAndPauseRows},
+	})
+}
+
+func testAuditAppendListNewestFirst[S store.AuditLog](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -73,7 +108,7 @@ func testAuditAppendListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc
 		}
 	}
 
-	listed, err := db.ListAudit(ctx, store.AuditFilter{})
+	listed, err := db.ListAudit(ctx, 0)
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}
@@ -98,7 +133,7 @@ func testAuditAppendListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc
 		t.Errorf("audit created_at = %v, want %v", first.CreatedAt, base)
 	}
 
-	limited, err := db.ListAudit(ctx, store.AuditFilter{Limit: 1})
+	limited, err := db.ListAudit(ctx, 1)
 	if err != nil {
 		t.Fatalf("list audit with limit: %v", err)
 	}
@@ -108,7 +143,7 @@ func testAuditAppendListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc
 	}
 }
 
-func testAuditDefaultsStampIDAndTime[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testAuditDefaultsStampIDAndTime[S store.AuditLog](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -119,7 +154,7 @@ func testAuditDefaultsStampIDAndTime[S store.Store](t *testing.T, openFn OpenFun
 		t.Fatalf("append audit: %v", err)
 	}
 
-	listed, err := db.ListAudit(ctx, store.AuditFilter{})
+	listed, err := db.ListAudit(ctx, 0)
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}
@@ -138,7 +173,7 @@ func testAuditDefaultsStampIDAndTime[S store.Store](t *testing.T, openFn OpenFun
 	}
 }
 
-func testWorkflowPauseSetGetClear[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testWorkflowPauseSetGetClear[S store.WorkflowPauseStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -205,36 +240,7 @@ func testWorkflowPauseSetGetClear[S store.Store](t *testing.T, openFn OpenFunc[S
 	}
 }
 
-func testWorkflowPauseListNewestFirst[S store.Store](t *testing.T, openFn OpenFunc[S]) {
-	t.Helper()
-
-	db := openFn(t)
-	ctx := t.Context()
-	base := time.Date(2026, 6, 3, 8, 0, 0, 0, time.UTC)
-
-	if err := db.SetWorkflowPause(ctx, &store.WorkflowPause{WorkflowName: workflowAlpha, Actor: actorAdmin, PausedAt: base}); err != nil {
-		t.Fatalf("pause alpha: %v", err)
-	}
-
-	if err := db.SetWorkflowPause(ctx, &store.WorkflowPause{WorkflowName: workflowBeta, Actor: actorAdmin, PausedAt: base.Add(time.Hour)}); err != nil {
-		t.Fatalf("pause beta: %v", err)
-	}
-
-	pauses, err := db.ListWorkflowPauses(ctx)
-	if err != nil {
-		t.Fatalf("list pauses: %v", err)
-	}
-
-	if len(pauses) != twoUnits {
-		t.Fatalf("listed %d pauses, want 2", len(pauses))
-	}
-
-	if pauses[0].WorkflowName != workflowBeta || pauses[1].WorkflowName != workflowAlpha {
-		t.Errorf("pause order = %q, %q, want beta then alpha (newest first)", pauses[0].WorkflowName, pauses[1].WorkflowName)
-	}
-}
-
-func testSpendSinceSumsCostInWindow[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testSpendSinceSumsCostInWindow[S spendCases](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -244,10 +250,10 @@ func testSpendSinceSumsCostInWindow[S store.Store](t *testing.T, openFn OpenFunc
 
 	// Two in-window runs of alpha, one before the window, and one of a
 	// different workflow that must not leak into the sum.
-	stageActionCost(t, db, "spend-in-1", workflowAlpha, periodStart.Add(time.Hour))
-	stageActionCost(t, db, "spend-in-2", workflowAlpha, periodStart.Add(twoUnits*time.Hour))
-	stageActionCost(t, db, "spend-before", workflowAlpha, periodStart.Add(-day))
-	stageActionCost(t, db, "spend-other", workflowBeta, periodStart.Add(time.Hour))
+	stageActionCost(t, db, &store.Run{ID: "spend-in-1", WorkflowName: workflowAlpha, CreatedAt: periodStart.Add(time.Hour)})
+	stageActionCost(t, db, &store.Run{ID: "spend-in-2", WorkflowName: workflowAlpha, CreatedAt: periodStart.Add(twoUnits * time.Hour)})
+	stageActionCost(t, db, &store.Run{ID: "spend-before", WorkflowName: workflowAlpha, CreatedAt: periodStart.Add(-day)})
+	stageActionCost(t, db, &store.Run{ID: "spend-other", WorkflowName: workflowBeta, CreatedAt: periodStart.Add(time.Hour)})
 
 	spend, err := db.SpendSince(ctx, workflowAlpha, periodStart)
 	if err != nil {
@@ -273,7 +279,7 @@ func testSpendSinceSumsCostInWindow[S store.Store](t *testing.T, openFn OpenFunc
 // testWorkflowPauseIsolatesByWorkspace proves two tenants can pause the same
 // workflow name independently: a pause in workspace A does not pause it in
 // workspace B, and resuming in one tenant leaves the other's pause standing.
-func testWorkflowPauseIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testWorkflowPauseIsolatesByWorkspace[S store.WorkflowPauseStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -296,14 +302,15 @@ func testWorkflowPauseIsolatesByWorkspace[S store.Store](t *testing.T, openFn Op
 		t.Fatalf("globex pause: %v", err)
 	}
 
-	// Each tenant sees only its own pause in the listing.
-	acmePauses, err := db.ListWorkflowPauses(acmeCtx)
-	if err != nil {
-		t.Fatalf("list acme pauses: %v", err)
+	// Each tenant reads only its own pause: acme still gets the reason it set,
+	// not the one globex wrote under the same name.
+	acmePause, paused, err := db.GetWorkflowPause(acmeCtx, workflowAlpha)
+	if err != nil || !paused {
+		t.Fatalf("acme GetWorkflowPause = paused %v err %v, want acme's hold", paused, err)
 	}
 
-	if len(acmePauses) != 1 || acmePauses[0].Reason != pauseReason {
-		t.Fatalf("acme pauses = %+v, want only acme's hold", acmePauses)
+	if acmePause.Reason != pauseReason {
+		t.Fatalf("acme pause = %+v, want only acme's hold", acmePause)
 	}
 
 	// Resuming in acme leaves globex's pause of the same name standing.
@@ -319,7 +326,7 @@ func testWorkflowPauseIsolatesByWorkspace[S store.Store](t *testing.T, openFn Op
 
 // testAuditIsolatesByWorkspace proves the audit trail is per tenant: a row
 // written under one workspace is invisible to another's ListAudit.
-func testAuditIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testAuditIsolatesByWorkspace[S store.AuditLog](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -336,7 +343,7 @@ func testAuditIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S
 		t.Fatalf("globex append audit: %v", err)
 	}
 
-	acmeAudit, err := db.ListAudit(acmeCtx, store.AuditFilter{})
+	acmeAudit, err := db.ListAudit(acmeCtx, 0)
 	if err != nil {
 		t.Fatalf("list acme audit: %v", err)
 	}
@@ -345,7 +352,7 @@ func testAuditIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S
 		t.Fatalf("acme audit = %+v, want only acme's pause row; globex's row leaked", acmeAudit)
 	}
 
-	globexAudit, err := db.ListAudit(globexCtx, store.AuditFilter{})
+	globexAudit, err := db.ListAudit(globexCtx, 0)
 	if err != nil {
 		t.Fatalf("list globex audit: %v", err)
 	}
@@ -355,7 +362,7 @@ func testAuditIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S
 	}
 }
 
-func testPruneLeavesAuditAndPauseRows[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testPruneLeavesAuditAndPauseRows[S pruneCases](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -376,7 +383,7 @@ func testPruneLeavesAuditAndPauseRows[S store.Store](t *testing.T, openFn OpenFu
 		t.Fatalf("prune: %v", err)
 	}
 
-	listed, err := db.ListAudit(ctx, store.AuditFilter{})
+	listed, err := db.ListAudit(ctx, 0)
 	if err != nil {
 		t.Fatalf("list audit after prune: %v", err)
 	}

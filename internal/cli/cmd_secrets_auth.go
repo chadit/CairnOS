@@ -30,7 +30,7 @@ func (a *App) cmdSecretsAuth(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 	system := flags.Bool("system", false, "use the paths a system-mode unit reads")
 
 	if code, proceed := parseFlags(flags, args); !proceed {
@@ -423,7 +423,9 @@ func (a *App) ask(ctx context.Context, reader *bufio.Reader, opts askOptions) (s
 
 	answer := strings.TrimSpace(line)
 	if opts.secret {
-		answer = trimLineEnd(line)
+		// A secret loses only its line terminator, so it keeps any spaces at its
+		// edges.
+		answer = strings.TrimRight(line, lineBreaks)
 	}
 
 	if answer != "" {
@@ -469,7 +471,7 @@ func fileLines(creds bitwarden.Credentials, inEnv map[string]bool) ([]credential
 			continue
 		}
 
-		if hasLineBreak(line.value) {
+		if strings.ContainsAny(line.value, lineBreaks) {
 			return nil, fmt.Errorf("%w: %s", errCredentialLineBreak, line.name)
 		}
 

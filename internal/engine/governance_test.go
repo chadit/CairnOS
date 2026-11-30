@@ -62,18 +62,22 @@ type budgetRecorder struct {
 	mu       sync.Mutex
 }
 
-func (*budgetRecorder) RunStarted(ctx context.Context, _ *store.Run) (context.Context, func(*store.Run)) {
-	return ctx, func(*store.Run) {}
+func (*budgetRecorder) InRun(ctx context.Context, _ *store.Run, work func(context.Context)) {
+	work(ctx)
 }
 
-func (*budgetRecorder) ActionStarted(ctx context.Context, _ *workflow.Action) (context.Context, func(*store.ActionResult)) {
-	return ctx, func(*store.ActionResult) {}
+func (*budgetRecorder) InAction(
+	ctx context.Context, _ *workflow.Action, work func(context.Context) *store.ActionResult,
+) *store.ActionResult {
+	return work(ctx)
 }
 
 func (*budgetRecorder) ActionSettled(context.Context, *store.ActionResult) {}
 
-func (*budgetRecorder) CallStarted(ctx context.Context, _ *engine.Call) (context.Context, func(runner.Usage, error)) {
-	return ctx, func(runner.Usage, error) {}
+func (*budgetRecorder) InCall(
+	ctx context.Context, _ *engine.Call, work func(context.Context) (runner.Result, error),
+) (runner.Result, error) {
+	return work(ctx)
 }
 
 func (r *budgetRecorder) BudgetSpend(_ context.Context, _ string, spend, _ float64) {
@@ -190,7 +194,7 @@ func newGovernedEngine(t *testing.T, instr engine.Instrumentation, notifier engi
 		Instrumentation: instr,
 	}
 
-	return engine.New(cfg, registry, db), db
+	return engine.New(&cfg, registry, engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}), db
 }
 
 // recordOK is a local_fn that succeeds, returning the action name.
@@ -201,12 +205,12 @@ func recordOK(_ context.Context, task *runner.Task) (any, error) {
 // seedSpend stages a finished run of the budgeted workflow carrying cost so
 // SpendSince has spend to accumulate. created is when the run was created, so
 // tests place it inside or before the budget period.
-func seedSpend(t *testing.T, db *fakeStore, runID string, cost float64, created time.Time) {
+func (f *fakeStore) seedSpend(t *testing.T, runID string, cost float64, created time.Time) {
 	t.Helper()
 
 	ctx := t.Context()
 
-	err := db.CreateRun(ctx, &store.Run{
+	err := f.CreateRun(ctx, &store.Run{
 		ID:           runID,
 		WorkflowName: budgetWorkflow,
 		Status:       store.RunSucceeded,
@@ -217,7 +221,7 @@ func seedSpend(t *testing.T, db *fakeStore, runID string, cost float64, created 
 		t.Fatalf("seed run %s: %v", runID, err)
 	}
 
-	err = db.UpsertActionResult(ctx, &store.ActionResult{
+	err = f.UpsertActionResult(ctx, &store.ActionResult{
 		RunID:      runID,
 		ActionName: actionWork,
 		Runner:     builtins.LocalFnName,
@@ -237,7 +241,7 @@ func TestBudgetUnderLimitRuns(t *testing.T) {
 	eng, db := newGovernedEngine(t, rec, nil, now)
 
 	// $4 already spent this month, under the $10 ceiling.
-	seedSpend(t, db, "prior", 4.0, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
+	db.seedSpend(t, "prior", 4.0, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
 
 	run, err := eng.RunWorkflow(t.Context(), parseFlow(t, budgetPauseTOML), nil, triggerCLI)
 	if err != nil {
@@ -263,7 +267,7 @@ func TestBudgetPauseRefusesOverLimit(t *testing.T) {
 	eng, db := newGovernedEngine(t, rec, nil, now)
 
 	// $12 spent this month, over the $10 ceiling.
-	seedSpend(t, db, "over", 12.0, time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC))
+	db.seedSpend(t, "over", 12.0, time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC))
 
 	_, err := eng.RunWorkflow(t.Context(), parseFlow(t, budgetPauseTOML), nil, triggerCLI)
 	if err == nil {
@@ -294,7 +298,7 @@ func TestBudgetWarnAllowsAndNotifies(t *testing.T) {
 	eng, db := newGovernedEngine(t, rec, notifier, now)
 
 	// $20 spent, over the $10 ceiling, but on_exceed is warn.
-	seedSpend(t, db, "over", 20.0, time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC))
+	db.seedSpend(t, "over", 20.0, time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC))
 
 	run, err := eng.RunWorkflow(t.Context(), parseFlow(t, budgetWarnTOML), nil, triggerCLI)
 	if err != nil {
@@ -326,7 +330,7 @@ func TestBudgetPauseDeniesAndNotifies(t *testing.T) {
 	eng, db := newGovernedEngine(t, rec, notifier, now)
 
 	// $15 spent this month, over the $10 pause ceiling.
-	seedSpend(t, db, "over", 15.0, time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC))
+	db.seedSpend(t, "over", 15.0, time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC))
 
 	_, err := eng.RunWorkflow(t.Context(), parseFlow(t, budgetPauseTOML), nil, triggerCLI)
 	if err == nil {
@@ -362,7 +366,7 @@ func TestBudgetPeriodWindowExcludesPriorPeriods(t *testing.T) {
 
 	// $30 spent last month falls outside the month period, so this month's
 	// spend is zero and the pause-budget run proceeds.
-	seedSpend(t, db, "last-month", 30.0, time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC))
+	db.seedSpend(t, "last-month", 30.0, time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC))
 
 	run, err := eng.RunWorkflow(t.Context(), parseFlow(t, budgetPauseTOML), nil, triggerCLI)
 	if err != nil {

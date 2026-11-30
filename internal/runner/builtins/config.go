@@ -6,21 +6,11 @@ import (
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
-// configError tags a config decode failure with the runner it belongs to, so
-// every factory reports the same "configure <name>" shape. Unwrap keeps
-// errors.Is matching the sentinel underneath, such as ErrConfigValue.
-type configError struct {
-	err    error
-	runner string
-}
-
-func (e *configError) Error() string {
-	return "configure " + e.runner + ": " + e.err.Error()
-}
-
-func (e *configError) Unwrap() error {
-	return e.err
-}
+// configFailureFormat is the one shape every factory reports a config decode
+// failure in, the runner name and then the cause, so a bad block names the
+// runner it belongs to. The %w keeps errors.Is matching the sentinel
+// underneath, such as ErrConfigValue.
+const configFailureFormat = "configure %s: %w"
 
 // asFactory adapts a constructor for one concrete runner to the registry's
 // Factory: Go function types are not covariant, so a func returning *Exec is
@@ -112,6 +102,11 @@ func configStringMap(cfg map[string]any, key string) (map[string]string, error) 
 	return out, nil
 }
 
+// refOpen opens a workflow reference. A param that still holds one before the
+// launch-time pass is a value the engine has yet to fill in, so validation
+// waits for the resolved value instead of judging the reference.
+const refOpen = "${{"
+
 // requireStringParam checks one mandatory string param. Unresolved references
 // still read as strings, so load-time validation accepts them and the
 // launch-time pass sees the final value, matching the two-phase contract in
@@ -119,7 +114,7 @@ func configStringMap(cfg map[string]any, key string) (map[string]string, error) 
 func requireStringParam(task *runner.Task, key, codePrefix string) error {
 	raw, exists := task.Params[key]
 	if !exists {
-		return taskError(runner.ClassPermanent, codePrefix+".missing_"+key, "params must include %s", key)
+		return permanentError(codePrefix+".missing_"+key, "params must include %s", key)
 	}
 
 	if _, isString := raw.(string); !isString {

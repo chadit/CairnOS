@@ -20,27 +20,30 @@ const minFireInterval = 10 * time.Second
 // even when the period itself is a month.
 const rateProbeFires = 8
 
-// shorthands maps the workflow schema's @-shorthands onto their 5-field
-// equivalents. Translation happens here rather than relying on the cron
-// library's descriptors so the accepted surface stays exactly the four the
-// schema validates.
-//
-//nolint:gochecknoglobals // package-scoped lookup table of fixed translations, never mutated
-var shorthands = map[string]string{
-	"@hourly":  "0 * * * *",
-	"@daily":   "0 0 * * *",
-	"@weekly":  "0 0 * * 0",
-	"@monthly": "0 0 1 * *",
+// expandShorthand maps the workflow schema's @-shorthands onto their 5-field
+// equivalents and returns any other expression unchanged. Translation happens
+// here rather than relying on the cron library's descriptors so the accepted
+// surface stays exactly the four the schema validates.
+func expandShorthand(expr string) string {
+	switch expr {
+	case "@hourly":
+		return "0 * * * *"
+	case "@daily":
+		return "0 0 * * *"
+	case "@weekly":
+		return "0 0 * * 0"
+	case "@monthly":
+		return "0 0 1 * *"
+	default:
+		return expr
+	}
 }
 
-// fieldParser accepts 5-field expressions (minute hour dom month dow) and
+// fieldOptions accepts 5-field expressions (minute hour dom month dow) and
 // 6-field ones carrying a leading seconds field. A 5-field expression parses
 // with second zero, which is what it has always meant, so every stored schedule
-// keeps its fire times. Descriptors are handled by the shorthand translation
-// above.
-//
-//nolint:gochecknoglobals // the parser is immutable configuration shared by every call
-var fieldParser = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+// keeps its fire times. Descriptors are handled by expandShorthand above.
+const fieldOptions = cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow
 
 // cronFieldStep names one cron field and the largest step that can still reach
 // a second value in it, which is the distance across the field's range.
@@ -115,18 +118,14 @@ func checkSteps(expr string) error {
 	return nil
 }
 
-// rateProbeStart is the instant checkFireRate walks from: a minute boundary, so
-// the walk starts on a fire rather than partway between two and never measures
-// the distance from an arbitrary now.
-func rateProbeStart() time.Time {
-	return time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
-}
-
 // checkFireRate reports an expression whose fires land closer together than
 // minFireInterval. Only the optional seconds field can produce such a gap, so
 // this is the guard that makes the field safe to accept.
 func checkFireRate(expr string, sched cron.Schedule) error {
-	mark := sched.Next(rateProbeStart())
+	// The walk starts from a fixed minute boundary, so it starts on a fire rather
+	// than partway between two and never measures the distance from an arbitrary
+	// now.
+	mark := sched.Next(time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC))
 
 	for range rateProbeFires {
 		next := sched.Next(mark)
@@ -148,16 +147,14 @@ func checkFireRate(expr string, sched cron.Schedule) error {
 // holds it to the fire-rate floor, wrapping each failure in its own sentinel so
 // callers can tell a malformed expression from an overly eager one.
 func parseCron(expr string) (*cron.SpecSchedule, error) {
-	if translated, ok := shorthands[expr]; ok {
-		expr = translated
-	}
+	expr = expandShorthand(expr)
 
-	parsed, err := fieldParser.Parse(expr)
+	parsed, err := cron.NewParser(fieldOptions).Parse(expr)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %q: %w", ErrBadCron, expr, err)
 	}
 
-	// fieldParser has no Descriptor option, so every expression it accepts is a
+	// fieldOptions has no Descriptor option, so every expression it accepts is a
 	// field schedule; the check guards a parser change, not a live path.
 	spec, ok := parsed.(*cron.SpecSchedule)
 	if !ok {

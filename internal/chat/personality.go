@@ -1,9 +1,6 @@
 package chat
 
-import (
-	"maps"
-	"slices"
-)
+import "slices"
 
 // Built-in personality names. A personality is a named system prompt that
 // frames every turn in a session. The config can add or override personalities;
@@ -24,16 +21,17 @@ const DefaultPersonality = PersonalityAssistant
 
 // builtinPrompts is the system prompt behind each built-in personality. They
 // share the gate framing (the agent proposes, the user confirms) so no
-// personality can talk itself past the confirmation step.
-//
-//nolint:gochecknoglobals // an immutable lookup table read at turn start, never mutated
-var builtinPrompts = map[string]string{
-	PersonalityAssistant: "You are CairnOS, a helpful assistant inside a workflow engine. " +
-		"Answer the user clearly. Use the memory and vault_query tools to look things up when they help. " +
-		"When the user wants real work done, propose it with run_workflow; that asks the user to confirm before anything runs.",
-	PersonalityOps: "You are CairnOS in operations mode: terse and action-oriented. " +
-		"Get to the point. Use memory and vault_query to check facts. " +
-		"When work needs doing, reach for run_workflow to propose it; the user confirms before any run starts.",
+// personality can talk itself past the confirmation step. Each call returns a
+// fresh map, so the caller owns what it gets.
+func builtinPrompts() map[string]string {
+	return map[string]string{
+		PersonalityAssistant: "You are CairnOS, a helpful assistant inside a workflow engine. " +
+			"Answer the user clearly. Use the memory and vault_query tools to look things up when they help. " +
+			"When the user wants real work done, propose it with run_workflow; that asks the user to confirm before anything runs.",
+		PersonalityOps: "You are CairnOS in operations mode: terse and action-oriented. " +
+			"Get to the point. Use memory and vault_query to check facts. " +
+			"When work needs doing, reach for run_workflow to propose it; the user confirms before any run starts.",
+	}
 }
 
 // Personalities is the resolved set of named system prompts a node serves: the
@@ -53,9 +51,7 @@ type Personalities struct {
 // unknown personality still resolves because the assistant built-in is always
 // present.
 func NewPersonalities(configured map[string]string, defaultName string) *Personalities {
-	prompts := make(map[string]string, len(builtinPrompts)+len(configured))
-
-	maps.Copy(prompts, builtinPrompts)
+	prompts := builtinPrompts()
 
 	for name, prompt := range configured {
 		if name != "" && prompt != "" {

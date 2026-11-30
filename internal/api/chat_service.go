@@ -140,7 +140,7 @@ func (s *chatService) SendMessage(req *cairnosv1.SendMessageRequest, stream cair
 // here from the stamped scopes since the method table grants one scope per
 // method. A denial needs only chat:session, since nothing runs.
 func (s *chatService) ConfirmAction(req *cairnosv1.ConfirmActionRequest, stream cairnosv1.ChatService_ConfirmActionServer) error {
-	if req.GetApprove() && !hasScope(stream.Context(), auth.ScopeWriteWorkflow) {
+	if req.GetApprove() && !HasScope(stream.Context(), auth.ScopeWriteWorkflow) {
 		return errorStatus(codes.PermissionDenied, cairnerr.Newf(codeAuthForbidden,
 			"confirming a workflow trigger requires the %q scope", auth.ScopeWriteWorkflow))
 	}

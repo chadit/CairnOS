@@ -162,7 +162,7 @@ func (a *App) defaultSteps(opts *updateOptions) UpdateSteps {
 		Install: installBinary,
 		Pull:    a.pullSecrets,
 		Restart: func(ctx context.Context, rebuilt, secretsMoved bool, wanted string) error {
-			return a.restartWhenStale(ctx, opts, rebuilt, secretsMoved, wanted)
+			return a.restartWhenStale(ctx, opts, rebuilt || secretsMoved, wanted)
 		},
 		Link: a.linkBinary,
 	}
@@ -179,7 +179,7 @@ func (a *App) cmdUpdate(ctx context.Context, args []string) int {
 	flags.Usage = func() { a.printErrf("%s", updateUsage) }
 
 	sourceFlag := flags.String("source", "", "checkout to build from")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 	checkFlag := flags.Bool("check", false, "report the revisions and exit 3 when they differ")
 	restartNowFlag := flags.Bool("restart-now", false, "restart at once instead of draining first")
 	noFetchFlag := flags.Bool("no-fetch", false, "build what is already checked out")
@@ -192,14 +192,14 @@ func (a *App) cmdUpdate(ctx context.Context, args []string) int {
 
 	home, err := resolveDir(*dirFlag, a.envLookup())
 	if err != nil {
-		a.printCmdErr(label, err)
+		a.printErrf("%s: %v\n", label, err)
 
 		return ExitFailure
 	}
 
 	executable, err := executablePath()
 	if err != nil {
-		a.printCmdErr(label, err)
+		a.printErrf("%s: %v\n", label, err)
 
 		return ExitFailure
 	}
@@ -218,7 +218,7 @@ func (a *App) cmdUpdate(ctx context.Context, args []string) int {
 
 	code, err := a.runUpdate(ctx, &opts, a.defaultSteps(&opts))
 	if err != nil {
-		a.printCmdErr(label, err)
+		a.printErrf("%s: %v\n", label, err)
 
 		return ExitFailure
 	}
@@ -289,7 +289,7 @@ func (a *App) runSource(ctx context.Context, opts *updateOptions, steps UpdateSt
 		}
 	}
 
-	wanted, err := wantedRevision(ctx, dir)
+	wanted, err := revisionAt(ctx, dir)
 	if err != nil {
 		return ExitFailure, err
 	}
@@ -362,7 +362,7 @@ func (a *App) installRelease(ctx context.Context, build *releaseBuild, opts *upd
 // the service reads both environment files once, at startup: pulling after
 // would leave the new process running on the previous values.
 func applyUpdate(ctx context.Context, dir string, opts *updateOptions, steps UpdateSteps) error {
-	wanted, err := wantedRevision(ctx, dir)
+	wanted, err := revisionAt(ctx, dir)
 	if err != nil {
 		return err
 	}
@@ -417,7 +417,7 @@ func (a *App) reportSource(ctx context.Context, dir string, opts *updateOptions)
 func checkRevision(ctx context.Context, dir string, fetch bool) (string, []string, error) {
 	target, found := resolveTarget(ctx, dir)
 	if !fetch || !found {
-		wanted, err := wantedRevision(ctx, dir)
+		wanted, err := revisionAt(ctx, dir)
 
 		return wanted, nil, err
 	}
@@ -546,7 +546,7 @@ func lockUpdate(home string) (func() error, error) {
 // A non-zero exit from git is the answer rather than a problem: that is how it
 // reports a branch with no upstream and a detached HEAD alike.
 func upstreamRef(ctx context.Context, dir string) string {
-	ref, err := source.GitCommand(ctx, dir,
+	ref, err := source.GitCommandWith(os.Environ())(ctx, dir,
 		"rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
 	if err != nil {
 		return ""
@@ -555,11 +555,15 @@ func upstreamRef(ctx context.Context, dir string) string {
 	return ref
 }
 
+// gapCountFields is how many counts `git rev-list --left-right --count`
+// prints: the commits only on the left of the range and only on the right.
+const gapCountFields = 2
+
 // parseGapCounts reads `git rev-list --left-right --count`, whose two fields
 // are the commits only on the left of the range and only on the right.
 func parseGapCounts(line string) (int, int, error) {
 	fields := strings.Fields(line)
-	if len(fields) != 2 { //nolint:mnd // the command prints exactly two counts
+	if len(fields) != gapCountFields {
 		return 0, 0, fmt.Errorf("%w: %q", errGitCountShape, line)
 	}
 
@@ -576,15 +580,10 @@ func parseGapCounts(line string) (int, int, error) {
 	return left, right, nil
 }
 
-// wantedRevision spells the checkout's HEAD the way cmd/go stamps it.
-func wantedRevision(ctx context.Context, dir string) (string, error) {
-	return revisionAt(ctx, dir, headRef)
-}
-
-// revisionAt spells the commit ref names the way cmd/go would stamp a build of
-// this working tree sitting on it, with "+dirty" on any change at all.
-func revisionAt(ctx context.Context, dir, ref string) (string, error) {
-	commit, err := commitOf(ctx, dir, ref)
+// revisionAt spells the commit HEAD names the way cmd/go would stamp a build of
+// this working tree, with "+dirty" on any change at all.
+func revisionAt(ctx context.Context, dir string) (string, error) {
+	commit, err := commitOf(ctx, dir, headRef)
 	if err != nil {
 		return "", err
 	}
@@ -604,7 +603,7 @@ func revisionAt(ctx context.Context, dir, ref string) (string, error) {
 // commitOf resolves a ref to its commit. Unlike revisionAt it ignores the
 // working tree, which is what naming an upstream commit needs.
 func commitOf(ctx context.Context, dir, ref string) (string, error) {
-	commit, err := source.GitCommand(ctx, dir, "rev-parse", ref)
+	commit, err := source.GitCommandWith(os.Environ())(ctx, dir, "rev-parse", ref)
 	if err != nil {
 		return "", fmt.Errorf("read %s in %s: %w", ref, dir, err)
 	}
@@ -616,7 +615,7 @@ func commitOf(ctx context.Context, dir, ref string) (string, error) {
 // files included. That matches cmd/go, which stamps "+dirty" on anything a
 // plain `git status --porcelain` lists.
 func treeDirty(ctx context.Context, dir string) (bool, error) {
-	status, err := source.GitCommand(ctx, dir, "status", "--porcelain")
+	status, err := source.GitCommandWith(os.Environ())(ctx, dir, "status", "--porcelain")
 	if err != nil {
 		return false, fmt.Errorf("read the working tree state in %s: %w", dir, err)
 	}
@@ -762,14 +761,14 @@ func (a *App) UpdateBuild(ctx context.Context, dir string) error {
 	}
 
 	if makeBin, err := environ.LookPath(a.envLookup(), "make"); err == nil {
-		return runInDir(ctx, dir, pathWithGo(a.envLookup(), goBin), makeBin, "--no-print-directory", "build")
+		return runInDir(ctx, commandSite{dir: dir, env: pathWithGo(a.envLookup(), goBin)}, makeBin, "--no-print-directory", "build")
 	}
 
-	if err := runInDir(ctx, dir, nil, goBin, "tool", "buf", "generate"); err != nil {
+	if err := runInDir(ctx, commandSite{dir: dir}, goBin, "tool", "buf", "generate"); err != nil {
 		return err
 	}
 
-	return runInDir(ctx, dir, nil, goBin, "build", "-o", updateBinaryRel, "./cmd/cairnos")
+	return runInDir(ctx, commandSite{dir: dir}, goBin, "build", "-o", updateBinaryRel, "./cmd/cairnos")
 }
 
 // pathWithGo is the environment make builds in. The Makefile calls go by name,
@@ -799,11 +798,18 @@ func lookGoToolchain(lookup environ.Lookup) (string, error) {
 	return "", errNoGoToolchain
 }
 
-// runInDir runs one build or pull command inside dir and folds the command's
-// own output into the failure, so a broken build says what broke. A nil env
-// inherits this process's environment. procgroup.Wait ends a child that still
-// holds the output pipe when a cancel lands after the command itself exited.
-func runInDir(ctx context.Context, dir string, env []string, name string, args ...string) error {
+// commandSite is where runInDir runs a command: the working directory, and the
+// environment, where nil inherits this process's environment.
+type commandSite struct {
+	dir string
+	env []string
+}
+
+// runInDir runs one build or pull command at site and folds the command's own
+// output into the failure, so a broken build says what broke. procgroup.Wait
+// ends a child that still holds the output pipe when a cancel lands after the
+// command itself exited.
+func runInDir(ctx context.Context, site commandSite, name string, args ...string) error {
 	var output bytes.Buffer
 
 	command, err := execretry.Start(ctx, func() (*exec.Cmd, error) {
@@ -813,8 +819,8 @@ func runInDir(ctx context.Context, dir string, env []string, name string, args .
 		// just built, and every argument is compiled in. No workflow, config, or
 		// network input reaches here.
 		command := exec.CommandContext(ctx, name, args...)
-		command.Dir = dir
-		command.Env = env
+		command.Dir = site.dir
+		command.Env = site.env
 		command.Stdout = &output
 		command.Stderr = &output
 		command.WaitDelay = buildWaitDelay
@@ -847,7 +853,7 @@ func (a *App) pullSecrets(ctx context.Context, binary, home string) (bool, error
 
 	a.logger.Info("update: pulling secrets", "home", home)
 
-	if pullErr := runInDir(ctx, filepath.Dir(binary), nil, binary,
+	if pullErr := runInDir(ctx, commandSite{dir: filepath.Dir(binary)}, binary,
 		"secrets", "pull", "--"+flagDir, home); pullErr != nil {
 		return false, fmt.Errorf("secrets pull: %w", pullErr)
 	}
@@ -878,10 +884,10 @@ func fileDigest(path string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// restartWhenStale turns the service over only when the build or the secrets
-// moved, so an already current host keeps its in-flight runs instead of losing
-// them to a restart that would change nothing.
-func (a *App) restartWhenStale(ctx context.Context, opts *updateOptions, rebuilt, secretsMoved bool, wanted string) error {
+// restartWhenStale turns the service over only when moved says the build or the
+// secrets moved, so an already current host keeps its in-flight runs instead of
+// losing them to a restart that would change nothing.
+func (a *App) restartWhenStale(ctx context.Context, opts *updateOptions, moved bool, wanted string) error {
 	install, found := a.serveInstall()
 	if !found {
 		a.logger.Info("update: no service is installed here, nothing to restart")
@@ -889,7 +895,7 @@ func (a *App) restartWhenStale(ctx context.Context, opts *updateOptions, rebuilt
 		return nil
 	}
 
-	if !rebuilt && !secretsMoved {
+	if !moved {
 		a.logger.Info("update: nothing moved, leaving the service running", "revision", wanted)
 
 		return nil

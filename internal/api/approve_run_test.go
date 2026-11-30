@@ -398,7 +398,7 @@ func TestApproveRunAmbiguousRequiresName(t *testing.T) {
 // go of the run: once armed, the next held write returns only after the test
 // closes release. Every other write passes straight through.
 type parkHold struct {
-	store.Store
+	store.RunWriter
 
 	parked  chan struct{}
 	release chan struct{}
@@ -406,7 +406,7 @@ type parkHold struct {
 }
 
 func (h *parkHold) UpdateRunStatus(ctx context.Context, id string, runStatus store.RunStatus, runErr *cairnerr.Error) error {
-	err := h.Store.UpdateRunStatus(ctx, id, runStatus, runErr)
+	err := h.RunWriter.UpdateRunStatus(ctx, id, runStatus, runErr)
 
 	if runStatus == store.RunHeld && h.armed.CompareAndSwap(true, false) {
 		close(h.parked)
@@ -432,8 +432,8 @@ func TestApproveRunDecisionDuringReparkStillResumes(t *testing.T) {
 	// A failure before the release would leave the engine blocked through shutdown.
 	t.Cleanup(releaseHold)
 
-	fix := startServerOver(t, func(db store.Store) store.Store {
-		hold.Store = db
+	fix := startServerOver(t, func(db store.RunWriter) store.RunWriter {
+		hold.RunWriter = db
 
 		return hold
 	})
@@ -491,7 +491,7 @@ func TestManagerRefusesStartsAfterShutdown(t *testing.T) {
 		t.Fatalf("StartResume after Shutdown: %v, want %v", err, api.ErrManagerShutdown)
 	}
 
-	if _, err := fix.manager.StartRun(t.Context(), nil, nil, false, "test"); !errors.Is(err, api.ErrManagerShutdown) {
+	if _, err := fix.manager.StartRun(t.Context(), nil, nil, "test"); !errors.Is(err, api.ErrManagerShutdown) {
 		t.Fatalf("StartRun after Shutdown: %v, want %v", err, api.ErrManagerShutdown)
 	}
 }
@@ -511,8 +511,8 @@ func TestReleasedWaiterAfterShutdownStartsNoRun(t *testing.T) {
 
 	t.Cleanup(releaseHold)
 
-	fix := startServerOver(t, func(db store.Store) store.Store {
-		hold.Store = db
+	fix := startServerOver(t, func(db store.RunWriter) store.RunWriter {
+		hold.RunWriter = db
 
 		return hold
 	})

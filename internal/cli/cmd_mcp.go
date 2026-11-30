@@ -13,7 +13,6 @@ import (
 	"github.com/chadit/CairnOS/internal/mcp"
 	"github.com/chadit/CairnOS/internal/memory"
 	"github.com/chadit/CairnOS/internal/rules"
-	"github.com/chadit/CairnOS/internal/store"
 )
 
 const mcpUsage = `usage: cairnos mcp <serve|publish|import> [--dir D]
@@ -67,7 +66,7 @@ func (a *App) cmdMCPServe(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("mcp serve", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -86,33 +85,43 @@ func (a *App) cmdMCPServe(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "mcp serve", *dirFlag, runStoreBackends())
+	cmd := storeCommand{label: "mcp serve", dir: *dirFlag}
+
+	db, cfg, code, proceed := openAt(ctx, a, cmd, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	mem, _, code, proceed := openAt(ctx, a, "mcp serve", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, cmd, memoryBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(mem)
 
-	rulesSvc, _, code, proceed := openAt(ctx, a, "mcp serve", *dirFlag, rulesBackends())
+	rulesSvc, _, code, proceed := openAt(ctx, a, cmd, rulesBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(rulesSvc)
 
-	return a.runMCPStdio(ctx, &cfg, dir, db, mem, rulesSvc)
+	return a.runMCPStdio(ctx, &cfg, dir, mcpStores{db: db, mem: mem, rules: rulesSvc})
+}
+
+// mcpStores are the stores a stdio MCP server opens under its home: runs,
+// memory, and rules.
+type mcpStores struct {
+	db    *runStores
+	mem   memory.Store
+	rules rules.Service
 }
 
 // runMCPStdio builds the engine and the MCP service, then serves over stdio
 // until ctx cancels. It mirrors the serve wiring's run-side spine (manager,
-// engine, registry) without the telemetry, scheduler, and API listeners a stdio
-// MCP server has no use for. The secret source comes before the registry, so the
-// credential manager and the runners share one chain.
-func (a *App) runMCPStdio(ctx context.Context, cfg *config.Config, dir string, db store.Store, mem memory.Store, rulesSvc rules.Service) int {
+// engine, registry, sub-workflow resolver) without the telemetry, scheduler, and
+// API listeners a stdio MCP server has no use for. The secret source comes
+// before the registry, so the credential manager and the runners share one chain.
+func (a *App) runMCPStdio(ctx context.Context, cfg *config.Config, dir string, stores mcpStores) int {
 	source, closeSource, err := a.buildSecretSource(ctx, dir, cfg)
 	if err != nil {
 		a.printErrf("mcp serve: %v\n", err)
@@ -128,8 +137,10 @@ func (a *App) runMCPStdio(ctx context.Context, cfg *config.Config, dir string, d
 		return ExitFailure
 	}
 
-	registry, err := newRegistry(ctx, cfg.Runners, sourcesFor(cfg.Sources), cfg.Hosts, a.envLookup(), mem, rulesSvc, credManager, nil,
-		nil, a.logger, a.runnerTransport)
+	deps := a.registryDeps(cfg, a.logger)
+	deps.mem, deps.rulesSvc, deps.credLookup = stores.mem, stores.rules, credManager
+
+	registry, err := newRegistry(ctx, cfg, deps)
 	if err != nil {
 		a.printErrf("mcp serve: %v\n", err)
 
@@ -139,23 +150,28 @@ func (a *App) runMCPStdio(ctx context.Context, cfg *config.Config, dir string, d
 
 	manager := api.NewManager(a.logger)
 
+	// One resolver serves both the names a client asks to run and the workflow
+	// calls inside those runs, so a call resolves in the directory its parent
+	// came from, [mcp].workflows_dir included.
+	workflowsDir := mcpWorkflowsDir(cfg, dir)
+	resolver := api.NewWorkflowResolver(workflowsDir, a.logger)
+
 	engCfg := engineConfig(cfg, source)
 	engCfg.NewID = manager.NewID
 	engCfg.OnEvent = manager.Dispatch
-	engCfg.AgentExecutor = agentloop.New(registry, mem, db, nil)
-	engCfg.Budget = db
-	engCfg.Pause = db
+	engCfg.AgentExecutor = agentloop.New(registry, agentloop.Options{Memory: stores.mem, Steps: stores.db.steps})
+	engCfg.Budget = stores.db.spend
+	engCfg.Pause = stores.db.pauses
+	engCfg.Workflows = resolver
 
-	manager.Bind(engine.New(engCfg, registry, db))
-
-	workflowsDir := mcpWorkflowsDir(cfg, dir)
+	manager.Bind(engine.New(&engCfg, registry, engine.Stores{RunWriter: stores.db.writer, RunReader: stores.db.reader, ApprovalStore: stores.db.approvals}))
 
 	service, err := mcp.NewService(&mcp.Config{
 		Manager:      manager,
-		Resolver:     api.NewWorkflowResolver(workflowsDir, a.logger),
-		Store:        db,
-		Memory:       mem,
-		Rules:        newRulesLookup(rulesSvc),
+		Resolver:     resolver,
+		Store:        stores.db.reader,
+		Memory:       stores.mem,
+		Rules:        newRulesLookup(stores.rules),
 		WorkflowsDir: workflowsDir,
 		Logger:       a.logger,
 	})
@@ -183,7 +199,7 @@ func (a *App) cmdMCPPublish(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("mcp publish", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 	dryRun := flags.Bool("dry-run", false, "print the server record as JSON without contacting the registry")
 
 	if code, proceed := parseFlags(flags, args); !proceed {
@@ -260,7 +276,7 @@ func (a *App) cmdMCPImport(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("mcp import", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code

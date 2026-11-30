@@ -146,7 +146,7 @@ events   = ["held", "run_failed"]
 func TestLoadMattermostServerBlockFromFile(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, fullMattermostTOML))
+	cfg, err := config.LoadWith(writeConfig(t, fullMattermostTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestLoadMattermostServerBlockFromFile(t *testing.T) {
 func TestLoadMattermostIdentitiesFromFile(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, fullMattermostTOML))
+	cfg, err := config.LoadWith(writeConfig(t, fullMattermostTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -444,7 +444,7 @@ func TestLoadMattermostIdentitiesAreFileOnly(t *testing.T) {
 func TestLoadMattermostSkipsValidationWithNoIdentity(t *testing.T) {
 	t.Parallel()
 
-	if _, err := config.Load(writeConfig(t, "[bridge.mattermost]\nteam = \"main\"")); err != nil {
+	if _, err := config.LoadWith(writeConfig(t, "[bridge.mattermost]\nteam = \"main\""), environ.Map(nil)); err != nil {
 		t.Fatalf("config with no identity should load: %v", err)
 	}
 }
@@ -556,7 +556,7 @@ func TestLoadRejectsInvalidMattermost(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, tt.toml))
+			_, err := config.LoadWith(writeConfig(t, tt.toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("error = %v, want ErrInvalidConfig", err)
 			}
@@ -572,7 +572,7 @@ func TestLoadMattermostEmptyAckReactionDisables(t *testing.T) {
 	offTOML := "[bridge.mattermost]\nurl = \"https://mm.example.com\"\nack_reaction = \"\"\n\n" +
 		"[bridge.mattermost.identity.ops]\nusername = \"a\"\nworkspace = \"w\""
 
-	cfg, err := config.Load(writeConfig(t, offTOML))
+	cfg, err := config.LoadWith(writeConfig(t, offTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -597,7 +597,7 @@ username  = "ops-agent"
 workspace = "default"
 `
 
-	cfg, err := config.Load(writeConfig(t, httpTOML))
+	cfg, err := config.LoadWith(writeConfig(t, httpTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("insecure_http config should load: %v", err)
 	}
@@ -614,7 +614,7 @@ func TestLoadMattermostChannelIDsNeedNoTeam(t *testing.T) {
 
 	idTOML := validMattermostTOML + "allow_bots_in = [\"jz5rf3k9ytfj5x9t8m3q4h1w7c\"]"
 
-	if _, err := config.Load(writeConfig(t, idTOML)); err != nil {
+	if _, err := config.LoadWith(writeConfig(t, idTOML), environ.Map(nil)); err != nil {
 		t.Fatalf("channel-id allow_bots_in should load without a team: %v", err)
 	}
 }
@@ -654,7 +654,7 @@ func TestLoadRejectsInvalidNotifyMattermost(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, tt.toml))
+			_, err := config.LoadWith(writeConfig(t, tt.toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("error = %v, want ErrInvalidConfig", err)
 			}
@@ -669,7 +669,7 @@ func TestLoadAcceptsEveryNotifyMattermostEvent(t *testing.T) {
 		"\n[notify.mattermost]\nidentity = \"ops\"\nchannel = \"#alerts\"\n" +
 		"events = [\"held\", \"run_failed\", \"dead_lettered\", \"budget_denied\"]"
 
-	cfg, err := config.Load(writeConfig(t, eventsTOML))
+	cfg, err := config.LoadWith(writeConfig(t, eventsTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -689,7 +689,7 @@ func TestLoadMattermostTokenIsNotAConfigKey(t *testing.T) {
 
 	tokenTOML := validMattermostTOML + "token = \"super-secret-bot-token\""
 
-	_, err := config.Load(writeConfig(t, tokenTOML))
+	_, err := config.LoadWith(writeConfig(t, tokenTOML), environ.Map(nil))
 	if !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("error = %v, want ErrInvalidConfig", err)
 	}
@@ -724,7 +724,7 @@ func TestMattermostTokenEnv(t *testing.T) {
 func TestLoadMattermostKeepsTokenEnv(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, validMattermostTOML+"token_env = \""+secondBotTokenEnv+"\""))
+	cfg, err := config.LoadWith(writeConfig(t, validMattermostTOML+"token_env = \""+secondBotTokenEnv+"\""), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -745,7 +745,7 @@ func TestLoadMattermostKeepsTokenEnv(t *testing.T) {
 func TestLoadMattermostWithoutTokenEnvTakesTheDefault(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, validMattermostTOML))
+	cfg, err := config.LoadWith(writeConfig(t, validMattermostTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}

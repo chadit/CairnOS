@@ -56,7 +56,7 @@ type LanguageRules struct {
 func NewLanguageRules(cfg map[string]any) (*LanguageRules, error) {
 	dir, err := configValue(cfg, cfgKeyDir, "")
 	if err != nil {
-		return nil, &configError{runner: LanguageRulesName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, LanguageRulesName, err)
 	}
 
 	return &LanguageRules{dir: dir}, nil
@@ -98,7 +98,7 @@ func (*LanguageRules) Name() string {
 // fall back to the files.
 func (l *LanguageRules) Validate(task *runner.Task) error {
 	if l.service == nil && l.dir == "" {
-		return taskError(runner.ClassPermanent, codePrefixRules+".not_configured",
+		return permanentError(codePrefixRules+".not_configured",
 			"runner needs a rules service or a configured dir")
 	}
 
@@ -121,10 +121,7 @@ func (l *LanguageRules) Validate(task *runner.Task) error {
 // up front is the whole cancellation story.
 func (l *LanguageRules) Execute(ctx context.Context, task *runner.Task) (runner.Result, error) {
 	if err := ctx.Err(); err != nil {
-		return runner.Result{}, &runner.Error{
-			Class: runner.ClassTransient, Code: codePrefixRules + ".canceled",
-			Message: "canceled before lookup", Cause: err,
-		}
+		return runner.Result{}, fmt.Errorf("rules lookup: %w", err)
 	}
 
 	if err := l.Validate(task); err != nil {
@@ -179,7 +176,7 @@ func (l *LanguageRules) resolveRules(ctx context.Context, language, project stri
 		return l.loadRules(language, project)
 	}
 
-	return nil, taskError(runner.ClassPermanent, codePrefixRules+".unknown_language",
+	return nil, permanentError(codePrefixRules+".unknown_language",
 		"no rules for language %q", language)
 }
 
@@ -188,7 +185,7 @@ func (l *LanguageRules) resolveRules(ctx context.Context, language, project stri
 func (l *LanguageRules) loadRules(language, project string) (map[string]string, error) {
 	rules, err := readFlatRules(filepath.Join(l.dir, language+rulesExt))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, taskError(runner.ClassPermanent, codePrefixRules+".unknown_language",
+		return nil, permanentError(codePrefixRules+".unknown_language",
 			"no rules file for language %q", language)
 	}
 
@@ -227,7 +224,7 @@ func validateRuleNames(task *runner.Task) error {
 			continue
 		}
 
-		if !task.Resolved && containsRefDelimiter(name) {
+		if !task.Resolved && strings.Contains(name, refOpen) {
 			continue
 		}
 

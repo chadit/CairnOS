@@ -74,12 +74,12 @@ type chatREPL struct {
 // newChatREPL wires one conversation over a single shared scanner, so the
 // message loop and the approval prompt never race two buffered readers over
 // the same stdin.
-func newChatREPL(app *App, client chatClient, sessionID, personality string) *chatREPL {
+func newChatREPL(app *App, client chatClient, session *cairnosv1.ChatSession) *chatREPL {
 	return &chatREPL{
 		app:         app,
 		client:      client,
-		sessionID:   sessionID,
-		personality: personality,
+		sessionID:   session.GetId(),
+		personality: session.GetPersonality(),
 		scanner:     bufio.NewScanner(app.stdin),
 	}
 }

@@ -2,8 +2,6 @@ package oauth
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,11 +19,6 @@ const (
 	LoginPath    = "/v1/oauth/login"
 	CallbackPath = "/v1/oauth/callback"
 )
-
-// pkceVerifierBytes sizes the PKCE code verifier's entropy. RFC 7636 allows
-// 43 to 128 characters; 32 random bytes base64url-encoded lands at 43, the
-// floor, which is plenty of entropy.
-const pkceVerifierBytes = 32
 
 // Config wires one Handler.
 type Config struct {
@@ -128,19 +121,8 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verifier, err := newPKCEVerifier()
-	if err != nil {
-		h.fail(w, r, http.StatusInternalServerError, "start login", err)
-
-		return
-	}
-
-	state, err := h.states.issue(verifier)
-	if err != nil {
-		h.fail(w, r, http.StatusInternalServerError, "start login", err)
-
-		return
-	}
+	verifier := oauth2.GenerateVerifier()
+	state := h.states.issue(verifier)
 
 	url := h.cfg.Exchanger.AuthCodeURL(state,
 		oauth2.S256ChallengeOption(verifier),
@@ -157,29 +139,28 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 	verifier, ok := h.states.consume(r.URL.Query().Get("state"))
 	if !ok {
-		h.fail(w, r, http.StatusBadRequest, "validate state", ErrStateInvalid)
+		h.fail(w, r, loginFailure{status: http.StatusBadRequest, stage: "validate state", err: ErrStateInvalid})
 
 		return
 	}
 
 	who, err := h.verifiedSubject(r.Context(), r.URL.Query().Get("code"), verifier)
 	if err != nil {
-		h.fail(w, r, http.StatusUnauthorized, "verify identity", err)
+		h.fail(w, r, loginFailure{status: http.StatusUnauthorized, stage: "verify identity", err: err})
 
 		return
 	}
 
-	role, scopes, err := resolveRole(r.Context(), h.cfg.Members, h.cfg.Provision,
-		h.cfg.DefaultWorkspace, h.cfg.DefaultRole, who)
+	role, scopes, err := h.resolveRole(r.Context(), who)
 	if err != nil {
-		h.fail(w, r, membershipFailureStatus(err), "resolve membership", err)
+		h.fail(w, r, loginFailure{status: membershipFailureStatus(err), stage: "resolve membership", err: err})
 
 		return
 	}
 
 	token, expiresAt, err := h.cfg.Minter.MintForSubject(r.Context(), who.subject, h.cfg.DefaultWorkspace, scopes)
 	if err != nil {
-		h.fail(w, r, http.StatusInternalServerError, "mint token", err)
+		h.fail(w, r, loginFailure{status: http.StatusInternalServerError, stage: "mint token", err: err})
 
 		return
 	}
@@ -263,22 +244,18 @@ func (h *Handler) writeToken(w http.ResponseWriter, r *http.Request, body tokenR
 	}
 }
 
+// loginFailure is one failed step of the login flow: the step that tripped,
+// its cause for the server log, and the status the browser receives.
+type loginFailure struct {
+	err    error
+	stage  string
+	status int
+}
+
 // fail logs the real cause server-side and answers the browser with a generic
 // message, so a caller never learns whether the state, the code, the ID token,
 // or the membership lookup tripped.
-func (h *Handler) fail(w http.ResponseWriter, r *http.Request, status int, stage string, err error) {
-	h.logger.WarnContext(r.Context(), "oauth login failed", "stage", stage, "error", err)
-	http.Error(w, "oauth login failed", status)
-}
-
-// newPKCEVerifier mints a fresh PKCE code verifier. oauth2.GenerateVerifier
-// produces an RFC 7636-compliant verifier; this wrapper exists so a crypto/rand
-// failure surfaces as an error rather than a panic inside the library.
-func newPKCEVerifier() (string, error) {
-	raw := make([]byte, pkceVerifierBytes)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("generate pkce verifier: %w", err)
-	}
-
-	return base64.RawURLEncoding.EncodeToString(raw), nil
+func (h *Handler) fail(w http.ResponseWriter, r *http.Request, failure loginFailure) {
+	h.logger.WarnContext(r.Context(), "oauth login failed", "stage", failure.stage, "error", failure.err)
+	http.Error(w, "oauth login failed", failure.status)
 }

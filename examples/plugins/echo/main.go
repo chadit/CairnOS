@@ -83,7 +83,9 @@ func (echoRunner) ExecuteStream(ctx context.Context, task *runner.Task, out chan
 		// mid-task; the host turns it into a transient plugin_down. A kill
 		// that cannot be sent fails the task instead of passing as a result.
 		if err := killSelf(); err != nil {
-			return runner.Result{}, runner.Wrapf(err, runner.ClassPermanent, runnerName+".crash_failed", "%v", err)
+			return runner.Result{}, &runner.Error{
+				Class: runner.ClassPermanent, Code: runnerName + ".crash_failed", Message: err.Error(), Cause: err,
+			}
 		}
 	}
 
@@ -92,7 +94,7 @@ func (echoRunner) ExecuteStream(ctx context.Context, task *runner.Task, out chan
 	}
 
 	if !emitChunks(ctx, task, out) {
-		return runner.Result{}, runner.Wrapf(ctx.Err(), runner.ClassTransient, runnerName+".canceled", "canceled while streaming")
+		return runner.Result{}, fmt.Errorf("stream chunks: %w", ctx.Err())
 	}
 
 	return runner.Result{
@@ -161,8 +163,8 @@ func killSelf() error {
 // the concrete type on purpose: a constructor never returns nil, so the
 // typed-nil interface trap cannot apply, and the rate-limit case can set
 // RetryAfter without a type assertion.
-func failure(class runner.ErrorClass, suffix, format string, args ...any) *runner.Error {
-	return runner.NewError(class, runnerName+"."+suffix, fmt.Sprintf(format, args...))
+func failure(class runner.ErrorClass, suffix, message string) *runner.Error {
+	return runner.NewError(class, runnerName+"."+suffix, message)
 }
 
 // configuredFailure maps the fail_class param onto a classified error, the
@@ -177,12 +179,12 @@ func configuredFailure(task *runner.Task) error {
 	case "transient":
 		return failure(runner.ClassTransient, "transient", "configured transient failure")
 	case "rate_limited":
-		failure := failure(runner.ClassRateLimited, "rate_limited", "configured rate limit")
-		failure.RetryAfter = retryAfter(task)
+		limited := failure(runner.ClassRateLimited, "rate_limited", "configured rate limit")
+		limited.RetryAfter = retryAfter(task)
 
-		return failure
+		return limited
 	default:
-		return failure(runner.ClassPermanent, "permanent", "configured failure %v", class)
+		return failure(runner.ClassPermanent, "permanent", "configured failure "+class)
 	}
 }
 

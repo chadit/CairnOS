@@ -120,7 +120,12 @@ func (s *Service) authorize(ctx context.Context, token string) (context.Context,
 	}
 
 	if token == "" {
-		return ctx, errUnauthenticated("missing bearer token: present Authorization: Bearer <token>")
+		return ctx, &httpError{
+			Status:  http.StatusUnauthorized,
+			Type:    typeAuthentication,
+			Code:    codeAuthUnauthenticated,
+			Message: "missing bearer token: present Authorization: Bearer <token>",
+		}
 	}
 
 	claims, err := s.authenticator.Verify(ctx, token)
@@ -129,7 +134,12 @@ func (s *Service) authorize(ctx context.Context, token string) (context.Context,
 	}
 
 	if !auth.HasScope(claims.Scopes, auth.ScopeChatSession) {
-		return ctx, errForbidden("this endpoint requires the " + auth.ScopeChatSession + " scope")
+		return ctx, &httpError{
+			Status:  http.StatusForbidden,
+			Type:    typePermission,
+			Code:    codeAuthForbidden,
+			Message: "this endpoint requires the " + auth.ScopeChatSession + " scope",
+		}
 	}
 
 	return store.ContextWithWorkspace(ctx, claims.Workspace), nil
@@ -141,10 +151,20 @@ func (s *Service) authorize(ctx context.Context, token string) (context.Context,
 // auth.unauthenticated that tells an attacker nothing about which check tripped.
 func verifyError(err error) error {
 	if errors.Is(err, auth.ErrTokenExpired) {
-		return errTokenExpired("token expired: exchange your access key for a fresh one")
+		return &httpError{
+			Status:  http.StatusUnauthorized,
+			Type:    typeAuthentication,
+			Code:    codeAuthTokenExpired,
+			Message: "token expired: exchange your access key for a fresh one",
+		}
 	}
 
-	return errUnauthenticated("invalid token")
+	return &httpError{
+		Status:  http.StatusUnauthorized,
+		Type:    typeAuthentication,
+		Code:    codeAuthUnauthenticated,
+		Message: "invalid token",
+	}
 }
 
 // bearerFromHeader pulls the token out of an Authorization header, returning the

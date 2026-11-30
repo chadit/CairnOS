@@ -13,6 +13,7 @@ import (
 	"github.com/chadit/CairnOS/internal/discover"
 	"github.com/chadit/CairnOS/internal/scheduler"
 	"github.com/chadit/CairnOS/internal/source"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // Fixture values: the source every case reconciles, its glob, and the cron
@@ -269,9 +270,8 @@ func TestReconcileAdoptsHandAddedEntryThroughSymlink(t *testing.T) {
 	path := fix.commit(t, syncRel, scheduled(syncName, hourly))
 
 	alias := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(fix.dest, alias); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+
+	symlinktest.Link(t, fix.dest, alias)
 
 	fix.add(t, filepath.Join(alias, filepath.FromSlash(syncRel)), syncName, hourly)
 	before := fix.schedules(t)

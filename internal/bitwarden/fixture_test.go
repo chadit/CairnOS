@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // fakeName is the symlink name for this test binary and the dispatch signal: a
@@ -50,12 +52,6 @@ const (
 	loopbackNetwork = "tcp"
 	loopbackIP      = "127.0.0.1"
 )
-
-// loopbackAddr joins a port onto the loopback IP, the one address the fake binds
-// and the cases dial.
-func loopbackAddr(port string) string {
-	return net.JoinHostPort(loopbackIP, port)
-}
 
 // fakeServeErrFormat puts the kernel's own error on stderr, because that text is
 // what the client folds into the failure it reports.
@@ -98,6 +94,10 @@ type fakeSettings struct {
 	// StallFirstProbe leaves the first request unanswered until the caller gives
 	// up, the shape of a loopback dial this host drops.
 	StallFirstProbe bool `json:"stall_first_probe"`
+
+	// DropList closes the connection under every item-list request without an
+	// answer, the shape of a call the transport loses after the daemon took it.
+	DropList bool `json:"drop_list"`
 }
 
 // fakeDirFile resolves one fixture beside the symlink this process was launched
@@ -115,7 +115,7 @@ func isFakeInvocation() bool {
 // symlink named bw. Keeping the fake in Go means it compiles and type-checks with
 // the rest of the package and depends on no interpreter, so nothing skips on a
 // host that happens to lack one. It returns the process exit code.
-func runFakeBW(argv []string) int {
+func runFakeBW(ctx context.Context, argv []string) int {
 	if len(argv) == 0 {
 		return exitStatusUsage
 	}
@@ -123,10 +123,7 @@ func runFakeBW(argv []string) int {
 	// serve runs its own settings read, because what it does with them decides
 	// whether it ever binds.
 	if argv[0] == "serve" {
-		// The child's root context. Nothing ever cancels it: the client ends this
-		// process with SIGKILL, which exec.CommandContext sends by default and no
-		// handler can observe, so there is no cancel for a ctx.Err check to see.
-		return runFakeServe(context.Background(), argv) //nolint:contextbackground // the re-executed fake child has no *testing.T to take t.Context() from
+		return runFakeServe(ctx, argv)
 	}
 
 	settings, err := loadFakeSettings()
@@ -238,7 +235,7 @@ func runFakeServe(ctx context.Context, argv []string) int {
 func listenLoopback(ctx context.Context, port string) (net.Listener, bool) {
 	var config net.ListenConfig
 
-	listener, err := config.Listen(ctx, loopbackNetwork, loopbackAddr(port))
+	listener, err := config.Listen(ctx, loopbackNetwork, net.JoinHostPort(loopbackIP, port))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, fakeServeErrFormat, err)
 
@@ -354,6 +351,12 @@ func fakeHandler(settings fakeSettings) http.Handler {
 			return
 		}
 
+		if settings.DropList {
+			dropConnection(writer)
+
+			return
+		}
+
 		items, err := os.ReadFile(fakeDirFile(fakeItemsFileName)) // #nosec G304 -- a fixture path
 		if err != nil {
 			http.Error(writer, "no items fixture", http.StatusInternalServerError)
@@ -363,6 +366,20 @@ func fakeHandler(settings fakeSettings) http.Handler {
 
 		writeFakeBody(writer, items)
 	})
+}
+
+// dropConnection closes the connection under a request before any byte of an
+// answer goes out. A failed hijack goes to stderr, and the client then sees an
+// empty 200 rather than the transport failure the case wanted.
+func dropConnection(writer http.ResponseWriter) {
+	conn, _, err := http.NewResponseController(writer).Hijack()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, fakeServeErrFormat, err)
+
+		return
+	}
+
+	_ = conn.Close()
 }
 
 // writeFakeBody answers one request. A failed write goes to stderr, the only
@@ -470,9 +487,7 @@ func linkTestBinary(t *testing.T, path string) {
 		t.Fatalf("locate the test binary: %v", err)
 	}
 
-	if linkErr := os.Symlink(self, path); linkErr != nil {
-		t.Fatalf("link the fake bw: %v", linkErr)
-	}
+	symlinktest.Link(t, self, path)
 }
 
 // writeFixture writes one fixture file at the given mode.
@@ -505,7 +520,7 @@ func recorded(t *testing.T, path string) string {
 func listening(ctx context.Context, port string) bool {
 	dialer := net.Dialer{Timeout: time.Second}
 
-	conn, err := dialer.DialContext(ctx, loopbackNetwork, loopbackAddr(port))
+	conn, err := dialer.DialContext(ctx, loopbackNetwork, net.JoinHostPort(loopbackIP, port))
 	if err != nil {
 		return false
 	}
@@ -553,7 +568,7 @@ func occupiedPort(t *testing.T) int {
 
 	var config net.ListenConfig
 
-	listener, err := config.Listen(t.Context(), loopbackNetwork, loopbackAddr("0"))
+	listener, err := config.Listen(t.Context(), loopbackNetwork, net.JoinHostPort(loopbackIP, "0"))
 	if err != nil {
 		t.Fatalf("hold a loopback port: %v", err)
 	}

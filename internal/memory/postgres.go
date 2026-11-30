@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/oklog/ulid/v2"
+
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // pgMemorySchema is the memory table. Keyword search rides a GIN
@@ -109,7 +111,7 @@ func (s *Postgres) Add(ctx context.Context, entry *Entry) (string, error) {
 	_, err = s.pool.Exec(ctx,
 		`INSERT INTO memory_entries (id, workspace_id, scope, content, importance, tags_json, token_cost, created_at, updated_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		id, workspaceFromContext(ctx), entry.Scope, entry.Content, entry.Importance, tags,
+		id, store.WorkspaceFromContext(ctx), entry.Scope, entry.Content, entry.Importance, tags,
 		costOrEstimatePG(entry.TokenCost, entry.Content), createdAt.UTC(), updatedAt.UTC())
 	if err != nil {
 		return "", fmt.Errorf("insert memory entry %s: %w", id, err)
@@ -123,7 +125,7 @@ func (s *Postgres) Add(ctx context.Context, entry *Entry) (string, error) {
 func (s *Postgres) Get(ctx context.Context, id string) (Entry, error) {
 	row := s.pool.QueryRow(ctx,
 		"SELECT "+pgEntryColumns+" FROM memory_entries WHERE id = $1 AND workspace_id = $2",
-		id, workspaceFromContext(ctx))
+		id, store.WorkspaceFromContext(ctx))
 
 	entry, err := scanPGEntry(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -152,7 +154,7 @@ func (s *Postgres) Replace(ctx context.Context, id string, entry *Entry) error {
 		 SET scope = $1, content = $2, importance = $3, tags_json = $4, token_cost = $5, updated_at = $6
 		 WHERE id = $7 AND workspace_id = $8`,
 		entry.Scope, entry.Content, entry.Importance, tags,
-		costOrEstimatePG(entry.TokenCost, entry.Content), time.Now().UTC(), id, workspaceFromContext(ctx))
+		costOrEstimatePG(entry.TokenCost, entry.Content), time.Now().UTC(), id, store.WorkspaceFromContext(ctx))
 	if err != nil {
 		return fmt.Errorf("replace memory entry %s: %w", id, err)
 	}
@@ -166,7 +168,7 @@ func (s *Postgres) Replace(ctx context.Context, id string, entry *Entry) error {
 func (s *Postgres) Delete(ctx context.Context, id string) error {
 	tag, err := s.pool.Exec(ctx,
 		"DELETE FROM memory_entries WHERE id = $1 AND workspace_id = $2",
-		id, workspaceFromContext(ctx))
+		id, store.WorkspaceFromContext(ctx))
 	if err != nil {
 		return fmt.Errorf("delete memory entry %s: %w", id, err)
 	}
@@ -206,7 +208,7 @@ func (s *Postgres) Search(ctx context.Context, query Query) (SearchResult, error
 		   AND ($3 = '' OR scope = $3)
 		 ORDER BY ts_rank(to_tsvector('simple', content || ' ' || coalesce(tags_json #>> '{}', '')), plainto_tsquery('simple', $1)) DESC, id
 		 LIMIT $4`,
-		terms, workspaceFromContext(ctx), query.Scope, limitOrNull(query.Limit))
+		terms, store.WorkspaceFromContext(ctx), query.Scope, limitOrNull(query.Limit))
 	if err != nil {
 		return SearchResult{}, fmt.Errorf("search memory: %w", err)
 	}
@@ -235,7 +237,7 @@ func (s *Postgres) Load(ctx context.Context, scope string, tokenBudget int) ([]E
 		"SELECT "+pgEntryColumns+` FROM memory_entries
 		 WHERE workspace_id = $1 AND scope = $2
 		 ORDER BY importance DESC, created_at ASC, id ASC`,
-		workspaceFromContext(ctx), scope)
+		store.WorkspaceFromContext(ctx), scope)
 	if err != nil {
 		return nil, fmt.Errorf("load memory scope %q: %w", scope, err)
 	}
@@ -271,7 +273,7 @@ func (s *Postgres) List(ctx context.Context, scope string) ([]Entry, error) {
 		"SELECT "+pgEntryColumns+` FROM memory_entries
 		 WHERE workspace_id = $1 AND ($2 = '' OR scope = $2)
 		 ORDER BY created_at ASC, id ASC`,
-		workspaceFromContext(ctx), scope)
+		store.WorkspaceFromContext(ctx), scope)
 	if err != nil {
 		return nil, fmt.Errorf("list memory entries: %w", err)
 	}
@@ -293,7 +295,7 @@ func (s *Postgres) listByImportance(ctx context.Context, scope string, limit int
 		 WHERE workspace_id = $1 AND ($2 = '' OR scope = $2)
 		 ORDER BY importance DESC, created_at ASC, id ASC
 		 LIMIT $3`,
-		workspaceFromContext(ctx), scope, limitOrNull(limit))
+		store.WorkspaceFromContext(ctx), scope, limitOrNull(limit))
 	if err != nil {
 		return nil, fmt.Errorf("list memory scope %q: %w", scope, err)
 	}
@@ -387,7 +389,7 @@ func scanPGEntry(row rowScanner) (Entry, error) {
 	err := row.Scan(&entry.ID, &entry.Scope, &entry.Content, &entry.Importance,
 		&tags, &entry.TokenCost, &createdAt, &updatedAt)
 	if err != nil {
-		return Entry{}, err //nolint:wrapcheck // callers wrap with their operation and id
+		return Entry{}, fmt.Errorf("scan memory entry: %w", err)
 	}
 
 	if err := json.Unmarshal(tags, &entry.Tags); err != nil {
@@ -415,7 +417,7 @@ func collectPGEntries(rows pgx.Rows) ([]Entry, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation
+		return nil, fmt.Errorf("scan memory entries: %w", err)
 	}
 
 	return entries, nil

@@ -1,7 +1,11 @@
 package agentloop_test
 
 import (
+	"context"
 	"errors"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/agentloop"
@@ -22,12 +26,6 @@ const (
 	childAnswer   = "child finished the sub-goal"
 	subActionName = actionBrain + "/sub-1"
 )
-
-// delegateTurn scripts a driver turn requesting the delegate tool with the
-// given arguments at the standard per-turn cost.
-func delegateTurn(arguments map[string]any) runner.Result {
-	return toolTurn(agentloop.DelegateToolName, arguments, turnCost)
-}
 
 // findDelegateStep returns the first delegate tool_call step in a transcript.
 func findDelegateStep(t *testing.T, steps []*store.AgentStep) *store.AgentStep {
@@ -102,7 +100,7 @@ func TestDelegateSpawnsChildAndCarriesAnswer(t *testing.T) {
 
 	driver := newPerActionDriver(map[string][]runner.Result{
 		actionBrain: {
-			delegateTurn(map[string]any{argGoalKey: delegateGoal}),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
 			finalTurn(),
 		},
 		subActionName: {
@@ -111,7 +109,7 @@ func TestDelegateSpawnsChildAndCarriesAnswer(t *testing.T) {
 		},
 	})
 	db := newCapturingStore()
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, db, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
 
 	action := agentAction([]string{agentloop.DelegateToolName, builtins.MockName})
 
@@ -152,7 +150,7 @@ func TestDelegateChildNameSeparatorRejectedByValidator(t *testing.T) {
 
 	const toml = "[workflow]\nname = \"w\"\n[action.\"brain/sub-1\"]\nrunner = \"mock\""
 
-	_, err := workflow.Parse([]byte(toml))
+	_, err := workflow.ParseInDir([]byte(toml), "")
 
 	errs, isErrs := errors.AsType[cairnerr.Errors](err)
 	if !isErrs || len(errs) == 0 {
@@ -180,14 +178,14 @@ func TestDelegateBudgetClampAndParentWall(t *testing.T) {
 
 	driver := newPerActionDriver(map[string][]runner.Result{
 		actionBrain: {
-			delegateTurn(map[string]any{argGoalKey: delegateGoal, argBudgetKey: 100.0}),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal, argBudgetKey: 100.0}, turnCost),
 		},
 		subActionName: {
 			toolTurn(builtins.MockName, map[string]any{keyOutput: mockEcho}, 0.5),
 		},
 	})
 	db := newCapturingStore()
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, db, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
 
 	action := agentAction([]string{agentloop.DelegateToolName, builtins.MockName})
 	action.BudgetUSD = 1.0
@@ -216,7 +214,7 @@ func TestDelegateIterationClampAndChildWallSurfaces(t *testing.T) {
 
 	driver := newPerActionDriver(map[string][]runner.Result{
 		actionBrain: {
-			delegateTurn(map[string]any{argGoalKey: delegateGoal, argMaxIterKey: int64(100)}),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal, argMaxIterKey: int64(100)}, turnCost),
 			finalTurn(),
 		},
 		subActionName: {
@@ -224,7 +222,7 @@ func TestDelegateIterationClampAndChildWallSurfaces(t *testing.T) {
 		},
 	})
 	db := newCapturingStore()
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, db, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
 
 	action := agentAction([]string{agentloop.DelegateToolName, builtins.MockName})
 	action.MaxIterations = 3
@@ -254,14 +252,14 @@ func TestDelegateSecondCallStrikesOut(t *testing.T) {
 
 	driver := newPerActionDriver(map[string][]runner.Result{
 		actionBrain: {
-			delegateTurn(map[string]any{argGoalKey: delegateGoal}),
-			delegateTurn(map[string]any{argGoalKey: delegateGoal}),
-			delegateTurn(map[string]any{argGoalKey: delegateGoal}),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
 		},
 		subActionName: {finalTurnAnswer(childAnswer, turnCost)},
 	})
 	db := newCapturingStore()
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, db, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
 
 	action := agentAction([]string{agentloop.DelegateToolName})
 
@@ -282,16 +280,16 @@ func TestDelegatedChildCannotDelegate(t *testing.T) {
 
 	driver := newPerActionDriver(map[string][]runner.Result{
 		actionBrain: {
-			delegateTurn(map[string]any{argGoalKey: delegateGoal}),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
 			finalTurn(),
 		},
 		subActionName: {
-			delegateTurn(map[string]any{argGoalKey: delegateGoal}),
-			delegateTurn(map[string]any{argGoalKey: delegateGoal}),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
 		},
 	})
 	db := newCapturingStore()
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, db, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
 
 	action := agentAction([]string{agentloop.DelegateToolName, builtins.MockName})
 
@@ -321,11 +319,11 @@ func TestDelegateZeroBudgetRefusesWithoutSpawning(t *testing.T) {
 	t.Parallel()
 
 	driver := newPerActionDriver(map[string][]runner.Result{
-		actionBrain:   {delegateTurn(map[string]any{argGoalKey: delegateGoal})},
+		actionBrain:   {toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost)},
 		subActionName: {finalTurn()},
 	})
 	db := newCapturingStore()
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, db, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
 
 	action := agentAction([]string{agentloop.DelegateToolName})
 	action.BudgetUSD = turnCost // exactly the cost of the one driver turn
@@ -342,6 +340,67 @@ func TestDelegateZeroBudgetRefusesWithoutSpawning(t *testing.T) {
 	assertClassifiedError(t, delegateStep.Output)
 }
 
+// requireRefusalOutput fails unless a refused delegate step recorded exactly
+// the reason as its error, under the permanent class.
+func requireRefusalOutput(t *testing.T, output any, reason string) {
+	t.Helper()
+
+	table, isTable := output.(map[string]any)
+	if want := map[string]any{"error": reason, "class": "permanent"}; !isTable || !maps.Equal(table, want) {
+		t.Fatalf("delegate output = %#v, want %#v", output, want)
+	}
+}
+
+// TestDelegateRefusalKeepsItsTranscriptText pins the text a refused delegate
+// ask records: the transcript note the driver reads on its next turn, and the
+// delegate step's output, for a missing goal and for a spent budget.
+func TestDelegateRefusalKeepsItsTranscriptText(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing goal", func(t *testing.T) {
+		t.Parallel()
+
+		const reason = "delegate requires a non-empty goal"
+
+		driver := &scriptedDriver{turns: []runner.Result{
+			toolTurn(agentloop.DelegateToolName, map[string]any{}, turnCost),
+			finalTurn(),
+		}}
+		db := newCapturingStore()
+		loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
+
+		if _, err := loop.Execute(t.Context(), agentAction([]string{agentloop.DelegateToolName}), agentTask()); err != nil {
+			t.Fatalf("Execute = %v, want the parent to finish", err)
+		}
+
+		note := "[tool delegate] failed (permanent): " + reason
+		if prompt := driver.promptAt(t, 1); !slices.Contains(strings.Split(prompt, "\n"), note) {
+			t.Fatalf("post-refusal prompt = %q, want the line %q", prompt, note)
+		}
+
+		requireRefusalOutput(t, findDelegateStep(t, mustListSteps(t, db, actionBrain)).Output, reason)
+	})
+
+	t.Run("spent budget", func(t *testing.T) {
+		t.Parallel()
+
+		driver := &scriptedDriver{turns: []runner.Result{
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
+		}}
+		db := newCapturingStore()
+		loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
+
+		action := agentAction([]string{agentloop.DelegateToolName})
+		action.BudgetUSD = turnCost
+
+		_, err := loop.Execute(t.Context(), action, agentTask())
+
+		wantLoopErrCode(t, err, agentloop.CodeBudgetExhausted)
+		requireRefusalOutput(t, findDelegateStep(t, mustListSteps(t, db, actionBrain)).Output,
+			"no budget headroom remains ($0.1000 of $0.10 already spent)")
+	})
+}
+
 // A goal-less delegate ask fails as a transcript entry without burning the one
 // delegation, so a later valid ask still spawns the child.
 func TestDelegateMissingGoalDoesNotBurnDelegation(t *testing.T) {
@@ -349,14 +408,14 @@ func TestDelegateMissingGoalDoesNotBurnDelegation(t *testing.T) {
 
 	driver := newPerActionDriver(map[string][]runner.Result{
 		actionBrain: {
-			delegateTurn(map[string]any{}),
-			delegateTurn(map[string]any{argGoalKey: delegateGoal}),
+			toolTurn(agentloop.DelegateToolName, map[string]any{}, turnCost),
+			toolTurn(agentloop.DelegateToolName, map[string]any{argGoalKey: delegateGoal}, turnCost),
 			finalTurn(),
 		},
 		subActionName: {finalTurnAnswer(childAnswer, turnCost)},
 	})
 	db := newCapturingStore()
-	loop := agentloop.New(newTestRegistry(t, driver, nil), nil, db, nil)
+	loop := agentloop.New(newTestRegistry(t, driver, nil), agentloop.Options{Steps: db})
 
 	action := agentAction([]string{agentloop.DelegateToolName})
 
@@ -379,7 +438,7 @@ func TestDelegateMissingGoalDoesNotBurnDelegation(t *testing.T) {
 func TestDelegateToolExecuteRefusesBypass(t *testing.T) {
 	t.Parallel()
 
-	tool := agentloop.NewDelegateTool()
+	tool := &agentloop.DelegateTool{}
 
 	_, err := tool.Execute(t.Context(), &runner.Task{Resolved: true, Params: map[string]any{argGoalKey: delegateGoal}})
 
@@ -397,12 +456,32 @@ func TestDelegateToolExecuteRefusesBypass(t *testing.T) {
 	}
 }
 
+// TestDelegateToolExecuteLeavesACallerStopUnclassified covers a direct call
+// whose caller already ended it. It comes back unclassified with the context's
+// error kept, so the caller names the ending.
+func TestDelegateToolExecuteLeavesACallerStopUnclassified(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := (&agentloop.DelegateTool{}).Execute(ctx, &runner.Task{Resolved: true, Params: map[string]any{argGoalKey: delegateGoal}})
+
+	if classified, isClassified := errors.AsType[*runner.Error](err); isClassified {
+		t.Fatalf("Execute err %v carries runner code %q, want no classification", err, classified.Code)
+	}
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("errors.Is(%v, context.Canceled) = false, want the context's error kept", err)
+	}
+}
+
 // ValidateAction accepts "delegate" without a registry entry (the loop owns it)
 // and still rejects an unknown tool name.
 func TestDelegateValidateActionAcceptsDelegate(t *testing.T) {
 	t.Parallel()
 
-	loop := agentloop.New(newTestRegistry(t, &scriptedDriver{}, nil), nil, nil, nil)
+	loop := agentloop.New(newTestRegistry(t, &scriptedDriver{}, nil), agentloop.Options{})
 
 	valid := agentAction([]string{agentloop.DelegateToolName, builtins.MockName})
 	if err := loop.ValidateAction(valid); err != nil {

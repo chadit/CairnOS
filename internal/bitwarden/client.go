@@ -47,7 +47,9 @@ const (
 	// DefaultTimeout bounds one HTTP call and each bw subcommand.
 	DefaultTimeout = 60 * time.Second
 
-	readyTimeout  = 15 * time.Second
+	// ReadyTimeout is the budget the wait for bw serve to answer spends.
+	// bitwardentest.SteppingClock divides it into polls.
+	ReadyTimeout  = 15 * time.Second
 	readyInterval = 250 * time.Millisecond
 
 	// waitDelay bounds the gap between killing the daemon and giving up on the
@@ -177,10 +179,10 @@ func (c *Client) Read(
 		return Item{}, err
 	}
 
-	// close runs with its own background context on purpose: the vault has to be
+	// close detaches from ctx's cancellation on purpose: the vault has to be
 	// locked even when ctx is already canceled, which is exactly the path where
 	// leaving it open would matter most.
-	defer daemon.close(c.Logger) //nolint:contextcheck // cleanup must outlive a canceled ctx
+	defer daemon.close(ctx, c.Logger)
 
 	if unlockErr := daemon.unlock(ctx, creds, c.timeout()); unlockErr != nil {
 		return Item{}, unlockErr
@@ -234,8 +236,11 @@ func (c *Client) ensureAuthenticated(ctx context.Context, creds Credentials) err
 	defer cancel()
 
 	if _, runErr := run(runCtx, build); runErr != nil {
-		return cairnerr.Wrapf(runErr, CodeLogin,
-			"bw login failed; check %s and %s", EnvClientID, EnvClientSecret)
+		return &cairnerr.Error{
+			Code:    CodeLogin,
+			Message: fmt.Sprintf("bw login failed; check %s and %s", EnvClientID, EnvClientSecret),
+			Cause:   runErr,
+		}
 	}
 
 	return nil
@@ -250,7 +255,7 @@ func (c *Client) status(ctx context.Context) (string, error) {
 
 	out, err := run(runCtx, build)
 	if err != nil {
-		return "", cairnerr.Wrapf(err, CodeStatus, "bw status failed: %v", err)
+		return "", &cairnerr.Error{Code: CodeStatus, Message: fmt.Sprintf("bw status failed: %v", err), Cause: err}
 	}
 
 	var parsed struct {
@@ -258,7 +263,7 @@ func (c *Client) status(ctx context.Context) (string, error) {
 	}
 
 	if jsonErr := json.Unmarshal([]byte(out), &parsed); jsonErr != nil {
-		return "", cairnerr.Wrapf(jsonErr, CodeStatus, "bw status did not answer with JSON")
+		return "", &cairnerr.Error{Code: CodeStatus, Message: "bw status did not answer with JSON", Cause: jsonErr}
 	}
 
 	return parsed.Status, nil
@@ -353,8 +358,8 @@ func Select(found Item, names []string) (map[string]string, error) {
 	if len(missing) > 0 {
 		slices.Sort(missing)
 
-		return nil, vaultError(CodeFields, "item %q has no value for %s",
-			found.Name, strings.Join(missing, ", "))
+		return nil, fmt.Errorf("select item fields: %w", cairnerr.Newf(CodeFields, "item %q has no value for %s",
+			found.Name, strings.Join(missing, ", ")))
 	}
 
 	return values, nil
@@ -369,14 +374,14 @@ func freePort(ctx context.Context) (int, error) {
 
 	listener, err := config.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
-		return 0, cairnerr.Wrapf(err, CodeServe, "reserve a loopback port: %v", err)
+		return 0, &cairnerr.Error{Code: CodeServe, Message: fmt.Sprintf("reserve a loopback port: %v", err), Cause: err}
 	}
 
 	defer func() { _ = listener.Close() }()
 
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
-		return 0, vaultError(CodeServe, "loopback listener reported no TCP port")
+		return 0, fmt.Errorf("reserve a loopback port: %w", cairnerr.Newf(CodeServe, "loopback listener reported no TCP port"))
 	}
 
 	return addr.Port, nil
@@ -405,7 +410,7 @@ func (c *Client) serveReady(ctx context.Context) (*daemon, error) {
 
 		// The old child is stopped and reaped before the next one starts, so no
 		// failed attempt leaves a process behind holding a port.
-		started.close(c.Logger) //nolint:contextcheck // cleanup must outlive a canceled ctx
+		started.close(ctx, c.Logger)
 
 		cause, retryable := serveRetryCause(readyErr)
 		if !retryable {
@@ -419,8 +424,11 @@ func (c *Client) serveReady(ctx context.Context) (*daemon, error) {
 			"port", started.port, "cause", cause, "attempt", attempt)
 	}
 
-	return nil, cairnerr.Wrapf(lastErr, CodeReady, "bw serve did not come up in %d starts: %s",
-		serveAttempts, strings.Join(causes, "; "))
+	return nil, &cairnerr.Error{
+		Code:    CodeReady,
+		Message: fmt.Sprintf("bw serve did not come up in %d starts: %s", serveAttempts, strings.Join(causes, "; ")),
+		Cause:   lastErr,
+	}
 }
 
 // serveRetryCause names why a start failed and reports whether another port can
@@ -468,7 +476,11 @@ func (c *Client) startServe(ctx context.Context) (*daemon, error) {
 	if startErr != nil {
 		cancel()
 
-		return nil, cairnerr.Wrapf(startErr, CodeServe, "start bw serve: %v", startErr)
+		return nil, &cairnerr.Error{
+			Code:    CodeServe,
+			Message: fmt.Sprintf("start bw serve: %v", startErr),
+			Cause:   startErr,
+		}
 	}
 
 	logStep(c.Logger, "bitwarden serve started", "port", port)
@@ -542,8 +554,8 @@ type daemon struct {
 // close locks the vault and stops the daemon. It runs on every exit path,
 // success or failure, so an interrupted pull never leaves an unlocked vault
 // listening on loopback.
-func (d *daemon) close(logger *slog.Logger) {
-	d.lock(logger)
+func (d *daemon) close(ctx context.Context, logger *slog.Logger) {
+	d.lock(ctx, logger)
 	d.cancel()
 
 	<-d.exited
@@ -552,17 +564,17 @@ func (d *daemon) close(logger *slog.Logger) {
 // lock closes the vault, skipping the call when the child is already gone: a
 // dead daemon holds nothing open, and the failed POST would report a lock
 // problem where there is none.
-func (d *daemon) lock(logger *slog.Logger) {
+func (d *daemon) lock(ctx context.Context, logger *slog.Logger) {
 	select {
 	case <-d.exited:
 		return
 	default:
 	}
 
-	lockCtx, cancelLock := context.WithTimeout(context.WithoutCancel(context.Background()), lockTimeout)
+	lockCtx, cancelLock := context.WithTimeout(context.WithoutCancel(ctx), lockTimeout)
 	defer cancelLock()
 
-	if _, err := d.post(lockCtx, "/lock", nil); err != nil {
+	if _, err := d.do(lockCtx, http.MethodPost, "/lock", nil); err != nil {
 		logStep(logger, "bitwarden lock failed; the daemon is being killed anyway")
 	}
 }
@@ -583,7 +595,7 @@ func (d *daemon) stderrTail() string {
 // budget rescues a daemon that is already gone. Its two failures carry sentinels
 // because serveReady answers both by starting over on another port.
 func (d *daemon) waitReady(ctx context.Context) error {
-	deadline := d.now().Add(readyTimeout)
+	deadline := d.now().Add(ReadyTimeout)
 
 	for d.now().Before(deadline) {
 		// Each probe gets its own short bound, so a dial the host drops costs one
@@ -595,14 +607,18 @@ func (d *daemon) waitReady(ctx context.Context) error {
 
 		select {
 		case <-ctx.Done():
-			return cairnerr.Wrapf(ctx.Err(), CodeReady, "canceled while waiting for bw serve: %v", ctx.Err())
+			return &cairnerr.Error{
+				Code:    CodeReady,
+				Message: fmt.Sprintf("canceled while waiting for bw serve: %v", ctx.Err()),
+				Cause:   ctx.Err(),
+			}
 		case <-d.exited:
 			return d.exitError()
 		case <-d.after(readyInterval):
 		}
 	}
 
-	return fmt.Errorf("%w on port %d within %s", errServeSilent, d.port, readyTimeout)
+	return fmt.Errorf("%w on port %d within %s", errServeSilent, d.port, ReadyTimeout)
 }
 
 // exitError reports a child that died before it answered, with how it exited
@@ -625,8 +641,8 @@ func (d *daemon) unlock(ctx context.Context, creds Credentials, timeout time.Dur
 
 	body := map[string]string{"password": creds.MasterKey}
 
-	if _, err := d.post(callCtx, "/unlock", body); err != nil {
-		return cairnerr.Wrapf(err, CodeUnlock, "unlock the vault: %v", err)
+	if _, err := d.do(callCtx, http.MethodPost, "/unlock", body); err != nil {
+		return &cairnerr.Error{Code: CodeUnlock, Message: fmt.Sprintf("unlock the vault: %v", err), Cause: err}
 	}
 
 	return nil
@@ -639,7 +655,7 @@ func (d *daemon) sync(ctx context.Context, timeout time.Duration, logger *slog.L
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	if _, err := d.post(callCtx, "/sync", nil); err != nil {
+	if _, err := d.do(callCtx, http.MethodPost, "/sync", nil); err != nil {
 		logStep(logger, "bitwarden sync failed; continuing with the vault as stored")
 	}
 }
@@ -651,14 +667,14 @@ func (d *daemon) find(ctx context.Context, name string, timeout time.Duration) (
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	raw, err := d.get(callCtx, "/list/object/items?search="+url.QueryEscape(name))
+	raw, err := d.do(callCtx, http.MethodGet, "/list/object/items?search="+url.QueryEscape(name), nil)
 	if err != nil {
-		return nil, cairnerr.Wrapf(err, CodeList, "list vault items: %v", err)
+		return nil, &cairnerr.Error{Code: CodeList, Message: fmt.Sprintf("list vault items: %v", err), Cause: err}
 	}
 
 	var parsed listResponse
 	if jsonErr := json.Unmarshal(raw, &parsed); jsonErr != nil {
-		return nil, cairnerr.Wrapf(jsonErr, CodeList, "the item list did not answer with JSON")
+		return nil, &cairnerr.Error{Code: CodeList, Message: "the item list did not answer with JSON", Cause: jsonErr}
 	}
 
 	return exactMatch(parsed.Data.Data, name)
@@ -675,12 +691,12 @@ func exactMatch(items []item, name string) (*item, error) {
 	}
 
 	if len(matches) == 0 {
-		return nil, vaultError(CodeItem, "no vault item is named %q", name)
+		return nil, fmt.Errorf("find vault item: %w", cairnerr.Newf(CodeItem, "no vault item is named %q", name))
 	}
 
 	if len(matches) > 1 {
-		return nil, vaultError(CodeItem, "%d vault items are named %q; rename all but one",
-			len(matches), name)
+		return nil, fmt.Errorf("find vault item: %w", cairnerr.Newf(CodeItem, "%d vault items are named %q; rename all but one",
+			len(matches), name))
 	}
 
 	return &matches[0], nil
@@ -691,60 +707,63 @@ func (d *daemon) probe(ctx context.Context) error {
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
-	_, err := d.get(probeCtx, "/status")
+	_, err := d.do(probeCtx, http.MethodGet, "/status", nil)
 
 	return err
-}
-
-// get performs one GET and returns the body, refusing a non-2xx by status code
-// alone so a body carrying a value never reaches an error message.
-func (d *daemon) get(ctx context.Context, path string) ([]byte, error) {
-	return d.do(ctx, http.MethodGet, path, nil)
-}
-
-// post performs one POST with an optional JSON body.
-func (d *daemon) post(ctx context.Context, path string, body map[string]string) ([]byte, error) {
-	return d.do(ctx, http.MethodPost, path, body)
 }
 
 // do is the one place a request is built, so every call gets the same timeout,
 // the same JSON content type, and the same body-free error handling.
 func (d *daemon) do(ctx context.Context, method, path string, body map[string]string) ([]byte, error) {
+	// The list path carries the searched item name in its query, so error text
+	// names the endpoint without it.
+	endpoint, _, _ := strings.Cut(path, "?")
+
 	var payload io.Reader
 
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("encode the %s body: %w", path, err)
+			return nil, fmt.Errorf("encode the %s body: %w", endpoint, err)
 		}
 
 		payload = bytes.NewReader(encoded)
 	}
 
+	operation := "build the " + endpoint + " request"
+
+	var resp *http.Response
+
 	req, err := http.NewRequestWithContext(ctx, method, d.base+path, payload)
-	if err != nil {
-		return nil, fmt.Errorf("build the %s request: %w", path, err)
+	if err == nil {
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		operation = "call " + endpoint
+		resp, err = d.client.Do(req)
 	}
 
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	resp, err := d.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("call %s: %w", path, err)
+		// Building and sending both fail with a *url.Error that prints the whole
+		// request address, query included, so only the cause under it is kept.
+		if urlErr, isURL := errors.AsType[*url.Error](err); isURL {
+			err = urlErr.Err
+		}
+
+		return nil, fmt.Errorf("%s: %w", operation, err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
-	return readResponse(resp, path)
+	return readResponse(resp, endpoint)
 }
 
 // readResponse drains the body on success and reports only the status code on
 // failure, because a bw error body can quote the request it was given.
 func readResponse(resp *http.Response, path string) ([]byte, error) {
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("%s answered %w", path, &statusError{code: resp.StatusCode})
+		return nil, fmt.Errorf("%s: %w HTTP %d", path, errAnswered, resp.StatusCode)
 	}
 
 	raw, err := io.ReadAll(resp.Body)
@@ -753,19 +772,4 @@ func readResponse(resp *http.Response, path string) ([]byte, error) {
 	}
 
 	return raw, nil
-}
-
-// statusError carries an HTTP status as an error with no body attached. Only
-// the pointer implements error, so the type has one unambiguous error form.
-type statusError struct {
-	code int
-}
-
-func (s *statusError) Error() string {
-	return "HTTP " + strconv.Itoa(s.code)
-}
-
-// Is reports a statusError as errAnswered: any status at all is a reply.
-func (*statusError) Is(target error) bool {
-	return target == errAnswered
 }

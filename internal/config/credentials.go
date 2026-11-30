@@ -8,7 +8,7 @@ import (
 )
 
 // Credential TOML keys. The parser matches against these and rejects anything
-// else, so an unknown or plaintext-secret key fails Load rather than being
+// else, so an unknown or plaintext-secret key fails LoadWith rather than being
 // dropped silently.
 const (
 	credKeyGrant           = "grant"
@@ -25,6 +25,10 @@ const (
 	credKeyClientSecret = "client_secret"
 	credKeyRefreshToken = "refresh_token"
 )
+
+// refusedPlaintextValueFormat names the block and key of a plaintext secret,
+// never the value, so a secret written in the wrong place stays out of logs.
+const refusedPlaintextValueFormat = "%w: credential.%s.%s is a plaintext secret; store the value and reference it with %s"
 
 // parseCredentialBlocks turns the verbatim [credential.<name>] blocks into typed
 // Credentials, rejecting unknown and plaintext-secret keys as it goes. Names are
@@ -52,7 +56,7 @@ func parseCredentialBlock(name string, block map[string]any) (Credential, error)
 	var cred Credential
 
 	for _, key := range slices.Sorted(maps.Keys(block)) {
-		if err := applyCredentialKey(&cred, name, key, block[key]); err != nil {
+		if err := cred.applyKey(name, key, block[key]); err != nil {
 			return Credential{}, err
 		}
 	}
@@ -60,10 +64,10 @@ func parseCredentialBlock(name string, block map[string]any) (Credential, error)
 	return cred, nil
 }
 
-// applyCredentialKey sets one parsed key on cred or returns a naming error. It is
-// split from the loop so the switch stays flat and each type assertion carries
-// the key name into its error.
-func applyCredentialKey(cred *Credential, name, key string, value any) error {
+// applyKey sets one parsed key of block name on cred or returns a naming error.
+// It is split from the loop so the switch stays flat and each type assertion
+// carries the key name into its error.
+func (cred *Credential) applyKey(name, key string, value any) error {
 	var err error
 
 	switch key {
@@ -82,9 +86,9 @@ func applyCredentialKey(cred *Credential, name, key string, value any) error {
 	case credKeyAllowPrivate:
 		cred.AllowPrivateTargets, err = credBool(name, key, value)
 	case credKeyClientSecret:
-		err = &credentialKeyError{name: name, key: key, ref: credKeyClientSecretRef}
+		err = fmt.Errorf(refusedPlaintextValueFormat, ErrInvalidConfig, name, key, credKeyClientSecretRef)
 	case credKeyRefreshToken:
-		err = &credentialKeyError{name: name, key: key, ref: credKeyRefreshTokenRef}
+		err = fmt.Errorf(refusedPlaintextValueFormat, ErrInvalidConfig, name, key, credKeyRefreshTokenRef)
 	default:
 		err = fmt.Errorf("%w: credential.%s has unknown key %q", ErrInvalidConfig, name, key)
 	}
@@ -96,7 +100,7 @@ func applyCredentialKey(cred *Credential, name, key string, value any) error {
 func credString(name, key string, value any) (string, error) {
 	str, ok := value.(string)
 	if !ok {
-		return "", &credentialKeyError{name: name, key: key, want: "a string"}
+		return "", fmt.Errorf("%w: credential.%s.%s must be a string", ErrInvalidConfig, name, key)
 	}
 
 	return str, nil
@@ -106,7 +110,7 @@ func credString(name, key string, value any) (string, error) {
 func credBool(name, key string, value any) (bool, error) {
 	flag, ok := value.(bool)
 	if !ok {
-		return false, &credentialKeyError{name: name, key: key, want: "a boolean"}
+		return false, fmt.Errorf("%w: credential.%s.%s must be a boolean", ErrInvalidConfig, name, key)
 	}
 
 	return flag, nil
@@ -115,7 +119,7 @@ func credBool(name, key string, value any) (bool, error) {
 // credStringSlice asserts an array of strings or returns a key-named type error.
 func credStringSlice(name, key string, value any) ([]string, error) {
 	// Both a non-array and an array holding a non-string fail the same way.
-	notStrings := &credentialKeyError{name: name, key: key, want: "a string array"}
+	notStrings := fmt.Errorf("%w: credential.%s.%s must be a string array", ErrInvalidConfig, name, key)
 
 	raw, ok := value.([]any)
 	if !ok {
@@ -136,33 +140,8 @@ func credStringSlice(name, key string, value any) ([]string, error) {
 	return items, nil
 }
 
-// credentialKeyError rejects one credential key by naming the block and key,
-// never the value, so a secret written in the wrong place stays out of logs. A
-// set ref marks a plaintext secret and names the _ref key that replaces it;
-// otherwise want names the type the key must hold.
-type credentialKeyError struct {
-	name string
-	key  string
-	want string
-	ref  string
-}
-
-func (e *credentialKeyError) Error() string {
-	if e.ref != "" {
-		return fmt.Sprintf("%v: credential.%s.%s is a plaintext secret; store the value and reference it with %s",
-			ErrInvalidConfig, e.name, e.key, e.ref)
-	}
-
-	return fmt.Sprintf("%v: credential.%s.%s must be %s", ErrInvalidConfig, e.name, e.key, e.want)
-}
-
-// Unwrap keeps errors.Is(err, ErrInvalidConfig) true for every rejected key.
-func (*credentialKeyError) Unwrap() error {
-	return ErrInvalidConfig
-}
-
 // validateCredentials checks every parsed credential's grant, token_url, and
-// secret refs, alongside validateAuth in Load. Names are walked sorted so the
+// secret refs, alongside validateAuth in LoadWith. Names are walked sorted so the
 // first invalid block is reported reproducibly.
 func validateCredentials(credentials map[string]Credential) error {
 	for _, name := range slices.Sorted(maps.Keys(credentials)) {

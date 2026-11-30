@@ -10,7 +10,7 @@ import (
 )
 
 // [update] keys. The parser matches against these and rejects anything else,
-// so a typo'd auto fails Load instead of leaving a host that looks opted in and
+// so a typo'd auto fails LoadWith instead of leaving a host that looks opted in and
 // never updates.
 const (
 	updateKeyAuto     = "auto"

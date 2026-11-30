@@ -238,7 +238,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, endpoint Endpoin
 		}
 
 		h.logger.ErrorContext(r.Context(), "webhook token lookup", "hash_prefix", hashPrefix(hash), "error", err)
-		h.writeError(w, r, http.StatusInternalServerError, CodeInternal, msgInternal, nil)
+		h.writeError(r.Context(), w, http.StatusInternalServerError, errorDetail{Code: CodeInternal, Message: msgInternal})
 
 		return
 	}
@@ -252,7 +252,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, endpoint Endpoin
 		return
 	}
 
-	body, gotBody := h.readBody(w, r, reg)
+	ctx := r.Context()
+	call := &hookCall{w: w, r: r, reg: reg}
+
+	body, gotBody := h.readBody(ctx, call)
 	if !gotBody {
 		return
 	}
@@ -260,28 +263,36 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, endpoint Endpoin
 	// HMAC verifies before the execution bucket is charged, so a leaked path
 	// token without the signing secret cannot drain a registration's bucket with
 	// bad signatures and starve real deliveries.
-	if reg.HMACSecretRef != "" && !h.verifyHMAC(w, r, reg, body) {
+	if reg.HMACSecretRef != "" && !h.verifyHMAC(ctx, call, body) {
 		return
 	}
 
 	if !h.limiter.allow(reg.ID, reg.RatePerMinute) {
-		h.reject(w, r, reg, http.StatusTooManyRequests, CodeRateLimited, "rate limit exceeded")
+		h.reject(ctx, call, http.StatusTooManyRequests, errorDetail{Code: CodeRateLimited, Message: msgRateLimited})
 
 		return
 	}
 
-	inputs, ok := h.buildInputs(w, r, reg, body)
+	inputs, ok := h.buildInputs(ctx, call, body)
 	if !ok {
 		return
 	}
 
 	if h.paused(r, reg) {
-		h.reject(w, r, reg, http.StatusConflict, CodePaused, "workflow is paused")
+		h.reject(ctx, call, http.StatusConflict, errorDetail{Code: CodePaused, Message: "workflow is paused"})
 
 		return
 	}
 
-	h.start(w, r, reg, endpoint, inputs)
+	h.start(ctx, call, endpoint, inputs)
+}
+
+// hookCall is one ingress request past the token lookup: the writer its answer
+// goes to, the request, and the registration its token resolved to.
+type hookCall struct {
+	w   http.ResponseWriter
+	r   *http.Request
+	reg *Registration
 }
 
 // validTokenShape reports whether token is exactly 64 lowercase-or-uppercase hex
@@ -313,23 +324,26 @@ func hashPrefix(hash string) string {
 // An over-cap body is 413 with the cap in details, so a sender can size its
 // payload; any other read failure is a generic 500. Both write the response
 // and report false.
-func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, reg *Registration) ([]byte, bool) {
-	reader := r.Body
+func (h *Handler) readBody(ctx context.Context, call *hookCall) ([]byte, bool) {
+	reader := call.r.Body
 	if h.maxBody > 0 {
-		reader = http.MaxBytesReader(w, r.Body, h.maxBody)
+		reader = http.MaxBytesReader(call.w, call.r.Body, h.maxBody)
 	}
 
 	body, err := io.ReadAll(reader)
 	if err != nil {
 		if maxErr, isMax := errors.AsType[*http.MaxBytesError](err); isMax {
-			details := map[string]any{"limit_bytes": maxErr.Limit}
-			h.rejectDetails(w, r, reg, http.StatusRequestEntityTooLarge, CodeBodyTooLarge, "request body too large", details)
+			h.reject(ctx, call, http.StatusRequestEntityTooLarge, errorDetail{
+				Code:    CodeBodyTooLarge,
+				Message: "request body too large",
+				Details: map[string]any{"limit_bytes": maxErr.Limit},
+			})
 
 			return nil, false
 		}
 
-		h.logger.ErrorContext(r.Context(), "webhook read body", "registration_id", reg.ID, "error", err)
-		h.reject(w, r, reg, http.StatusInternalServerError, CodeInternal, msgInternal)
+		h.logger.ErrorContext(ctx, "webhook read body", "registration_id", call.reg.ID, "error", err)
+		h.reject(ctx, call, http.StatusInternalServerError, errorDetail{Code: CodeInternal, Message: msgInternal})
 
 		return nil, false
 	}
@@ -341,14 +355,14 @@ func (h *Handler) readBody(w http.ResponseWriter, r *http.Request, reg *Registra
 // whole body as a string in the one declared PayloadInput; default mode parses a
 // JSON object mapped 1:1 onto declared inputs, with engine.validateInputs the
 // final say at StartRun. A non-object body in default mode is 400.
-func (h *Handler) buildInputs(w http.ResponseWriter, r *http.Request, reg *Registration, body []byte) (map[string]any, bool) {
-	if reg.PayloadInput != "" {
-		return map[string]any{reg.PayloadInput: string(body)}, true
+func (h *Handler) buildInputs(ctx context.Context, call *hookCall, body []byte) (map[string]any, bool) {
+	if call.reg.PayloadInput != "" {
+		return map[string]any{call.reg.PayloadInput: string(body)}, true
 	}
 
 	var inputs map[string]any
 	if err := json.Unmarshal(body, &inputs); err != nil || inputs == nil {
-		h.reject(w, r, reg, http.StatusBadRequest, CodeBadPayload, "request body must be a JSON object")
+		h.reject(ctx, call, http.StatusBadRequest, errorDetail{Code: CodeBadPayload, Message: "request body must be a JSON object"})
 
 		return nil, false
 	}
@@ -375,7 +389,9 @@ func (h *Handler) paused(r *http.Request, reg *Registration) bool {
 // scope-bypass invariant explicit: the ingress path is outside the gRPC scope
 // interceptor and claims no tenant, so the run executes under the default
 // workspace by construction, not by a context that merely happens to carry none.
-func (h *Handler) start(w http.ResponseWriter, r *http.Request, reg *Registration, endpoint Endpoint, inputs map[string]any) {
+func (h *Handler) start(ctx context.Context, call *hookCall, endpoint Endpoint, inputs map[string]any) {
+	reg := call.reg
+
 	trigger := triggerWebhook
 	if endpoint == EndpointTest {
 		trigger = triggerWebhookTest
@@ -383,11 +399,11 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request, reg *Registratio
 
 	// WithoutCancel detaches the run from the request: a dropped client (or the
 	// 202 response returning) must not cancel a run that is meant to continue.
-	runCtx := store.ContextWithWorkspace(context.WithoutCancel(r.Context()), store.DefaultWorkspace)
+	runCtx := store.ContextWithWorkspace(context.WithoutCancel(ctx), store.DefaultWorkspace)
 
 	started, err := h.runs.StartRun(runCtx, reg.WorkflowPath, inputs, trigger)
 	if err != nil {
-		h.startError(w, r, reg, err)
+		h.startError(ctx, call, err)
 
 		return
 	}
@@ -395,33 +411,33 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request, reg *Registratio
 	// One synchronous access line carrying the registration ID (never the token
 	// or path), so a known-registration hit is diagnosable even before the
 	// background drain logs the terminal state.
-	h.logger.InfoContext(r.Context(), "webhook run started",
+	h.logger.InfoContext(ctx, "webhook run started",
 		"registration_id", reg.ID, "run_id", started.RunID, "trigger", trigger)
 
 	if endpoint == EndpointTest {
-		h.serveTest(w, r, reg, started)
+		h.serveTest(ctx, call, started)
 
 		return
 	}
 
 	go h.drain(reg, started)
 
-	h.writeAccepted(w, r, started.RunID)
+	h.writeAccepted(ctx, call.w, started.RunID)
 }
 
 // startError maps a StartRun failure. A canonical workflow.* error (from
 // engine.validateInputs) passes through as a 400 naming the offending keys;
 // anything else is a generic 500.
-func (h *Handler) startError(w http.ResponseWriter, r *http.Request, reg *Registration, err error) {
+func (h *Handler) startError(ctx context.Context, call *hookCall, err error) {
 	code, message, details, ok := canonicalStartError(err)
 	if ok && strings.HasPrefix(code, workflowCodePrefix) {
-		h.rejectDetails(w, r, reg, http.StatusBadRequest, code, message, details)
+		h.reject(ctx, call, http.StatusBadRequest, errorDetail{Code: code, Message: message, Details: details})
 
 		return
 	}
 
-	h.logger.ErrorContext(r.Context(), "webhook start run", "registration_id", reg.ID, "error", err)
-	h.reject(w, r, reg, http.StatusInternalServerError, CodeInternal, msgInternal)
+	h.logger.ErrorContext(ctx, "webhook start run", "registration_id", call.reg.ID, "error", err)
+	h.reject(ctx, call, http.StatusInternalServerError, errorDetail{Code: CodeInternal, Message: msgInternal})
 }
 
 // canonicalStartError extracts a canonical code, message, and details from a
@@ -445,28 +461,30 @@ func canonicalStartError(err error) (string, string, map[string]any, bool) {
 // one, so an unbounded block on Outcome would pin a connection for a whole run.
 // Whichever lands first wins: Outcome answers 200, the timer answers 202 and a
 // drain goroutine lets the run finish in the background.
-func (h *Handler) serveTest(w http.ResponseWriter, r *http.Request, reg *Registration, started StartedRun) {
+func (h *Handler) serveTest(ctx context.Context, call *hookCall, started StartedRun) {
+	reg := call.reg
+
 	timer := time.NewTimer(h.testWait)
 	defer timer.Stop()
 
 	select {
 	case res := <-started.Outcome:
 		if res.Run == nil {
-			h.logger.ErrorContext(r.Context(), "webhook test run produced no record",
+			h.logger.ErrorContext(ctx, "webhook test run produced no record",
 				"registration_id", reg.ID, "run_id", started.RunID, "error", res.Err)
-			h.reject(w, r, reg, http.StatusInternalServerError, CodeInternal, msgInternal)
+			h.reject(ctx, call, http.StatusInternalServerError, errorDetail{Code: CodeInternal, Message: msgInternal})
 
 			return
 		}
 
-		h.logger.InfoContext(r.Context(), "webhook test run finished",
+		h.logger.InfoContext(ctx, "webhook test run finished",
 			"registration_id", reg.ID, "run_id", started.RunID)
-		h.writeJSON(w, r, http.StatusOK, res.Run)
+		h.writeJSON(ctx, call.w, http.StatusOK, res.Run)
 
 	case <-timer.C:
 		go h.drain(reg, started)
 
-		h.writeAccepted(w, r, started.RunID)
+		h.writeAccepted(ctx, call.w, started.RunID)
 	}
 }
 
@@ -489,56 +507,67 @@ func (h *Handler) drain(reg *Registration, started StartedRun) {
 // secret ref fails closed with a 503 and a loud log naming the ref. It reports
 // whether the request may proceed; a false result has already written the
 // response.
-func (h *Handler) verifyHMAC(w http.ResponseWriter, r *http.Request, reg *Registration, body []byte) bool {
-	secret, err := h.secrets.Get(r.Context(), reg.HMACSecretRef)
+func (h *Handler) verifyHMAC(ctx context.Context, call *hookCall, body []byte) bool {
+	reg := call.reg
+
+	secret, err := h.secrets.Get(ctx, reg.HMACSecretRef)
 	if err != nil {
-		h.logger.WarnContext(r.Context(), "webhook hmac secret unresolved",
+		h.logger.WarnContext(ctx, "webhook hmac secret unresolved",
 			"registration_id", reg.ID, "secret_ref", reg.HMACSecretRef, "error", err)
-		h.writeError(w, r, http.StatusServiceUnavailable, CodeSecretUnavailable, "signature secret unavailable", nil)
+		h.writeError(ctx, call.w, http.StatusServiceUnavailable,
+			errorDetail{Code: CodeSecretUnavailable, Message: "signature secret unavailable"})
 
 		return false
 	}
 
-	if sig := r.Header.Get(headerGitHubSig); sig != "" {
-		return h.verifyGitHub(w, r, reg, secret, body, sig)
+	if sig := call.r.Header.Get(headerGitHubSig); sig != "" {
+		return h.verifyGitHub(ctx, call, signedBody{secret: secret, sig: sig, body: body})
 	}
 
-	if sig := r.Header.Get(headerCairnosSig); sig != "" {
-		return h.verifyNative(w, r, reg, secret, body, sig)
+	if sig := call.r.Header.Get(headerCairnosSig); sig != "" {
+		return h.verifyNative(ctx, call, signedBody{secret: secret, sig: sig, body: body})
 	}
 
-	h.reject(w, r, reg, http.StatusUnauthorized, CodeBadSignature, "missing signature header")
+	h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeBadSignature, Message: "missing signature header"})
 
 	return false
+}
+
+// signedBody is what a signature check verifies: the raw body, the signature
+// header value, and the registration secret the signature must be made with.
+type signedBody struct {
+	secret string
+	sig    string
+	body   []byte
 }
 
 // verifyGitHub checks the GitHub-compatible X-Hub-Signature-256 (sha256=<hex>
 // over the body alone) and dedupes the delivery id. The GitHub form carries no
 // timestamp, so HMAC proves origin only; the delivery id is the sole freshness
 // signal, so a missing one fails closed and a repeat is a replay.
-func (h *Handler) verifyGitHub(w http.ResponseWriter, r *http.Request, reg *Registration, secret string, body []byte, sig string) bool {
-	hexSig, hadPrefix := strings.CutPrefix(sig, githubSigPrefix)
+func (h *Handler) verifyGitHub(ctx context.Context, call *hookCall, signed signedBody) bool {
+	hexSig, hadPrefix := strings.CutPrefix(signed.sig, githubSigPrefix)
 	if !hadPrefix {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeBadSignature, "malformed signature")
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeBadSignature, Message: "malformed signature"})
 
 		return false
 	}
 
-	if !validMAC(secret, body, hexSig) {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeBadSignature, msgSignatureMismatch)
+	if !validMAC(signed.secret, signed.body, hexSig) {
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeBadSignature, Message: msgSignatureMismatch})
 
 		return false
 	}
 
-	delivery := r.Header.Get(headerGitHubDelivery)
+	delivery := call.r.Header.Get(headerGitHubDelivery)
 	if delivery == "" {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeBadSignature, "missing delivery id")
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeBadSignature, Message: "missing delivery id"})
 
 		return false
 	}
 
-	if !h.replays.admitDelivery(reg.ID, delivery) {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeReplayed, "duplicate delivery")
+	if !h.replays.admitDelivery(call.reg.ID, delivery) {
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeReplayed, Message: "duplicate delivery"})
 
 		return false
 	}
@@ -551,38 +580,38 @@ func (h *Handler) verifyGitHub(w http.ResponseWriter, r *http.Request, reg *Regi
 // skew window is rejected first, then the signature, then a reused nonce. Only a
 // validly signed, in-window request reaches the nonce cache, so bad signatures
 // cannot pollute it.
-func (h *Handler) verifyNative(w http.ResponseWriter, r *http.Request, reg *Registration, secret string, body []byte, sig string) bool {
-	timestamp := r.Header.Get(headerCairnosTS)
-	nonce := r.Header.Get(headerCairnosNonce)
+func (h *Handler) verifyNative(ctx context.Context, call *hookCall, signed signedBody) bool {
+	timestamp := call.r.Header.Get(headerCairnosTS)
+	nonce := call.r.Header.Get(headerCairnosNonce)
 
 	if timestamp == "" || nonce == "" {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeBadSignature, "missing signature headers")
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeBadSignature, Message: "missing signature headers"})
 
 		return false
 	}
 
 	signedAt, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeBadSignature, "malformed timestamp")
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeBadSignature, Message: "malformed timestamp"})
 
 		return false
 	}
 
 	if absDuration(h.now().Sub(time.Unix(signedAt, 0))) > h.skew {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeReplayed, "timestamp outside skew window")
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeReplayed, Message: "timestamp outside skew window"})
 
 		return false
 	}
 
-	message := timestamp + signaturePartSep + nonce + signaturePartSep + string(body)
-	if !validMAC(secret, []byte(message), sig) {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeBadSignature, msgSignatureMismatch)
+	message := timestamp + signaturePartSep + nonce + signaturePartSep + string(signed.body)
+	if !validMAC(signed.secret, []byte(message), signed.sig) {
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeBadSignature, Message: msgSignatureMismatch})
 
 		return false
 	}
 
-	if !h.replays.admitNonce(reg.ID, nonce) {
-		h.reject(w, r, reg, http.StatusUnauthorized, CodeReplayed, "nonce already used")
+	if !h.replays.admitNonce(call.reg.ID, nonce) {
+		h.reject(ctx, call, http.StatusUnauthorized, errorDetail{Code: CodeReplayed, Message: "nonce already used"})
 
 		return false
 	}
@@ -624,63 +653,55 @@ func absDuration(d time.Duration) time.Duration {
 func (h *Handler) rejectUnknown(w http.ResponseWriter, r *http.Request, hash string) {
 	if !h.unknown.allow() {
 		h.logger.InfoContext(r.Context(), "webhook unknown-token rate limited", "hash_prefix", hashPrefix(hash))
-		h.writeError(w, r, http.StatusTooManyRequests, CodeRateLimited, "rate limit exceeded", nil)
+		h.writeError(r.Context(), w, http.StatusTooManyRequests, errorDetail{Code: CodeRateLimited, Message: msgRateLimited})
 
 		return
 	}
 
 	h.logger.InfoContext(r.Context(), "webhook unknown token", "hash_prefix", hashPrefix(hash))
-	h.writeError(w, r, http.StatusNotFound, CodeUnknownToken, "unknown webhook token", nil)
+	h.writeError(r.Context(), w, http.StatusNotFound, errorDetail{Code: CodeUnknownToken, Message: "unknown webhook token"})
 }
 
 // reject writes an error envelope for a known registration and logs the
 // rejection with the registration ID, never the token or path.
-func (h *Handler) reject(w http.ResponseWriter, r *http.Request, reg *Registration, status int, code, message string) {
-	h.rejectDetails(w, r, reg, status, code, message, nil)
-}
-
-// rejectDetails is reject with a details map the error envelope carries to
-// the sender.
-func (h *Handler) rejectDetails(w http.ResponseWriter, r *http.Request, reg *Registration, status int, code, message string, details map[string]any) {
-	h.logger.InfoContext(r.Context(), "webhook rejected", "registration_id", reg.ID, "code", code, "status", status)
-	h.writeError(w, r, status, code, message, details)
+func (h *Handler) reject(ctx context.Context, call *hookCall, status int, detail errorDetail) {
+	h.logger.InfoContext(ctx, "webhook rejected", "registration_id", call.reg.ID, "code", detail.Code, "status", status)
+	h.writeError(ctx, call.w, status, detail)
 }
 
 // writeAccepted answers 202 with the shared {"status":"ok","run_id":...}
 // envelope both the production path and the timed-out test path return.
-func (h *Handler) writeAccepted(w http.ResponseWriter, r *http.Request, runID string) {
-	h.writeJSON(w, r, http.StatusAccepted, acceptedBody{Status: envelopeStatusOK, RunID: runID})
+func (h *Handler) writeAccepted(ctx context.Context, w http.ResponseWriter, runID string) {
+	h.writeJSON(ctx, w, http.StatusAccepted, acceptedBody{Status: envelopeStatusOK, RunID: runID})
 }
 
 // writeError writes the canonical HTTP error body. A nil details map serializes
 // as {}.
-func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, status int, code, message string, details map[string]any) {
-	if details == nil {
-		details = map[string]any{}
+func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, status int, detail errorDetail) {
+	if detail.Details == nil {
+		detail.Details = map[string]any{}
 	}
 
-	h.writeJSON(w, r, status, errorBody{
-		Status: envelopeStatusError,
-		Error:  errorDetail{Code: code, Message: message, Details: details},
-	})
+	h.writeJSON(ctx, w, status, errorBody{Status: envelopeStatusError, Error: detail})
 }
 
 // writeJSON sets the content type, writes the status, and encodes body. An
 // encode failure only logs, since the status is already committed.
-func (h *Handler) writeJSON(w http.ResponseWriter, r *http.Request, status int, body any) {
+func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 
 	if err := json.NewEncoder(w).Encode(body); err != nil {
-		h.logger.WarnContext(r.Context(), "write webhook response", "error", err)
+		h.logger.WarnContext(ctx, "write webhook response", "error", err)
 	}
 }
 
-// msgInternal and msgSignatureMismatch are the two messages the handler emits
-// from more than one path.
+// msgInternal, msgSignatureMismatch, and msgRateLimited are the messages the
+// handler emits from more than one path.
 const (
 	msgInternal          = "internal error"
 	msgSignatureMismatch = "signature mismatch"
+	msgRateLimited       = "rate limit exceeded"
 )
 
 // acceptedBody is the 202 success envelope: an ack plus the run id to poll.

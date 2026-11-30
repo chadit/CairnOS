@@ -20,6 +20,11 @@ const (
 	// dottedName is testName with a dot and capitals, which normalization must
 	// fold to the same secret.
 	dottedName = "DB.PASSWORD"
+	// dashedName is testName with a dash, which normalization must also fold to
+	// the same secret.
+	dashedName = "db-password"
+	// otherWorkspace is a workspace no case seals under, for the swap checks.
+	otherWorkspace = "other_workspace"
 
 	// aesKeySize is the AES-256 key length the sealer requires.
 	aesKeySize = 32
@@ -40,6 +45,11 @@ func randomKey(t *testing.T) []byte {
 	return key
 }
 
+// testBinding is the row identity most cases seal and open under.
+func testBinding() secrets.Binding {
+	return secrets.Binding{Workspace: testWorkspace, Name: testName, Version: 1}
+}
+
 // newSealer builds a single-key sealer over a fresh random key.
 func newSealer(t *testing.T) *secrets.Sealer {
 	t.Helper()
@@ -57,16 +67,16 @@ func TestSealOpenRoundTrip(t *testing.T) {
 
 	sealer := newSealer(t)
 
-	keyID, nonce, ciphertext, err := sealer.Seal(testWorkspace, testName, 1, testValue)
+	env, err := sealer.Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
 
-	if keyID != sealer.PrimaryID() {
-		t.Fatalf("seal key id = %q, want the primary id %q", keyID, sealer.PrimaryID())
+	if env.KeyID != sealer.PrimaryID() {
+		t.Fatalf("seal key id = %q, want the primary id %q", env.KeyID, sealer.PrimaryID())
 	}
 
-	got, err := sealer.Open(testWorkspace, testName, 1, keyID, nonce, ciphertext)
+	got, err := sealer.Open(testBinding(), env)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -81,16 +91,16 @@ func TestSealOpenRoundTrip(t *testing.T) {
 func TestSealedCiphertextHidesValue(t *testing.T) {
 	t.Parallel()
 
-	_, nonce, ciphertext, err := newSealer(t).Seal(testWorkspace, testName, 1, testValue)
+	env, err := newSealer(t).Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
 
-	if bytes.Contains(ciphertext, []byte(testValue)) {
+	if bytes.Contains(env.Ciphertext, []byte(testValue)) {
 		t.Errorf("ciphertext carries the plaintext value verbatim")
 	}
 
-	if bytes.Contains(nonce, []byte(testValue)) {
+	if bytes.Contains(env.Nonce, []byte(testValue)) {
 		t.Errorf("nonce carries the plaintext value verbatim")
 	}
 }
@@ -100,15 +110,16 @@ func TestOpenRejectsTamperedCiphertext(t *testing.T) {
 
 	sealer := newSealer(t)
 
-	keyID, nonce, ciphertext, err := sealer.Seal(testWorkspace, testName, 1, testValue)
+	env, err := sealer.Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
 
-	tampered := bytes.Clone(ciphertext)
-	tampered[0] ^= 0xFF
+	tampered := env
+	tampered.Ciphertext = bytes.Clone(env.Ciphertext)
+	tampered.Ciphertext[0] ^= 0xFF
 
-	if _, err := sealer.Open(testWorkspace, testName, 1, keyID, nonce, tampered); !errors.Is(err, secrets.ErrOpenSealed) {
+	if _, err := sealer.Open(testBinding(), tampered); !errors.Is(err, secrets.ErrOpenSealed) {
 		t.Errorf("open tampered ciphertext = %v, want ErrOpenSealed", err)
 	}
 }
@@ -118,15 +129,16 @@ func TestOpenRejectsTamperedNonce(t *testing.T) {
 
 	sealer := newSealer(t)
 
-	keyID, nonce, ciphertext, err := sealer.Seal(testWorkspace, testName, 1, testValue)
+	env, err := sealer.Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
 
-	tampered := bytes.Clone(nonce)
-	tampered[0] ^= 0xFF
+	tampered := env
+	tampered.Nonce = bytes.Clone(env.Nonce)
+	tampered.Nonce[0] ^= 0xFF
 
-	if _, err := sealer.Open(testWorkspace, testName, 1, keyID, tampered, ciphertext); !errors.Is(err, secrets.ErrOpenSealed) {
+	if _, err := sealer.Open(testBinding(), tampered); !errors.Is(err, secrets.ErrOpenSealed) {
 		t.Errorf("open tampered nonce = %v, want ErrOpenSealed", err)
 	}
 }
@@ -138,16 +150,18 @@ func TestOpenRejectsSwappedWorkspaceOrName(t *testing.T) {
 
 	sealer := newSealer(t)
 
-	keyID, nonce, ciphertext, err := sealer.Seal(testWorkspace, testName, 1, testValue)
+	env, err := sealer.Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
 
-	if _, err := sealer.Open("other_workspace", testName, 1, keyID, nonce, ciphertext); !errors.Is(err, secrets.ErrOpenSealed) {
+	swappedWorkspace := secrets.Binding{Workspace: otherWorkspace, Name: testName, Version: 1}
+	if _, err := sealer.Open(swappedWorkspace, env); !errors.Is(err, secrets.ErrOpenSealed) {
 		t.Errorf("open under swapped workspace = %v, want ErrOpenSealed", err)
 	}
 
-	if _, err := sealer.Open(testWorkspace, "other_name", 1, keyID, nonce, ciphertext); !errors.Is(err, secrets.ErrOpenSealed) {
+	swappedName := secrets.Binding{Workspace: testWorkspace, Name: "other_name", Version: 1}
+	if _, err := sealer.Open(swappedName, env); !errors.Is(err, secrets.ErrOpenSealed) {
 		t.Errorf("open under swapped name = %v, want ErrOpenSealed", err)
 	}
 }
@@ -162,18 +176,21 @@ func TestOpenRejectsRolledBackVersion(t *testing.T) {
 
 	sealer := newSealer(t)
 
-	oldKeyID, oldNonce, oldCiphertext, err := sealer.Seal(testWorkspace, testName, 100, "stale-value")
+	sealedAt := secrets.Binding{Workspace: testWorkspace, Name: testName, Version: 100}
+
+	oldEnv, err := sealer.Seal(sealedAt, "stale-value")
 	if err != nil {
 		t.Fatalf("seal old: %v", err)
 	}
 
 	// The row has since been re-sealed at version 200. Restoring the version-100
 	// ciphertext but presenting the current version 200 must fail.
-	if _, openErr := sealer.Open(testWorkspace, testName, 200, oldKeyID, oldNonce, oldCiphertext); !errors.Is(openErr, secrets.ErrOpenSealed) {
+	current := secrets.Binding{Workspace: testWorkspace, Name: testName, Version: 200}
+	if _, openErr := sealer.Open(current, oldEnv); !errors.Is(openErr, secrets.ErrOpenSealed) {
 		t.Errorf("open rolled-back ciphertext = %v, want ErrOpenSealed", openErr)
 	}
 
-	got, err := sealer.Open(testWorkspace, testName, 100, oldKeyID, oldNonce, oldCiphertext)
+	got, err := sealer.Open(sealedAt, oldEnv)
 	if err != nil {
 		t.Fatalf("open at sealed version: %v", err)
 	}
@@ -186,12 +203,12 @@ func TestOpenRejectsRolledBackVersion(t *testing.T) {
 func TestOpenRejectsUnknownKeyID(t *testing.T) {
 	t.Parallel()
 
-	keyID, nonce, ciphertext, err := newSealer(t).Seal(testWorkspace, testName, 1, testValue)
+	env, err := newSealer(t).Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
 
-	if _, err := newSealer(t).Open(testWorkspace, testName, 1, keyID, nonce, ciphertext); !errors.Is(err, secrets.ErrOpenSealed) {
+	if _, err := newSealer(t).Open(testBinding(), env); !errors.Is(err, secrets.ErrOpenSealed) {
 		t.Errorf("open under a stranger key = %v, want ErrOpenSealed", err)
 	}
 }
@@ -223,7 +240,7 @@ func TestSealerOpensUnderPreviousKey(t *testing.T) {
 		t.Fatalf("old sealer: %v", err)
 	}
 
-	keyID, nonce, ciphertext, err := oldSealer.Seal(testWorkspace, testName, 1, testValue)
+	env, err := oldSealer.Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal under old key: %v", err)
 	}
@@ -233,7 +250,7 @@ func TestSealerOpensUnderPreviousKey(t *testing.T) {
 		t.Fatalf("rotating sealer: %v", err)
 	}
 
-	got, err := ring.Open(testWorkspace, testName, 1, keyID, nonce, ciphertext)
+	got, err := ring.Open(testBinding(), env)
 	if err != nil {
 		t.Fatalf("ring open of a previous-key row: %v", err)
 	}
@@ -242,7 +259,7 @@ func TestSealerOpensUnderPreviousKey(t *testing.T) {
 		t.Fatalf("ring open value = %q, want %q", got, testValue)
 	}
 
-	if keyID == ring.PrimaryID() {
+	if env.KeyID == ring.PrimaryID() {
 		t.Fatalf("old row key id equals the primary id; rotate would not re-seal it")
 	}
 
@@ -251,7 +268,7 @@ func TestSealerOpensUnderPreviousKey(t *testing.T) {
 		t.Fatalf("new-only sealer: %v", err)
 	}
 
-	if _, err := newOnly.Open(testWorkspace, testName, 1, keyID, nonce, ciphertext); !errors.Is(err, secrets.ErrOpenSealed) {
+	if _, err := newOnly.Open(testBinding(), env); !errors.Is(err, secrets.ErrOpenSealed) {
 		t.Errorf("new-only open of an old-key row = %v, want ErrOpenSealed", err)
 	}
 }
@@ -263,13 +280,13 @@ func TestOpenNormalizesNameForAAD(t *testing.T) {
 
 	sealer := newSealer(t)
 
-	keyID, nonce, ciphertext, err := sealer.Seal(testWorkspace, "db-password", 1, testValue)
+	env, err := sealer.Seal(secrets.Binding{Workspace: testWorkspace, Name: dashedName, Version: 1}, testValue)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
 
 	for _, name := range []string{testName, dottedName, "DB-PASSWORD"} {
-		got, err := sealer.Open(testWorkspace, name, 1, keyID, nonce, ciphertext)
+		got, err := sealer.Open(secrets.Binding{Workspace: testWorkspace, Name: name, Version: 1}, env)
 		if err != nil || got != testValue {
 			t.Errorf("open under %q = %q, %v; want %q", name, got, err, testValue)
 		}
@@ -284,31 +301,31 @@ func TestOpenErrorsCarryNoPlaintext(t *testing.T) {
 
 	sealer := newSealer(t)
 
-	keyID, nonce, ciphertext, err := sealer.Seal(testWorkspace, testName, 1, testValue)
+	env, err := sealer.Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
 
-	tamperedCiphertext := bytes.Clone(ciphertext)
-	tamperedCiphertext[0] ^= 0xFF
+	tamperedCiphertext := env
+	tamperedCiphertext.Ciphertext = bytes.Clone(env.Ciphertext)
+	tamperedCiphertext.Ciphertext[0] ^= 0xFF
+
+	unknownKeyID := env
+	unknownKeyID.KeyID = "0000000000000000"
 
 	cases := []struct {
-		label      string
-		workspace  string
-		secret     string
-		keyID      string
-		nonce      []byte
-		ciphertext []byte
-		version    int64
+		label string
+		env   secrets.Envelope
+		bind  secrets.Binding
 	}{
-		{label: "tampered ciphertext", workspace: testWorkspace, secret: testName, version: 1, keyID: keyID, nonce: nonce, ciphertext: tamperedCiphertext},
-		{label: "swapped workspace", workspace: "other_workspace", secret: testName, version: 1, keyID: keyID, nonce: nonce, ciphertext: ciphertext},
-		{label: "rolled-back version", workspace: testWorkspace, secret: testName, version: 999, keyID: keyID, nonce: nonce, ciphertext: ciphertext},
-		{label: "unknown key id", workspace: testWorkspace, secret: testName, version: 1, keyID: "0000000000000000", nonce: nonce, ciphertext: ciphertext},
+		{label: "tampered ciphertext", bind: testBinding(), env: tamperedCiphertext},
+		{label: "swapped workspace", bind: secrets.Binding{Workspace: otherWorkspace, Name: testName, Version: 1}, env: env},
+		{label: "rolled-back version", bind: secrets.Binding{Workspace: testWorkspace, Name: testName, Version: 999}, env: env},
+		{label: "unknown key id", bind: testBinding(), env: unknownKeyID},
 	}
 
 	for _, probe := range cases {
-		value, openErr := sealer.Open(probe.workspace, probe.secret, probe.version, probe.keyID, probe.nonce, probe.ciphertext)
+		value, openErr := sealer.Open(probe.bind, probe.env)
 		if !errors.Is(openErr, secrets.ErrOpenSealed) {
 			t.Fatalf("%s: error = %v (value %q), want ErrOpenSealed", probe.label, openErr, value)
 		}

@@ -24,10 +24,10 @@
 // loop emit, including the backoff and up/down lines.
 //
 // The Bot API base URL is fixed to DefaultBaseURL (https://api.telegram.org) on
-// the production path. New builds the client through NewClientOver(token,
-// DefaultBaseURL, ..., Config.Transport) whenever Config.API is nil, and nothing
+// the production path. New builds the client through NewClientOver with
+// DefaultBaseURL and Config.Transport whenever Config.API is nil, and nothing
 // in the serve wiring sets Config.API, so a running bridge always addresses the
-// real host. The base URL is a parameter of NewClient only so the client's own
+// real host. The base URL is a ClientConfig field only so the client's own
 // tests can point it at an httptest server. Config.API is the seam an adapter
 // suite injects a recorder through, and Config.Transport is how serve's suite
 // answers the poll in the process. None of them is ever read from a config file

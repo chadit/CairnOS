@@ -8,18 +8,11 @@ import (
 	"github.com/chadit/CairnOS/internal/cairnerr"
 )
 
-// Parse is ParseInDir with no directory, for workflow bytes that stand alone,
-// as test fixtures do. Load and ParseInDir are the entry points for workflows
-// read from disk or the API, because a stdin_file param fails here: bytes with
-// no file have no directory to resolve it against.
-func Parse(data []byte) (*Workflow, error) {
-	return ParseInDir(data, "")
-}
-
 // ParseInDir decodes one workflow and validates it against every rule,
-// resolving each stdin_file param against dir, the directory the workflow file
-// lives in. The returned error is a cairnerr.Errors listing all problems found,
-// so authors fix a file in one pass.
+// resolving each stdin_file param against dir, the workflow file's directory.
+// With an empty dir, as test fixtures pass, a stdin_file param fails because
+// there is nothing to resolve it against. The error is a cairnerr.Errors
+// listing every problem, so authors fix a file in one pass.
 func ParseInDir(data []byte, dir string) (*Workflow, error) {
 	var raw map[string]any
 
@@ -365,7 +358,7 @@ func (b *builder) buildAction(name string, actionTable map[string]any) *Action {
 		case keyBudget:
 			b.addf(CodeReserved, "action %q key %q is reserved for a future phase", name, key)
 		default:
-			if !b.buildAgentKey(action, name, key, value) {
+			if !b.buildAgentKey(action, key, value) {
 				b.addf(CodeInvalid, "action %q has unknown key %q", name, key)
 			}
 		}
@@ -377,23 +370,23 @@ func (b *builder) buildAction(name string, actionTable map[string]any) *Action {
 // buildAgentKey maps the agent-action keys, reporting whether it handled key.
 // Split from buildAction so the per-key switch stays under the complexity
 // ceiling now that task and workflow-call keys share the same table.
-func (b *builder) buildAgentKey(action *Action, name, key string, value any) bool {
+func (b *builder) buildAgentKey(action *Action, key string, value any) bool {
 	switch key {
 	case "driver":
-		action.Driver = b.str(name+".driver", value)
+		action.Driver = b.str(action.Name+".driver", value)
 	case "goal":
-		action.Goal = b.str(name+".goal", value)
+		action.Goal = b.str(action.Name+".goal", value)
 	case "tools":
-		action.Tools = b.strSlice(name+".tools", value)
+		action.Tools = b.strSlice(action.Name+".tools", value)
 		action.HasTools = true
 	case "max_iterations":
-		action.MaxIterations = b.integer(name+".max_iterations", value)
+		action.MaxIterations = b.integer(action.Name+".max_iterations", value)
 	case "budget_usd":
-		action.BudgetUSD = b.number(name+".budget_usd", value)
+		action.BudgetUSD = b.number(action.Name+".budget_usd", value)
 	case "system_prompt":
-		action.SystemPrompt = b.str(name+".system_prompt", value)
+		action.SystemPrompt = b.str(action.Name+".system_prompt", value)
 	case "memory_scope":
-		action.MemoryScope = b.str(name+".memory_scope", value)
+		action.MemoryScope = b.str(action.Name+".memory_scope", value)
 	default:
 		return false
 	}

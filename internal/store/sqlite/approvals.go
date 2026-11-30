@@ -86,12 +86,12 @@ func (s *Store) ListPendingApprovals(ctx context.Context, runID string) ([]*stor
 // makes the update a no-op once the gate is decided. A zero rowsAffected means
 // the gate is missing, already decided, or in another workspace, all of which
 // read as not-found.
-func (s *Store) DecideApproval(ctx context.Context, runID, actionName string, status store.ApprovalStatus, actor, comment string) error {
+func (s *Store) DecideApproval(ctx context.Context, runID, actionName string, decision store.Decision) error {
 	result, err := s.db.ExecContext(ctx,
 		`UPDATE run_approvals
 		 SET status = ?, actor = ?, comment = ?, decided_at = ?
 		 WHERE run_id = ? AND action_name = ? AND workspace_id = ? AND status = ?`,
-		string(status), actor, comment, formatTime(time.Now()),
+		string(decision.Status), decision.Actor, decision.Comment, formatTime(time.Now()),
 		runID, actionName, store.WorkspaceFromContext(ctx), string(store.ApprovalPending))
 	if err != nil {
 		return fmt.Errorf("decide approval %s/%s: %w", runID, actionName, err)
@@ -121,7 +121,7 @@ func scanApproval(row rowScanner) (*store.Approval, error) {
 	err := row.Scan(&approval.RunID, &approval.ActionName, &approval.WorkspaceID, &status,
 		&approval.Message, &approval.Actor, &approval.Comment, &createdAt, &decidedAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and ids
+		return nil, fmt.Errorf("scan approval: %w", err)
 	}
 
 	approval.Status = store.ApprovalStatus(status)

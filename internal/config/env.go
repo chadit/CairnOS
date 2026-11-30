@@ -3,9 +3,9 @@ package config
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/commalist"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
 
@@ -230,16 +230,7 @@ func intoDuration(dst *time.Duration) func(string) error {
 
 func intoList(dst *[]string) func(string) error {
 	return func(raw string) error {
-		parts := strings.Split(raw, ",")
-
-		cleaned := make([]string, 0, len(parts))
-		for _, part := range parts {
-			if trimmed := strings.TrimSpace(part); trimmed != "" {
-				cleaned = append(cleaned, trimmed)
-			}
-		}
-
-		*dst = cleaned
+		*dst = commalist.Split(raw)
 
 		return nil
 	}

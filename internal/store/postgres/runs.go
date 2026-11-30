@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -38,7 +39,7 @@ func (s *Store) CreateRun(ctx context.Context, run *store.Run) error {
 		inputs = []byte("{}")
 	}
 
-	runErr, err := marshalError(run.Error)
+	runErr, err := marshalJSON(run.Error, run.Error == nil)
 	if err != nil {
 		return err
 	}
@@ -49,7 +50,7 @@ func (s *Store) CreateRun(ctx context.Context, run *store.Run) error {
 		run.ID, run.WorkflowName, run.WorkflowHash, workspace, string(run.Status), inputs, run.Trigger,
 		runErr, createdAt.UTC(), nullableTime(run.StartedAt), nullableTime(run.FinishedAt), run.ParentRunID)
 	if err != nil {
-		return duplicateRunErr(run.ID, err)
+		return fmt.Errorf("insert run %s: %w", run.ID, err)
 	}
 
 	return nil
@@ -60,7 +61,7 @@ func (s *Store) CreateRun(ctx context.Context, run *store.Run) error {
 // only on terminal states, all in one statement so concurrent updaters on
 // different nodes cannot interleave a read with a write.
 func (s *Store) UpdateRunStatus(ctx context.Context, id string, status store.RunStatus, runErr *cairnerr.Error) error {
-	encodedErr, err := marshalError(runErr)
+	encodedErr, err := marshalJSON(runErr, runErr == nil)
 	if err != nil {
 		return err
 	}
@@ -80,7 +81,7 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status store.Run
 	}
 
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%w: %s", ErrRunNotFound, id)
+		return fmt.Errorf("%w: %s", store.ErrRunNotFound, id)
 	}
 
 	return nil
@@ -100,8 +101,8 @@ func (s *Store) GetRun(ctx context.Context, id string) (*store.Run, error) {
 		id, store.WorkspaceFromContext(ctx))
 
 	run, err := scanRun(row)
-	if isNoRows(err) {
-		return nil, fmt.Errorf("%w: %s", ErrRunNotFound, id)
+	if errors.Is(err, errNoRows) {
+		return nil, fmt.Errorf("%w: %s", store.ErrRunNotFound, id)
 	}
 
 	if err != nil {
@@ -180,7 +181,7 @@ func scanRun(row rowScanner) (*store.Run, error) {
 	err := row.Scan(&run.ID, &run.WorkflowName, &run.WorkflowHash, &run.WorkspaceID, &status,
 		&inputs, &run.Trigger, &runErr, &createdAt, &startedAt, &finishedAt, &parentRunID)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and run id
+		return nil, fmt.Errorf("scan run: %w", err)
 	}
 
 	run.Status = store.RunStatus(status)

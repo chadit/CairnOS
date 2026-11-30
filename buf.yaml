@@ -8,7 +8,7 @@ modules:
 # pin to the newest commit the registry created before its cutoff. The marker
 # tells secret scanners that a public commit id is not a key.
 deps:
-  - buf.build/googleapis/googleapis:c17df5b2beca46928cc87d5656bd5343 # gitleaks:allow
+  - buf.build/googleapis/googleapis:8ac61b9e502343289c8c42b17aa5b245 # gitleaks:allow
 lint:
   use:
     - STANDARD

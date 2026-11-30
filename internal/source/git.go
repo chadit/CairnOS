@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -82,15 +81,10 @@ func (e *ExitError) Unwrap() error {
 	return e.Cause
 }
 
-// GitCommand is the production Git over os/exec, under this process's own
-// environment.
-func GitCommand(ctx context.Context, dir string, argv ...string) (string, error) {
-	return GitCommandWith(os.Environ())(ctx, dir, argv...)
-}
-
-// GitCommandWith is GitCommand over a supplied parent environment, which
-// decides both what the child inherits and which binary PATH resolves to, so a
-// caller can stage a stand-in without changing the real PATH.
+// GitCommandWith is the production Git over os/exec. The parent environment,
+// os.Environ() in production, decides both what the child inherits and which
+// binary PATH resolves to, so a caller can stage a stand-in without changing
+// the real PATH.
 //
 // It returns trimmed stdout, or an error carrying the child's own stderr, where
 // it explains a rejected merge or an unreachable remote.

@@ -54,9 +54,12 @@ func NPM(ctx context.Context, cfg *Config, packageJSON io.Reader) ([]Update, err
 
 	maps.Copy(pinned, pins.DevDependencies)
 
-	var updates []Update
+	var (
+		updates []Update
+		paced   progress
+	)
 
-	for _, name := range slices.Sorted(maps.Keys(pinned)) {
+	for done, name := range slices.Sorted(maps.Keys(pinned)) {
 		update, found, err := newestPackage(ctx, cfg, name, pinned[name])
 		if err != nil {
 			return nil, err
@@ -64,6 +67,10 @@ func NPM(ctx context.Context, cfg *Config, packageJSON io.Reader) ([]Update, err
 
 		if found {
 			updates = append(updates, update)
+		}
+
+		if paced.due(done+1 == len(pinned)) {
+			cfg.log().Info("reading publish times from the npm registry", "checked", done+1, "total", len(pinned))
 		}
 	}
 

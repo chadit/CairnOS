@@ -205,25 +205,35 @@ func newTenancyStore(t *testing.T) *tenancy.SQLite {
 	return tenants
 }
 
+// handlerDeps holds the collaborators a test handler is wired over: the mock
+// IdP whose verifier checks the ID token, the exchanger that hands it back, the
+// minter, and the tenancy store.
+type handlerDeps struct {
+	idp       *fakeIDP
+	exchanger oauth.TokenExchanger
+	minter    oauth.TokenMinter
+	members   tenancy.Store
+}
+
 // newHandler wires a handler over the mock IdP, fake exchanger, stub minter,
 // and a real sqlite tenancy store, with auto-provisioning on and unrestricted,
 // the setup the provisioning happy-path tests assume.
-func newHandler(t *testing.T, idp *fakeIDP, exchanger oauth.TokenExchanger, minter oauth.TokenMinter, members tenancy.Store) *oauth.Handler {
+func newHandler(t *testing.T, deps handlerDeps) *oauth.Handler {
 	t.Helper()
 
-	return newHandlerWithPolicy(t, idp, exchanger, minter, members, oauth.ProvisionPolicy{Enabled: true})
+	return newHandlerWithPolicy(t, deps, oauth.ProvisionPolicy{Enabled: true})
 }
 
 // newHandlerWithPolicy wires a handler with an explicit auto-provision policy,
 // so the provisioning tests can prove provisioning is refused or gated.
-func newHandlerWithPolicy(t *testing.T, idp *fakeIDP, exchanger oauth.TokenExchanger, minter oauth.TokenMinter, members tenancy.Store, policy oauth.ProvisionPolicy) *oauth.Handler {
+func newHandlerWithPolicy(t *testing.T, deps handlerDeps, policy oauth.ProvisionPolicy) *oauth.Handler {
 	t.Helper()
 
 	return oauth.New(&oauth.Config{
-		Verifier:         idp.verifier,
-		Exchanger:        exchanger,
-		Minter:           minter,
-		Members:          members,
+		Verifier:         deps.idp.verifier,
+		Exchanger:        deps.exchanger,
+		Minter:           deps.minter,
+		Members:          deps.members,
 		DefaultWorkspace: defaultWS,
 		DefaultRole:      defaultRole,
 		Provision:        policy,
@@ -237,7 +247,7 @@ func TestLoginRedirectCarriesStateAndPKCE(t *testing.T) {
 
 	idp := newFakeIDP(t)
 	exchanger := newFakeExchanger("")
-	handler := newHandler(t, idp, exchanger, &stubMinter{}, newTenancyStore(t))
+	handler := newHandler(t, handlerDeps{idp: idp, exchanger: exchanger, minter: &stubMinter{}, members: newTenancyStore(t)})
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, oauth.LoginPath, http.NoBody)
@@ -279,7 +289,7 @@ func TestCallbackRejectsBadState(t *testing.T) {
 
 	idp := newFakeIDP(t)
 	exchanger := newFakeExchanger("")
-	handler := newHandler(t, idp, exchanger, &stubMinter{}, newTenancyStore(t))
+	handler := newHandler(t, handlerDeps{idp: idp, exchanger: exchanger, minter: &stubMinter{}, members: newTenancyStore(t)})
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
@@ -303,7 +313,7 @@ func TestCallbackMintsTokenAndProvisions(t *testing.T) {
 	exchanger := newFakeExchanger(idp.signIDToken(t))
 	minter := &stubMinter{}
 	members := newTenancyStore(t)
-	handler := newHandler(t, idp, exchanger, minter, members)
+	handler := newHandler(t, handlerDeps{idp: idp, exchanger: exchanger, minter: minter, members: members})
 
 	state := startLogin(t, handler)
 
@@ -372,7 +382,7 @@ func TestCallbackKeepsExistingMembership(t *testing.T) {
 		t.Fatalf("seed editor membership: %v", err)
 	}
 
-	handler := newHandler(t, idp, exchanger, minter, members)
+	handler := newHandler(t, handlerDeps{idp: idp, exchanger: exchanger, minter: minter, members: members})
 	state := startLogin(t, handler)
 
 	rec := httptest.NewRecorder()

@@ -65,13 +65,22 @@ type DenyRecorder interface {
 	RemoveKeyDenials(ctx context.Context, keyID string) error
 }
 
+// DenyQuery holds the claims of a presented token that the denylist checks.
+// The jti and sub are both strings, so naming them keeps a swapped pair from
+// compiling.
+type DenyQuery struct {
+	IssuedAt time.Time
+	JTI      string
+	Subject  string
+}
+
 // DenyChecker answers the per-verify revocation question and prunes the rows
 // that can no longer deny anything.
 type DenyChecker interface {
 	// IsDenied reports whether the token is denylisted at the given instant:
 	// a live jti row denies outright, and a live sub row denies only when
 	// the token's iat is at or before the recorded revoked-at instant.
-	IsDenied(ctx context.Context, jti, sub string, iat, now time.Time) (bool, error)
+	IsDenied(ctx context.Context, query DenyQuery, now time.Time) (bool, error)
 
 	// PruneDenylist deletes denylist and issued-token rows whose expiry has
 	// passed and reports how many went.
@@ -192,7 +201,11 @@ func (a *Authenticator) Verify(ctx context.Context, token string) (*Claims, erro
 		return nil, err
 	}
 
-	denied, err := a.store.IsDenied(ctx, claims.ID, claims.Subject, claimIssuedAt(claims), a.cfg.Now())
+	denied, err := a.store.IsDenied(ctx, DenyQuery{
+		IssuedAt: claimIssuedAt(claims),
+		JTI:      claims.ID,
+		Subject:  claims.Subject,
+	}, a.cfg.Now())
 	if err != nil {
 		return nil, fmt.Errorf("check denylist: %w", err)
 	}

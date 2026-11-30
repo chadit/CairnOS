@@ -8,15 +8,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// advisoryLockKey is the fixed 64-bit key every CairnOS node uses for the
+// AdvisoryLockKey is the fixed 64-bit key every CairnOS node uses for the
 // single-scheduler advisory lock. The value is arbitrary; what matters is
 // that every node agrees on it. Postgres advisory locks share one key space per
 // database, so it also has to miss another application's key. "CRNS" in ASCII
 // keeps it recognizable in pg_locks.
-const advisoryLockKey int64 = 0x43524e53_00000001
+const AdvisoryLockKey int64 = 0x43524e53_00000001
 
 // PostgresCoordinator gates scheduling so exactly one node fires schedules at a
-// time. The node holding the pg_try_advisory_lock on advisoryLockKey
+// time. The node holding the pg_try_advisory_lock on AdvisoryLockKey
 // leads; the rest fire nothing.
 //
 // The lock is connection-scoped, so the coordinator holds a dedicated
@@ -43,18 +43,11 @@ type PostgresCoordinator struct {
 	held bool
 }
 
-// NewPostgresCoordinator builds a coordinator over an existing pool, electing
-// on the default scheduler lock key. The pool is the same one the store uses;
-// the coordinator borrows one connection from it while it is the leader. The
-// caller owns the pool's lifetime; Close here only releases the lock
-// connection, never the pool.
-func NewPostgresCoordinator(pool *pgxpool.Pool) *PostgresCoordinator {
-	return NewPostgresCoordinatorWithKey(pool, advisoryLockKey)
-}
-
-// NewPostgresCoordinatorWithKey builds a coordinator that elects on a caller-
-// chosen advisory-lock key, so a second role (the hive primary) can elect
-// independently of the scheduler leader over the same database.
+// NewPostgresCoordinatorWithKey builds a coordinator over the store's own pool
+// that elects on lockKey: AdvisoryLockKey for the scheduler leader, another key
+// for a role that elects independently, such as the hive primary. It borrows
+// one connection while it leads; Close releases that connection, never the
+// pool, whose lifetime the caller owns.
 func NewPostgresCoordinatorWithKey(pool *pgxpool.Pool, lockKey int64) *PostgresCoordinator {
 	return &PostgresCoordinator{pool: pool, lockKey: lockKey}
 }

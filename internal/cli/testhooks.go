@@ -42,10 +42,20 @@ const (
 // internal/memory/testhelpers.go and its siblings already do elsewhere in
 // this repo.
 
+// ModelServerSettings are the model server's tuning flags: the loopback port,
+// the CPU threads, and the context window in tokens.
+type ModelServerSettings struct {
+	Port        int
+	Threads     int
+	ContextSize int
+}
+
 // NewModelOptions builds a ModelOptions with the fields
 // TestManualStartHintIsRunnable exercises; the rest stay zero-valued.
-func NewModelOptions(dir, model string, port, threads, ctxSize int) *ModelOptions {
-	return &ModelOptions{dir: dir, model: model, port: port, threads: threads, ctxSize: ctxSize}
+func NewModelOptions(dir, model string, server ModelServerSettings) *ModelOptions {
+	return &ModelOptions{
+		dir: dir, model: model, port: server.Port, threads: server.Threads, ctxSize: server.ContextSize,
+	}
 }
 
 // NewDirectPollAwareRunner builds a PollAwareRunner with no poll sources or
@@ -190,5 +200,5 @@ func UpdateInstallBinary(target, staged string) error {
 // ServeChatReadTools exposes the read tools serve hands the chat agent when only
 // the runner registry is present, so a case can pin which runners chat reuses.
 func ServeChatReadTools(registry *runner.Registry) map[string]runner.Runner {
-	return chatReadTools(nil, nil, nil, registry)
+	return chatReadTools(&chatDeps{registry: registry}, nil)
 }

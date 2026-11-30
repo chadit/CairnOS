@@ -90,7 +90,7 @@ func TestDiscordNotifierReportsErrorStatus(t *testing.T) {
 func TestDiscordNotifierRejectsEmptyWebhook(t *testing.T) {
 	t.Parallel()
 
-	notifier := notify.NewDiscordNotifier("")
+	notifier := notify.NewDiscordNotifierOver("", nil)
 
 	err := notifier.Notify(t.Context(), notify.ReauthAlert{Tool: toolCodex})
 	if !errors.Is(err, notify.ErrEmptyWebhook) {

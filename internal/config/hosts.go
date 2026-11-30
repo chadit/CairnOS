@@ -9,7 +9,7 @@ import (
 )
 
 // Host block keys. The parser matches against these and rejects anything else,
-// naming the full path, so a typo'd key fails Load rather than leaving a host
+// naming the full path, so a typo'd key fails LoadWith rather than leaving a host
 // described in a way no job will see.
 const (
 	hostKeyType    = "type"
@@ -274,7 +274,7 @@ func harnessString(entry harnessEntry) (string, error) {
 	return strings.TrimSpace(str), nil
 }
 
-// validateHosts checks every parsed host alongside validateSources in Load.
+// validateHosts checks every parsed host alongside validateSources in LoadWith.
 // Names are walked sorted so the first invalid block is reported reproducibly,
 // and the token map catches two names that would render one variable.
 func validateHosts(hosts map[string]Host) error {

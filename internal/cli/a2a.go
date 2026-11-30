@@ -14,7 +14,6 @@ import (
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/messaging"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/telemetry"
 )
 
 // a2aServeDeps groups the seams attachA2AServe wires the A2A bundle over, so the
@@ -22,7 +21,7 @@ import (
 // paramTypeCombine, varnamelen on a wide signature).
 type a2aServeDeps struct {
 	manager *api.Manager
-	store   store.Store
+	store   store.RunReader
 
 	// core is the shared bridge core a peer's SendMessage runs its turn through.
 	// It is nil when [chat] is off, which is what makes SendMessage answer
@@ -42,21 +41,21 @@ type a2aServeDeps struct {
 // the card banner. It returns the failure exit code and false only when the
 // bundle cannot be built or attached; a disabled A2A mounts nothing and returns
 // true. Kept out of runServe for the same reason attachMCPServe is.
-func (a *App) attachA2AServe(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry, apiCfg *api.Config, deps *a2aServeDeps) (int, bool) {
-	bundle, err := buildA2ABundle(cfg, api.NewWorkflowResolver(deps.workflowsDir, deps.logger), a.envLookup(), deps)
-	if err != nil {
-		return a.failServe(ctx, tel, "a2a", err), false
-	}
-
-	if bundle == nil {
+func (a *App) attachA2AServe(ctx context.Context, mount *serveMount, deps *a2aServeDeps) (int, bool) {
+	if !mount.cfg.A2A.Enabled {
 		return ExitOK, true
 	}
 
-	if err := bundle.Attach(apiCfg); err != nil {
-		return a.failServe(ctx, tel, "a2a", err), false
+	bundle, err := buildA2ABundle(mount.cfg, api.NewWorkflowResolver(deps.workflowsDir, deps.logger), a.envLookup(), deps)
+	if err != nil {
+		return a.failServe(ctx, mount.tel, "a2a", err), false
 	}
 
-	a.printOutf("a2a card published at %s%s\n", "http://"+cfg.API.HTTP, a2aWellKnownPath)
+	if err := bundle.Attach(mount.apiCfg); err != nil {
+		return a.failServe(ctx, mount.tel, "a2a", err), false
+	}
+
+	a.printOutf("a2a card published at %s%s\n", "http://"+mount.cfg.API.HTTP, a2aWellKnownPath)
 
 	return ExitOK, true
 }
@@ -72,16 +71,12 @@ const a2aWellKnownPath = a2a.WellKnownPath
 // buildA2ABundle assembles the A2A surface: it resolves the card signing key
 // (file, then the reused auth EdDSA key, then ephemeral), signs the card over
 // the advertised endpoint and channels, and wires the service over the shared
-// manager, resolver, store, and bridge core. A nil bundle with a nil error
-// means A2A is disabled.
+// manager, resolver, store, and bridge core. The caller checks that A2A is
+// enabled before asking for a bundle.
 func buildA2ABundle(
 	cfg *config.Config, resolver *api.WorkflowResolver, lookup environ.Lookup, deps *a2aServeDeps,
 ) (*a2a.Bundle, error) {
 	logger := deps.logger
-
-	if !cfg.A2A.Enabled {
-		return nil, nil //nolint:nilnil // a nil bundle is the documented "a2a disabled" state, not an error
-	}
 
 	signingKey, origin, err := a2a.ResolveSigningKey(cfg.A2A.CardSigningKeyFile, reusableAuthKey(cfg, lookup), logger)
 	if err != nil {

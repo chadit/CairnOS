@@ -99,7 +99,7 @@ func TestLoadKeysReadsPreviousDuringRotation(t *testing.T) {
 		t.Fatalf("prev sealer: %v", err)
 	}
 
-	keyID, nonce, ciphertext, err := prevSealer.Seal(testWorkspace, testName, 1, testValue)
+	env, err := prevSealer.Seal(testBinding(), testValue)
 	if err != nil {
 		t.Fatalf("seal under prev: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestLoadKeysReadsPreviousDuringRotation(t *testing.T) {
 		t.Fatalf("rotating sealer: %v", err)
 	}
 
-	got, err := ring.Open(testWorkspace, testName, 1, keyID, nonce, ciphertext)
+	got, err := ring.Open(testBinding(), env)
 	if err != nil || got != testValue {
 		t.Fatalf("rotating open = %q, %v; want %q", got, err, testValue)
 	}

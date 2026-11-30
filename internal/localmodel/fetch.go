@@ -179,13 +179,22 @@ func download(ctx context.Context, art *Artifact, dest string, opts FetchOptions
 		return fmt.Errorf("download %s: %w %d", art.Name, ErrUnexpectedStatus, resp.StatusCode)
 	}
 
-	return writeVerified(resp.Body, art, dest, opts.Progress)
+	return verifiedWrite{art: art, dest: dest, progress: opts.Progress}.write(resp.Body)
 }
 
-// writeVerified copies body into a temp file while hashing it, checks the
-// digest, and atomically renames it to dest.
-func writeVerified(body io.Reader, art *Artifact, dest string, progress io.Writer) error {
-	tmp, err := os.CreateTemp(filepath.Dir(dest), filepath.Base(dest)+".part-*")
+// verifiedWrite is one artifact's trip to disk: the artifact its bytes must
+// hash to, the path it installs at, and where percent lines go (nil prints
+// none).
+type verifiedWrite struct {
+	art      *Artifact
+	progress io.Writer
+	dest     string
+}
+
+// write copies body into a temp file while hashing it, checks the digest, and
+// atomically renames it to dest.
+func (w verifiedWrite) write(body io.Reader) error {
+	tmp, err := os.CreateTemp(filepath.Dir(w.dest), filepath.Base(w.dest)+".part-*")
 	if err != nil {
 		return fmt.Errorf("create temp file: %w", err)
 	}
@@ -208,13 +217,13 @@ func writeVerified(body io.Reader, art *Artifact, dest string, progress io.Write
 		}
 	}()
 
-	sum, err := streamHashed(tmp, body, art, progress)
+	sum, err := w.streamHashed(tmp, body)
 	if err != nil {
 		return err
 	}
 
-	if !strings.EqualFold(sum, art.SHA256) {
-		return fmt.Errorf("%w: %s want %s got %s", ErrHashMismatch, art.Name, art.SHA256, sum)
+	if !strings.EqualFold(sum, w.art.SHA256) {
+		return fmt.Errorf("%w: %s want %s got %s", ErrHashMismatch, w.art.Name, w.art.SHA256, sum)
 	}
 
 	if err := tmp.Close(); err != nil {
@@ -225,8 +234,8 @@ func writeVerified(body io.Reader, art *Artifact, dest string, progress io.Write
 		return fmt.Errorf("set permissions on %s: %w", tmpName, err)
 	}
 
-	if err := os.Rename(tmpName, dest); err != nil {
-		return fmt.Errorf("install %s: %w", dest, err)
+	if err := os.Rename(tmpName, w.dest); err != nil {
+		return fmt.Errorf("install %s: %w", w.dest, err)
 	}
 
 	committed = true
@@ -236,16 +245,16 @@ func writeVerified(body io.Reader, art *Artifact, dest string, progress io.Write
 
 // streamHashed copies src into dst while computing the SHA-256 and, when
 // progress is non-nil, emitting percent lines. It returns the lowercase hex sum.
-func streamHashed(dst io.Writer, src io.Reader, art *Artifact, progress io.Writer) (string, error) {
+func (w verifiedWrite) streamHashed(dst io.Writer, src io.Reader) (string, error) {
 	hasher := sha256.New()
 	writers := []io.Writer{dst, hasher}
 
-	if progress != nil && art.Bytes > 0 {
-		writers = append(writers, NewProgressWriter(progress, art.Name, art.Bytes))
+	if w.progress != nil && w.art.Bytes > 0 {
+		writers = append(writers, NewProgressWriter(w.progress, w.art.Name, w.art.Bytes))
 	}
 
 	if _, err := io.Copy(io.MultiWriter(writers...), src); err != nil {
-		return "", fmt.Errorf("stream %s: %w", art.Name, err)
+		return "", fmt.Errorf("stream %s: %w", w.art.Name, err)
 	}
 
 	return hex.EncodeToString(hasher.Sum(nil)), nil

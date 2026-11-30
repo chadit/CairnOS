@@ -3,6 +3,7 @@ package bitwarden_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/bitwarden"
+	"github.com/chadit/CairnOS/internal/bitwarden/bitwardentest"
 	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/environ"
 )
@@ -68,7 +70,7 @@ func newClient(fake fakeBW) *bitwarden.Client {
 		Binary:  fake.binary,
 		Timeout: 20 * time.Second,
 		Env:     environ.Map(map[string]string{"HOME": filepath.Dir(fake.binary)}),
-		Clock:   bitwarden.NewSteppingClock(readyPolls),
+		Clock:   bitwardentest.NewSteppingClock(readyPolls),
 	}
 }
 
@@ -279,6 +281,33 @@ func TestFieldsKeepsTheDecodeErrorForAGarbledList(t *testing.T) {
 	}
 }
 
+// TestFieldsKeepsTheRequestAddressOutOfATransportFailure covers a list call the
+// daemon drops. The searched item name rides in the request's query, and the
+// transport prints the whole address on a failure, so the error must name only
+// the endpoint while the cause stays reachable.
+func TestFieldsKeepsTheRequestAddressOutOfATransportFailure(t *testing.T) {
+	t.Parallel()
+
+	const searchMarker = "search-marker-5d1e"
+
+	fake := stageFakeBW(t, oneItem(), fakeSettings{DropList: true})
+
+	_, err := newClient(fake).Fields(t.Context(), testCredentials(), searchMarker, []string{fieldToken})
+	wantCode(t, err, bitwarden.CodeList)
+
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("errors.Is(err, io.EOF) = false for %v, want the dropped connection in the chain", err)
+	}
+
+	text := err.Error()
+
+	for _, marker := range []string{searchMarker, loopbackIP} {
+		if strings.Contains(text, marker) {
+			t.Fatalf("error %q prints %s from the request address", text, marker)
+		}
+	}
+}
+
 // TestFieldsGivesUpWhenServeNeverAnswers bounds the one step with no natural
 // limit. The fake stays alive on its port and answers nothing, so no amount of
 // waiting gets a reply. A one-poll budget ends each wait on the first miss, so
@@ -289,7 +318,7 @@ func TestFieldsGivesUpWhenServeNeverAnswers(t *testing.T) {
 	fake := stageFakeBW(t, oneItem(), fakeSettings{SilentServes: startAttempts + 1})
 
 	client := newClient(fake)
-	client.Clock = bitwarden.NewSteppingClock(1)
+	client.Clock = bitwardentest.NewSteppingClock(1)
 
 	_, err := client.Fields(t.Context(), testCredentials(), vaultItem, []string{fieldToken})
 	wantCode(t, err, bitwarden.CodeReady)
@@ -328,7 +357,7 @@ func TestFieldsMovesOnFromAPortThatGoesQuiet(t *testing.T) {
 	fake := stageFakeBW(t, oneItem(), fakeSettings{SilentServes: 1})
 
 	client := newClient(fake)
-	client.Clock = bitwarden.NewSteppingClock(silentPolls)
+	client.Clock = bitwardentest.NewSteppingClock(silentPolls)
 
 	values, err := client.Fields(t.Context(), testCredentials(), vaultItem, []string{fieldToken})
 	if err != nil {

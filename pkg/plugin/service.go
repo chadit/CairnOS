@@ -93,27 +93,39 @@ func (s *service) Execute(req *pluginv1.ExecuteRequest, stream grpc.ServerStream
 		return sendEvent(stream, errorEvent(err, s.impl.Name()))
 	}
 
-	result, execErr := s.run(ctx, task, stream)
-	if execErr != nil {
-		return sendEvent(stream, errorEvent(execErr, s.impl.Name()))
-	}
-
-	protoResult, err := resultToProto(&result)
-	if err != nil {
-		return sendEvent(stream, errorEvent(err, s.impl.Name()))
-	}
-
-	return sendEvent(stream, &pluginv1.ExecuteEvent{Event: &pluginv1.ExecuteEvent_Result{Result: protoResult}})
+	return sendEvent(stream, s.run(ctx, task, stream))
 }
 
-// run picks the richer streaming path when the implementation offers it.
-func (s *service) run(ctx context.Context, task *runner.Task, stream grpc.ServerStreamingServer[pluginv1.ExecuteEvent]) (runner.Result, error) {
+// run picks the richer streaming path when the implementation offers it and
+// returns the event that closes the stream. The outcome becomes that event
+// where it arrives, so a plain error's own text is what errorToProto puts on
+// the wire.
+func (s *service) run(ctx context.Context, task *runner.Task, stream grpc.ServerStreamingServer[pluginv1.ExecuteEvent]) *pluginv1.ExecuteEvent {
 	streamer, isStreamer := s.impl.(runner.Streamer)
 	if !isStreamer {
-		return s.impl.Execute(ctx, task) //nolint:wrapcheck // the runner's classified error must reach errorToProto verbatim; wrapping here would bury the class
+		result, err := s.impl.Execute(ctx, task)
+
+		return s.terminalEvent(&result, err)
 	}
 
-	return runStreaming(ctx, task, streamer, stream)
+	result, err := runStreaming(ctx, task, streamer, stream)
+
+	return s.terminalEvent(&result, err)
+}
+
+// terminalEvent renders a finished execution as the stream's last event: the
+// classified error when it failed, otherwise the encoded result.
+func (s *service) terminalEvent(result *runner.Result, err error) *pluginv1.ExecuteEvent {
+	if err != nil {
+		return errorEvent(err, s.impl.Name())
+	}
+
+	protoResult, encodeErr := resultToProto(result)
+	if encodeErr != nil {
+		return errorEvent(encodeErr, s.impl.Name())
+	}
+
+	return &pluginv1.ExecuteEvent{Event: &pluginv1.ExecuteEvent_Result{Result: protoResult}}
 }
 
 // runStreaming pumps the runner's chunk channel onto the gRPC stream from

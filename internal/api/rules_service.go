@@ -68,6 +68,6 @@ func rulesStatus(err error) error {
 	case errors.Is(err, rules.ErrInvalidRule):
 		return errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, err.Error()))
 	default:
-		return canonicalStatus(err)
+		return CanonicalStatus(err)
 	}
 }

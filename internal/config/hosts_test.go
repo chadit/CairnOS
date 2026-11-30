@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/config"
+	"github.com/chadit/CairnOS/internal/environ"
 )
 
 // hostName is the block every fixture declares, and cliClaude the tool inside
@@ -81,7 +82,7 @@ func TestLoadHostParsesBlockAndDefaults(t *testing.T) {
 		"\n[host." + hostName + ".harness.cursor-agent]\n" +
 		"provider = \"cursor\"\n"
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -116,7 +117,7 @@ func TestLoadHostAcceptsAnEmptyToolBlock(t *testing.T) {
 	toml := hostTOML(`type = "agent"`) +
 		"\n[host." + hostName + ".harness.copilot]\n"
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -266,7 +267,7 @@ func TestLoadHostRejectsBadBlocks(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, testCase.toml))
+			_, err := config.LoadWith(writeConfig(t, testCase.toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("load error = %v, want one wrapping ErrInvalidConfig", err)
 			}
@@ -290,7 +291,7 @@ func TestLoadHostTrimsToolValues(t *testing.T) {
 		"path = \"  /opt/bin  \"\n" +
 		"name = \"  claude-agent  \"\n"
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -307,7 +308,7 @@ func TestLoadHostTrimsToolValues(t *testing.T) {
 func TestLoadHostAcceptsAHostWithNoTools(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, hostTOML(`type = "agent"`, `ssh  = "build-box.example.com"`)))
+	cfg, err := config.LoadWith(writeConfig(t, hostTOML(`type = "agent"`, `ssh  = "build-box.example.com"`)), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -327,7 +328,7 @@ func TestLoadHostAcceptsAHostWithNoTools(t *testing.T) {
 func TestLoadWithoutHostsLeavesAnEmptyTable(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, "[telemetry]\nenabled = false\n"))
+	cfg, err := config.LoadWith(writeConfig(t, "[telemetry]\nenabled = false\n"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -354,7 +355,7 @@ func TestLoadHostAcceptsAWrapper(t *testing.T) {
 
 			toml := hostTOML(`type = "worker"`, `ssh = "build-box"`, `wrapper = "`+testCase.path+`"`)
 
-			cfg, err := config.Load(writeConfig(t, toml))
+			cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
@@ -386,7 +387,7 @@ func TestLoadHostRefusesAnUnusableWrapper(t *testing.T) {
 
 			toml := hostTOML(`type = "worker"`, `wrapper = "`+testCase.path+`"`)
 
-			_, err := config.Load(writeConfig(t, toml))
+			_, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("load(%q) = %v, want an invalid config error", testCase.path, err)
 			}
@@ -401,7 +402,7 @@ func TestLoadHostRefusesAnUnusableWrapper(t *testing.T) {
 func TestLoadHostWithoutAWrapperLeavesItEmpty(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, hostTOML(`type = "worker"`)))
+	cfg, err := config.LoadWith(writeConfig(t, hostTOML(`type = "worker"`)), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -420,7 +421,7 @@ func TestLoadHostWrapperAbsolutenessIsPOSIX(t *testing.T) {
 
 	toml := hostTOML(`type = "worker"`, `wrapper = "`+absoluteWrapper+`"`)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}

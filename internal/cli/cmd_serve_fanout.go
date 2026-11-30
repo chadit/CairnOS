@@ -97,12 +97,12 @@ func StartFanout(ctx context.Context, fanout *notify.Fanout) <-chan struct{} {
 // additive and fire-and-forget, and a nil fan-out or a deselected event leaves
 // the wrapper a straight pass-through. engine.OnEvent carries no context, so
 // the emit rides the serve lifetime context and skips once shutdown cancels it.
-func WrapRunFailedFanout(ctx context.Context, dispatch func(engine.Event), fanout *notify.Fanout) func(engine.Event) {
+func WrapRunFailedFanout(ctx context.Context, dispatch func(*engine.Event), fanout *notify.Fanout) func(*engine.Event) {
 	if !fanout.Selects(config.NotifyEventRunFailed) {
 		return dispatch
 	}
 
-	return func(evt engine.Event) {
+	return func(evt *engine.Event) {
 		dispatch(evt)
 
 		if evt.Type != engine.EventRunFinished {
@@ -124,7 +124,7 @@ func WrapRunFailedFanout(ctx context.Context, dispatch func(engine.Event), fanou
 			return
 		}
 
-		fanout.Emit(ctx, config.NotifyEventRunFailed, runFailedLine(&evt))
+		fanout.Emit(ctx, config.NotifyEventRunFailed, runFailedLine(evt))
 	}
 }
 

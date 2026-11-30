@@ -2,6 +2,7 @@ package chat_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/chadit/CairnOS/internal/chat"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/store/sqlite"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -72,7 +72,7 @@ func newSkillToolAgent(t *testing.T, driver *scriptedDriver, source chat.SkillSo
 		Specs:         tools.Specs,
 		Personalities: chat.NewPersonalities(nil, ""),
 		Skills:        source,
-		NewID:         sqlite.NewID,
+		NewID:         store.NewID,
 	})
 }
 
@@ -291,6 +291,27 @@ func TestSkillToolUnknownNamePersistsError(t *testing.T) {
 	}
 }
 
+// TestSkillToolReportsACallerStopAsTheContextError proves a call whose context
+// already ended returns that context's error unclassified, so the chat turn
+// reports the caller's stop as the context's error, not as a skill tool code.
+func TestSkillToolReportsACallerStopAsTheContextError(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	source := &fakeSkillSource{bodies: map[string]string{skillSummarize: "body"}}
+
+	_, err := chat.NewSkillTool(source).Execute(ctx, &runner.Task{Params: map[string]any{argSkillName: skillSummarize}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("execute after cancel = %v, want context.Canceled", err)
+	}
+
+	if _, classified := errors.AsType[*runner.Error](err); classified {
+		t.Fatalf("execute after cancel = %v, want no classified runner error", err)
+	}
+}
+
 // TestNonSkillToolResultTruncates proves a non-skill tool result over the cap
 // still clips, so the skill exemption does not leak to other tools.
 func TestNonSkillToolResultTruncates(t *testing.T) {
@@ -307,7 +328,7 @@ func TestNonSkillToolResultTruncates(t *testing.T) {
 		Driver:        driver,
 		Tools:         map[string]runner.Runner{bigToolName: &bigResultTool{output: strings.Repeat("x", 5000)}},
 		Personalities: chat.NewPersonalities(nil, ""),
-		NewID:         sqlite.NewID,
+		NewID:         store.NewID,
 	})
 	sessionID := newSession(t, agent)
 

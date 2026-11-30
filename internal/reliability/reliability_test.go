@@ -245,6 +245,38 @@ func TestRetryJitterKeepsDelaysWithinCeiling(t *testing.T) {
 	}
 }
 
+// doneContextRounds is how many times the zero-delay case retries a done
+// context. A wait that let the ready timer win half the time would pass all of
+// them with odds of 2^-64.
+const doneContextRounds = 64
+
+// TestRetryZeroDelayOnADoneContextMakesOneAttempt covers a retry table with no
+// delay, whose backoff timer is ready the moment it starts. A context that is
+// already done must still end the retries after the first attempt.
+func TestRetryZeroDelayOnADoneContextMakesOneAttempt(t *testing.T) {
+	t.Parallel()
+
+	failure := runner.NewError(runner.ClassTransient, codeTransient, msgBlip)
+	policy := reliability.Policy{MaxAttempts: 5, Backoff: reliability.BackoffConstant}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for round := range doneContextRounds {
+		call, calls := flakyCall(99, failure)
+
+		_, attempts, err := reliability.Retry(ctx, policy, true, call)
+
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("round %d: err = %v, want context.Canceled", round, err)
+		}
+
+		if attempts != 1 || *calls != 1 {
+			t.Fatalf("round %d: attempts = %d, calls = %d, want 1 each", round, attempts, *calls)
+		}
+	}
+}
+
 func TestRetryCancellationDuringWaitReturnsPromptly(t *testing.T) {
 	t.Parallel()
 

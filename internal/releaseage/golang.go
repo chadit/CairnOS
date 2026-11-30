@@ -361,7 +361,9 @@ func resolve(ctx context.Context, cfg *Config, walks []*walk) error {
 func advanceAll(ctx context.Context, cfg *Config, pending []*walk) (time.Time, error) {
 	fetched := time.Now()
 
-	for _, searching := range pending {
+	var paced progress
+
+	for done, searching := range pending {
 		last, err := searching.advance(ctx, cfg)
 		if err != nil {
 			return time.Time{}, err
@@ -369,6 +371,10 @@ func advanceAll(ctx context.Context, cfg *Config, pending []*walk) (time.Time, e
 
 		if !last.IsZero() {
 			fetched = last
+		}
+
+		if paced.due(done+1 == len(pending)) {
+			cfg.log().Info("reading release dates from the module proxy", "checked", done+1, "total", len(pending))
 		}
 	}
 

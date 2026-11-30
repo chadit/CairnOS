@@ -92,7 +92,7 @@ type GitHub struct {
 func NewGitHub(cfg map[string]any, client *http.Client, lookup environ.Lookup) (*GitHub, error) {
 	baseURL, err := configValue(cfg, cfgKeyBaseURL, defaultGitHubBaseURL)
 	if err != nil {
-		return nil, &configError{runner: GitHubName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, GitHubName, err)
 	}
 
 	return &GitHub{baseURL: strings.TrimSuffix(baseURL, "/"), client: client, env: lookup}, nil
@@ -105,7 +105,7 @@ func GitHubFactory(lookup environ.Lookup) runner.Factory {
 	return func(cfg map[string]any) (runner.Runner, error) {
 		allowPrivate, err := configValue(cfg, cfgKeyAllowPrivateTargets, false)
 		if err != nil {
-			return nil, &configError{runner: GitHubName, err: err}
+			return nil, fmt.Errorf(configFailureFormat, GitHubName, err)
 		}
 
 		return NewGitHub(cfg, safeHTTPClient(GitHubName, defaultGitHubTimeout, allowPrivate), lookup)
@@ -126,7 +126,7 @@ func (*GitHub) Validate(task *runner.Task) error {
 	}
 
 	opText, _ := task.Params[paramOp].(string)
-	if !task.Resolved && containsRefDelimiter(opText) {
+	if !task.Resolved && strings.Contains(opText, refOpen) {
 		return nil
 	}
 
@@ -406,10 +406,7 @@ func (g *GitHub) send(ctx context.Context, method, url string, payload any) ([]b
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxCapturedOutput))
 	if err != nil {
-		return nil, response.StatusCode, &runner.Error{
-			Class: runner.ClassTransient, Code: GitHubName + codeSuffixRead,
-			Message: "read response: " + err.Error(), Cause: err,
-		}
+		return nil, response.StatusCode, classifyBodyRead(ctx, GitHubName, err)
 	}
 
 	return body, response.StatusCode, nil
@@ -460,7 +457,7 @@ func validateGitHubRepo(task *runner.Task) error {
 	}
 
 	repo, _ := task.Params[paramRepo].(string)
-	if !task.Resolved && containsRefDelimiter(repo) {
+	if !task.Resolved && strings.Contains(repo, refOpen) {
 		return nil
 	}
 
@@ -479,7 +476,7 @@ func validateReleaseLimit(task *runner.Task) error {
 		return nil
 	}
 
-	if text, isString := raw.(string); isString && !task.Resolved && containsRefDelimiter(text) {
+	if text, isString := raw.(string); isString && !task.Resolved && strings.Contains(text, refOpen) {
 		return nil
 	}
 
@@ -506,7 +503,7 @@ func validateIssueParams(task *runner.Task) error {
 		return nil
 	}
 
-	if text, isString := raw.(string); isString && !task.Resolved && containsRefDelimiter(text) {
+	if text, isString := raw.(string); isString && !task.Resolved && strings.Contains(text, refOpen) {
 		return nil
 	}
 

@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/store"
 )
 
@@ -30,6 +33,10 @@ const contextDocSuffix = ".md"
 
 // fileRefSigil marks an @-file reference token in a user message.
 const fileRefSigil = '@'
+
+// refusedFileNoteFormat is the single refusal note both out-of-root and
+// missing-file paths take, so the transcript never distinguishes the two.
+const refusedFileNoteFormat = "refused @%s: outside the configured file allowlist"
 
 // Trust posture. Context docs and @-file roots are operator-authored local
 // configuration under the CairnOS home, the same trust class as workflow TOML
@@ -58,8 +65,10 @@ func (t *chatTurn) loadContext(ctx context.Context) error {
 
 	workspace := store.WorkspaceFromContext(ctx)
 	if !validWorkspaceID(workspace) {
-		return errf(CodeBadWorkspace,
-			"request workspace %q is not a valid id (must match ^[A-Za-z0-9_-]+$)", workspace)
+		return &cairnerr.Error{
+			Code:    CodeBadWorkspace,
+			Message: fmt.Sprintf("request workspace %q is not a valid id (must match ^[A-Za-z0-9_-]+$)", workspace),
+		}
 	}
 
 	path := filepath.Join(t.agent.cfg.ContextDir, workspace+contextDocSuffix)
@@ -198,66 +207,113 @@ func fileRefCandidates(message string) []string {
 // otherwise. A missing file and an out-of-root path read the same refusal, so
 // probing for a file outside the roots cannot tell existence from denial.
 func (t *chatTurn) fileRefNote(target string) string {
-	resolved, ok := containedInAny(t.agent.cfg.FileAllowlist, target)
-	if !ok {
-		return refusedFileNote(target)
-	}
-
-	// #nosec G304 -- the path passed the operator-configured allowlist containment check above
-	data, err := os.ReadFile(resolved)
-	if err != nil {
-		return refusedFileNote(target)
-	}
-
-	limit := t.agent.cfg.MaxFileBytes
-	if limit > 0 && len(data) > limit {
-		return fmt.Sprintf("inlined @%s (first %d of %d bytes):\n%s", target, limit, len(data), data[:limit])
-	}
-
-	return fmt.Sprintf("inlined @%s (%d bytes):\n%s", target, len(data), data)
-}
-
-// refusedFileNote is the single refusal note both out-of-root and missing-file
-// paths take, so the transcript never distinguishes the two.
-func refusedFileNote(target string) string {
-	return fmt.Sprintf("refused @%s: outside the configured file allowlist", target)
-}
-
-// containedInAny reports the resolved path of target when at least one
-// allowlist root contains it.
-func containedInAny(roots []string, target string) (string, bool) {
-	for _, root := range roots {
-		if resolved, ok := contained(root, target); ok {
-			return resolved, true
+	// Every root that contains the target gets a try, so with nested roots a
+	// folder the read cannot open does not hide a deeper root that it can, and
+	// the allowlist's order never decides the answer.
+	for _, allowed := range t.agent.cfg.FileAllowlist {
+		rootDir, rel, ok := contained(allowed, target)
+		if !ok {
+			continue
 		}
+
+		data, err := readBelow(rootDir, rel)
+		if err != nil {
+			continue
+		}
+
+		limit := t.agent.cfg.MaxFileBytes
+		if limit > 0 && len(data) > limit {
+			return fmt.Sprintf("inlined @%s (first %d of %d bytes):\n%s", target, limit, len(data), data[:limit])
+		}
+
+		return fmt.Sprintf("inlined @%s (%d bytes):\n%s", target, len(data), data)
 	}
 
-	return "", false
+	return fmt.Sprintf(refusedFileNoteFormat, target)
 }
 
-// contained resolves target against one allowlisted root. Both sides go through
-// Abs then EvalSymlinks, so a symlink inside a root cannot point out of it
-// (macOS /tmp -> /private/tmp normalizes identically). The comparison uses
-// filepath.Rel, so a sibling sharing the root's name prefix (root /data,
-// target /databank/secret) is rejected. Any resolve error, including a missing
-// file, reports not-contained.
-func contained(root, target string) (string, bool) {
+// readBelow reads rel through an os.Root on rootDir. OpenRoot opens rootDir by
+// name, so a swap of it or a parent after the check is followed, but a link
+// swapped in below stays inside it. A file entry is read by name from its
+// folder, since a file cannot be a root.
+func readBelow(rootDir, rel string) ([]byte, error) {
+	if rel == "." {
+		rootDir, rel = filepath.Dir(rootDir), filepath.Base(rootDir)
+	}
+
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("open the allowed folder: %w", err)
+	}
+
+	defer func() { _ = root.Close() }()
+
+	return readChecked(root, rel)
+}
+
+// readChecked reads name only as the regular file the check resolved. Lstat
+// refuses a link or a FIFO already there. The non-blocking open keeps a FIFO
+// swapped in later from hanging the turn, and SameFile refuses whatever the
+// open reached that Lstat did not see. A search-only folder on the way is
+// refused, since walking opens each folder.
+func readChecked(root *os.Root, name string) ([]byte, error) {
+	seen, err := root.Lstat(name)
+	if err != nil {
+		return nil, fmt.Errorf("stat the allowed file: %w", err)
+	}
+
+	if !seen.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", errNotTheAllowedFile, name)
+	}
+
+	// Windows defines O_NONBLOCK, has no FIFO to block on, and ignores the flag.
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the allowed file: %w", err)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat the opened file: %w", err)
+	}
+
+	if !os.SameFile(seen, opened) {
+		return nil, fmt.Errorf("%w: %s changed between stat and open", errNotTheAllowedFile, name)
+	}
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read the allowed file: %w", err)
+	}
+
+	return data, nil
+}
+
+// contained resolves target against an allowlisted root. Both sides go through
+// Abs then EvalSymlinks, so a symlink out of the root is refused and macOS
+// /tmp -> /private/tmp matches. A Windows junction stays unresolved, so the
+// os.Root read refuses it. filepath.Rel rejects a sibling sharing the root's
+// name prefix (/data, /databank). Any resolve error, a missing file included,
+// refuses.
+func contained(root, target string) (string, string, bool) {
 	realRoot, err := filepath.EvalSymlinks(absOf(root))
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 
 	realTarget, err := filepath.EvalSymlinks(absOf(target))
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 
 	rel, err := filepath.Rel(realRoot, realTarget)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", false
+		return "", "", false
 	}
 
-	return realTarget, true
+	return realRoot, rel, true
 }
 
 // absOf returns the absolute form of path, falling back to path itself when the

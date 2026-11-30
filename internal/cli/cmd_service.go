@@ -59,7 +59,7 @@ func (a *App) cmdServiceSetup(ctx context.Context, args []string) int {
 
 	systemFlag := flags.Bool("system", false, "install a machine-wide service (needs root)")
 	dryRunFlag := flags.Bool("dry-run", false, "print the plan without touching anything")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -67,21 +67,21 @@ func (a *App) cmdServiceSetup(ctx context.Context, args []string) int {
 
 	host, err := service.DetectHost()
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
 
 	opts, err := serviceOptions(*systemFlag, *dirFlag, a.envLookup())
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
 
 	plan, err := service.PlanSetup(host, opts)
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -94,7 +94,7 @@ func (a *App) cmdServiceSetup(ctx context.Context, args []string) int {
 
 	notices, err := service.Apply(ctx, &plan, service.ExecCommand)
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -124,7 +124,7 @@ func (a *App) cmdServiceStatus(ctx context.Context, args []string) int {
 
 	host, err := service.DetectHost()
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -175,14 +175,14 @@ func (a *App) cmdServiceUninstall(ctx context.Context, args []string) int {
 
 	host, err := service.DetectHost()
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
 
 	plan, err := service.PlanUninstall(host, *systemFlag)
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -195,7 +195,7 @@ func (a *App) cmdServiceUninstall(ctx context.Context, args []string) int {
 
 	notices, err := service.Apply(ctx, &plan, service.ExecCommand)
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -250,9 +250,4 @@ func executablePath() (string, error) {
 	}
 
 	return resolved, nil
-}
-
-// printCmdErr prefixes one subcommand's failure line.
-func (a *App) printCmdErr(command string, err error) {
-	a.printErrf("%s: %v\n", command, err)
 }

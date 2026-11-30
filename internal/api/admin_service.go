@@ -26,7 +26,7 @@ const DefaultDrainTimeout = 15 * time.Minute
 type adminService struct {
 	cairnosv1.UnimplementedAdminServiceServer
 
-	store    store.Store
+	store    store.RunReader
 	registry *runner.Registry
 	breakers *reliability.BreakerSet
 	manager  *Manager
@@ -38,7 +38,7 @@ type adminService struct {
 // the CLI health command. No auth in any phase.
 func (s *adminService) Health(ctx context.Context, _ *cairnosv1.HealthRequest) (*cairnosv1.HealthResponse, error) {
 	if _, err := s.store.ListRuns(ctx, store.ListFilter{Limit: 1}); err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	return &cairnosv1.HealthResponse{Status: healthOK}, nil
@@ -48,7 +48,7 @@ func (s *adminService) Health(ctx context.Context, _ *cairnosv1.HealthRequest) (
 // already-canceled call from doing the work; the listing itself is local.
 func (s *adminService) ListRunners(ctx context.Context, _ *cairnosv1.ListRunnersRequest) (*cairnosv1.ListRunnersResponse, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	names := s.registry.List()
@@ -68,7 +68,7 @@ func (s *adminService) ListRunners(ctx context.Context, _ *cairnosv1.ListRunners
 // only once their runner has seen traffic.
 func (s *adminService) ResetBreaker(ctx context.Context, req *cairnosv1.ResetBreakerRequest) (*cairnosv1.ResetBreakerResponse, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	if s.breakers == nil {
@@ -97,7 +97,7 @@ func (s *adminService) ResetBreaker(ctx context.Context, req *cairnosv1.ResetBre
 // failing, so a retry is harmless.
 func (s *adminService) RequestRestart(ctx context.Context, req *cairnosv1.RequestRestartRequest) (*cairnosv1.RequestRestartResponse, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	if s.drain == nil {

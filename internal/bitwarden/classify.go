@@ -2,17 +2,9 @@ package bitwarden
 
 import (
 	"errors"
-	"slices"
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
 )
-
-// cliOwnedSteps name the work the CLI does before the vault has any say:
-// starting the daemon, waiting for its listener, and reading stored status. A
-// failure at one of those is the binary's own.
-//
-//nolint:gochecknoglobals // a read-only classification table
-var cliOwnedSteps = []string{CodeStatus, CodeServe, CodeReady}
 
 // Unusable reports whether the CLI binary itself could not do the job, rather
 // than the vault refusing what it was given. A failed login counts as the
@@ -24,16 +16,18 @@ func Unusable(err error) bool {
 		return false
 	}
 
-	if slices.Contains(cliOwnedSteps, wrapped.Code) {
+	switch wrapped.Code {
+	// Starting the daemon, waiting for its listener, and reading stored status
+	// all come before the vault has any say, so a failure at one of those is the
+	// binary's own.
+	case CodeStatus, CodeServe, CodeReady:
 		return true
+	// An unlock the daemon answered with an HTTP status is the vault's verdict on
+	// the master password and reads the same from any build, while one that got
+	// no answer is the transport failing again.
+	case CodeUnlock:
+		return !errors.Is(err, errAnswered)
+	default:
+		return false
 	}
-
-	return wrapped.Code == CodeUnlock && !answered(err)
-}
-
-// answered reports whether the daemon replied with an HTTP status. An unlock it
-// answered is the vault's verdict on the master password and reads the same
-// from any build, while one that got no answer is the transport failing again.
-func answered(err error) bool {
-	return errors.Is(err, errAnswered)
 }

@@ -100,6 +100,18 @@ const (
 	subcmdRotate    = "rotate"
 )
 
+// Top-level command words the dispatch switch matches and the command also
+// carries as its flag set name and error label.
+const (
+	subcmdCost   = "cost"
+	subcmdPrune  = "prune"
+	subcmdHealth = "health"
+	subcmdPause  = "pause"
+	subcmdResume = "resume"
+	subcmdBudget = "budget"
+	subcmdAudit  = "audit"
+)
+
 // Words that ask a dispatcher for its usage text instead of naming a
 // subcommand.
 const (
@@ -248,13 +260,22 @@ func openBackend[S any](ctx context.Context, dir string, lookup environ.Lookup, 
 	return opened, cfg, err
 }
 
-// openAt resolves the home from a --dir value and opens one store family,
-// reporting failures on stderr under label: the shared spine of the
+// storeCommand is one store-backed subcommand invocation: the label its
+// errors carry on stderr, and the --dir value its home resolves from.
+type storeCommand struct {
+	label string
+	dir   string
+}
+
+// openAt resolves the home from cmd's --dir value and opens one store family,
+// reporting failures on stderr under cmd's label: the shared spine of the
 // store-backed subcommands. The ctx check keeps an already-canceled invocation
 // from opening a database it will never use. Methods cannot take type
 // parameters, so the App is an argument.
-func openAt[S any](ctx context.Context, app *App, label, dirFlagValue string, backends storeBackends[S]) (S, config.Config, int, bool) {
+func openAt[S any](ctx context.Context, app *App, cmd storeCommand, backends storeBackends[S]) (S, config.Config, int, bool) {
 	var zero S
+
+	label := cmd.label
 
 	if err := ctx.Err(); err != nil {
 		app.printErrf("%s: %v\n", label, err)
@@ -262,7 +283,7 @@ func openAt[S any](ctx context.Context, app *App, label, dirFlagValue string, ba
 		return zero, config.Config{}, ExitFailure, false
 	}
 
-	dir, err := resolveDir(dirFlagValue, app.envLookup())
+	dir, err := resolveDir(cmd.dir, app.envLookup())
 	if err != nil {
 		app.printErrf("%s: %v\n", label, err)
 
@@ -279,25 +300,76 @@ func openAt[S any](ctx context.Context, app *App, label, dirFlagValue string, ba
 	return opened, cfg, ExitOK, true
 }
 
+// runStores is the opened run database seen as the store roles the commands
+// use. The backend is picked at run time, so both fill every field with the
+// same handle, and the embedded Closer is that handle's Close.
+type runStores struct {
+	io.Closer
+
+	writer      store.RunWriter
+	reader      store.RunReader
+	approvals   store.ApprovalStore
+	steps       store.AgentStepStore
+	suggestions store.SuggestionStore
+	versions    store.WorkflowVersionStore
+	pauses      store.WorkflowPauseStore
+	spend       store.SpendLedger
+	audit       store.AuditLog
+	chat        store.ChatStore
+	bridges     store.BridgeSessionStore
+	threads     store.MessageThreadStore
+	upkeep      store.Maintainer
+}
+
 // runStoreBackends opens the run store: runs, steps, and the governance tables
 // every other family sits beside.
-func runStoreBackends() storeBackends[store.Store] {
-	return storeBackends[store.Store]{
-		postgres: func(ctx context.Context, dsn string) (store.Store, error) {
+func runStoreBackends() storeBackends[*runStores] {
+	return storeBackends[*runStores]{
+		postgres: func(ctx context.Context, dsn string) (*runStores, error) {
 			db, err := postgres.Open(ctx, dsn)
 			if err != nil {
 				return nil, fmt.Errorf("open store: %w", err)
 			}
 
-			return db, nil
+			return &runStores{
+				Closer:      db,
+				writer:      db,
+				reader:      db,
+				approvals:   db,
+				steps:       db,
+				suggestions: db,
+				versions:    db,
+				pauses:      db,
+				spend:       db,
+				audit:       db,
+				chat:        db,
+				bridges:     db,
+				threads:     db,
+				upkeep:      db,
+			}, nil
 		},
-		sqlite: func(path string) (store.Store, error) {
+		sqlite: func(path string) (*runStores, error) {
 			db, err := sqlite.Open(path)
 			if err != nil {
 				return nil, fmt.Errorf("open store: %w", err)
 			}
 
-			return db, nil
+			return &runStores{
+				Closer:      db,
+				writer:      db,
+				reader:      db,
+				approvals:   db,
+				steps:       db,
+				suggestions: db,
+				versions:    db,
+				pauses:      db,
+				spend:       db,
+				audit:       db,
+				chat:        db,
+				bridges:     db,
+				threads:     db,
+				upkeep:      db,
+			}, nil
 		},
 	}
 }
@@ -600,7 +672,7 @@ func newCoordinator(scheds scheduleStore) *scheduler.PostgresCoordinator {
 		return nil
 	}
 
-	return scheduler.NewPostgresCoordinator(pgScheds.Pool())
+	return scheduler.NewPostgresCoordinatorWithKey(pgScheds.Pool(), scheduler.AdvisoryLockKey)
 }
 
 // hiveAdvisoryLockKey is the advisory-lock key the hive primary elects on,
@@ -813,7 +885,7 @@ func execTrust(sources map[string]config.Source) builtins.ExecTrust {
 		}
 	}
 
-	return builtins.ExecTrust{Git: sourcesync.GitCommand, Sources: trusted}
+	return builtins.ExecTrust{Git: sourcesync.GitCommandWith(os.Environ()), Sources: trusted}
 }
 
 // sourceReconciler is serve's workflow discovery for one source by name. A
@@ -829,7 +901,7 @@ func sourceReconciler(
 		}
 
 		tree := discover.Tree{Name: name, Dest: block.Dest, Ref: block.Ref, Globs: block.Workflows}
-		if err := discover.Reconcile(ctx, scheds, sourcesync.GitCommand, tree, logger); err != nil {
+		if err := discover.Reconcile(ctx, scheds, sourcesync.GitCommandWith(os.Environ()), tree, logger); err != nil {
 			logger.Warn("workflow discovery failed", "source", name, "error", err)
 		}
 	}
@@ -842,23 +914,14 @@ func newServeRegistry(
 	ctx context.Context,
 	cfg *config.Config,
 	reconcile builtins.SourceReconciler,
-	env environ.Lookup,
-	mem memory.Store,
-	rulesSvc rules.Service,
-	credLookup builtins.TokenLookup,
-	msgSender builtins.MessageSender,
-	msgThreads builtins.MessageThreads,
-	logger *slog.Logger,
-	runnerTransport http.RoundTripper,
+	deps *registryDeps,
 ) (*runner.Registry, *SourceDirtyNotifier, error) {
 	notifier := NewSourceDirtyNotifier(nil)
 
-	sources := sourcesFor(cfg.Sources)
-	sources.observer = notifier
-	sources.reconcile = reconcile
+	deps.sources.observer = notifier
+	deps.sources.reconcile = reconcile
 
-	registry, err := newRegistry(ctx, cfg.Runners, sources, cfg.Hosts, env, mem,
-		rulesSvc, credLookup, msgSender, msgThreads, logger, runnerTransport)
+	registry, err := newRegistry(ctx, cfg, deps)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -866,38 +929,49 @@ func newServeRegistry(
 	return registry, notifier, nil
 }
 
+// registryDeps carries what newRegistry builds the runners from, beside the
+// config. mem, rulesSvc, credLookup, msgSender, msgThreads, and the source
+// hooks are seams some entry points leave nil: with nil the memory tool is not
+// registered, the message runner refuses, and the source runner only logs.
+type registryDeps struct {
+	env             environ.Lookup
+	mem             memory.Store
+	rulesSvc        rules.Service
+	credLookup      builtins.TokenLookup
+	msgSender       builtins.MessageSender
+	msgThreads      builtins.MessageThreads
+	runnerTransport http.RoundTripper
+	sources         *sourceWiring
+	logger          *slog.Logger
+}
+
+// registryDeps returns the dependencies every entry point shares, with every
+// seam nil, for the caller to fill. logger is the one the runners log through,
+// taken here so an entry point with its own logger cannot forget to set it.
+func (a *App) registryDeps(cfg *config.Config, logger *slog.Logger) *registryDeps {
+	return &registryDeps{
+		env:             a.envLookup(),
+		runnerTransport: a.runnerTransport,
+		sources:         sourcesFor(cfg.Sources),
+		logger:          logger,
+	}
+}
+
 // newRegistry wires every built-in runner, plus one runner under its own name
 // for each [runner.<name>] block whose type selects one (see
 // registerConfiguredRunners). BuildAll hands each factory its block and spawns
 // plugin child processes, so ctx bounds construction.
-//
-// msgSender, msgThreads, and the source hooks are seams only serve fills; with
-// nil the message runner refuses and the source runner only logs.
-func newRegistry(
-	ctx context.Context,
-	runnerCfgs map[string]map[string]any,
-	sources *sourceWiring,
-	hosts map[string]config.Host,
-	env environ.Lookup,
-	mem memory.Store,
-	rulesSvc rules.Service,
-	credLookup builtins.TokenLookup,
-	msgSender builtins.MessageSender,
-	msgThreads builtins.MessageThreads,
-	logger *slog.Logger,
-	runnerTransport http.RoundTripper,
-) (*runner.Registry, error) {
+func newRegistry(ctx context.Context, cfg *config.Config, deps *registryDeps) (*runner.Registry, error) {
 	registry := runner.NewRegistry()
-	hostEnv := hostenv.Render(hosts)
+	hostEnv := hostenv.Render(cfg.Hosts)
 
 	for name, tool := range builtins.CLIDefaults() {
-		if err := registry.Register(name, builtins.CLIFactory(name, tool, hostEnv, os.Environ())); err != nil {
+		if err := registry.Register(name, builtins.CLIFactory(name, tool, builtins.CLIEnv{Hosts: hostEnv, Inherited: os.Environ()})); err != nil {
 			return nil, fmt.Errorf("register %s runner: %w", name, err)
 		}
 	}
 
-	fixed := fixedBuiltins(sources, hosts, hostEnv, env, rulesSvc, credLookup,
-		msgSender, msgThreads, logger, runnerTransport)
+	fixed := fixedBuiltins(cfg.Hosts, hostEnv, deps)
 
 	for _, builtin := range fixed {
 		if err := registry.Register(builtin.name, builtin.factory); err != nil {
@@ -905,18 +979,20 @@ func newRegistry(
 		}
 	}
 
-	if mem != nil {
-		if err := registry.Register(builtins.MemoryName, builtins.MemoryToolFactory(mem)); err != nil {
+	if deps.mem != nil {
+		if err := registry.Register(builtins.MemoryName, builtins.MemoryToolFactory(deps.mem)); err != nil {
 			return nil, fmt.Errorf("register memory tool: %w", err)
 		}
 	}
 
-	deps := configuredRunnerDeps{hostEnv: hostEnv, env: env, credLookup: credLookup, runnerTransport: runnerTransport}
-	if err := registerConfiguredRunners(ctx, registry, runnerCfgs, deps); err != nil {
+	configured := configuredRunnerDeps{
+		hostEnv: hostEnv, env: deps.env, credLookup: deps.credLookup, runnerTransport: deps.runnerTransport,
+	}
+	if err := registerConfiguredRunners(ctx, registry, cfg.Runners, configured); err != nil {
 		return nil, err
 	}
 
-	if err := registry.BuildAll(runnerCfgs); err != nil {
+	if err := registry.BuildAll(cfg.Runners); err != nil {
 		return nil, fmt.Errorf("build runners: %w", err)
 	}
 
@@ -945,18 +1021,9 @@ type builtinRunner struct {
 // fixedBuiltins lists every built-in registered under its own name. One table
 // rather than an if per runner, because the list grows with every built-in and a
 // per-runner branch pushed newRegistry past the complexity ceiling.
-func fixedBuiltins(
-	sources *sourceWiring,
-	hosts map[string]config.Host,
-	hostEnv []string,
-	env environ.Lookup,
-	rulesSvc rules.Service,
-	credLookup builtins.TokenLookup,
-	msgSender builtins.MessageSender,
-	msgThreads builtins.MessageThreads,
-	logger *slog.Logger,
-	runnerTransport http.RoundTripper,
-) []builtinRunner {
+func fixedBuiltins(hosts map[string]config.Host, hostEnv []string, deps *registryDeps) []builtinRunner {
+	env, credLookup, runnerTransport, sources := deps.env, deps.credLookup, deps.runnerTransport, deps.sources
+
 	return []builtinRunner{
 		{name: builtins.MockName, factory: builtins.MockFactory()},
 		{name: builtins.LocalFnName, factory: builtins.LocalFnFactory(map[string]builtins.Func{})},
@@ -964,15 +1031,15 @@ func fixedBuiltins(
 		{name: builtins.WebhookName, factory: builtins.WebhookFactory()},
 		{name: builtins.HTTPName, factory: builtins.HTTPFactoryWithCredentials(credLookup)},
 		{name: builtins.CodeName, factory: builtins.CodeFactory()},
-		{name: builtins.LanguageRulesName, factory: languageRulesFactory(rulesSvc)},
-		{name: builtins.OpenAIName, factory: builtins.OpenAIFactory(env, runnerTransport)},
-		{name: builtins.AnthropicName, factory: builtins.AnthropicFactory(env, runnerTransport)},
+		{name: builtins.LanguageRulesName, factory: languageRulesFactory(deps.rulesSvc)},
+		{name: builtins.OpenAIName, factory: builtins.OpenAIFactoryFor(builtins.OpenAIName, env, runnerTransport)},
+		{name: builtins.AnthropicName, factory: builtins.AnthropicFactoryFor(builtins.AnthropicName, env, runnerTransport)},
 		{name: builtins.GitHubName, factory: builtins.GitHubFactory(env)},
 		{name: builtins.MCPClientName, factory: builtins.MCPClientFactoryWithCredentials(credLookup, runnerTransport)},
 		{name: builtins.SandboxExecName, factory: builtins.SandboxExecFactory()},
 		{name: builtins.ExecName, factory: builtins.ExecFactoryWithHostEnv(hostEnv, os.Environ(), sources.trust)},
-		{name: builtins.MessageName, factory: builtins.MessageFactory(msgSender, msgThreads)},
-		{name: builtins.SourceName, factory: builtins.SourceFactory(sources.specs, sourcesync.GitCommand, logger, sources.observer, sources.reconcile)},
+		{name: builtins.MessageName, factory: builtins.MessageFactory(deps.msgSender, deps.msgThreads)},
+		{name: builtins.SourceName, factory: builtins.SourceFactory(sources.specs, sourcesync.GitCommandWith(os.Environ()), deps.logger, sources.observer, sources.reconcile)},
 		{name: builtins.UsageName, factory: builtins.UsageFactory(usageOptions(hosts, env, nil))},
 	}
 }
@@ -1108,7 +1175,7 @@ func configuredRunnerFactory(ctx context.Context, kind, name string, deps config
 	}
 
 	if tool, isCLI := builtins.CLIDefaults()[kind]; isCLI {
-		return builtins.CLIFactory(name, tool, deps.hostEnv, os.Environ())
+		return builtins.CLIFactory(name, tool, builtins.CLIEnv{Hosts: deps.hostEnv, Inherited: os.Environ()})
 	}
 
 	return nil
@@ -1202,11 +1269,6 @@ func (a *App) closeTelemetry(ctx context.Context, tel *telemetry.Telemetry) {
 	if err := tel.Shutdown(shutdownCtx); err != nil {
 		a.printErrf("telemetry shutdown: %v\n", err)
 	}
-}
-
-// dirFlagOn registers the shared --dir flag on a subcommand's flag set.
-func dirFlagOn(flags *flag.FlagSet) *string {
-	return flags.String(flagDir, "", flagDirUsage)
 }
 
 // parseFlags parses subcommand flags. The returned code only matters when

@@ -41,7 +41,7 @@ const (
 )
 
 // TestHelperPlugin is the plugin process, not a test of its own: it serves the
-// mock runner and passes only when Serve returns cleanly.
+// runner serveHelperRunner picks and passes only when Serve returns cleanly.
 func TestHelperPlugin(t *testing.T) {
 	t.Parallel()
 
@@ -49,7 +49,7 @@ func TestHelperPlugin(t *testing.T) {
 		t.Skip("plugin process for the Serve stop tests")
 	}
 
-	if err := plugin.Serve(builtins.NewMock()); err != nil {
+	if err := serveHelperRunner(); err != nil {
 		t.Fatalf("serve: %v", err)
 	}
 }

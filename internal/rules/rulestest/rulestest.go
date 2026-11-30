@@ -74,11 +74,6 @@ func putRule(t *testing.T, svc rules.Service, rule *rules.Rule) {
 	}
 }
 
-// ruleMap renders a rule set as a key/value map for value comparison.
-func ruleMap(set rules.RuleSet) map[string]string {
-	return set.AsMap()
-}
-
 func testPutAndGetDefaults[S rules.Service](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
@@ -97,7 +92,7 @@ func testPutAndGetDefaults[S rules.Service](t *testing.T, openFn OpenFunc[S]) {
 	}
 
 	want := map[string]string{keyMaxLine: "120", keyErrors: valWrap}
-	if got := ruleMap(set); !reflect.DeepEqual(got, want) {
+	if got := set.AsMap(); !reflect.DeepEqual(got, want) {
 		t.Errorf("defaults = %v, want %v", got, want)
 	}
 }
@@ -129,7 +124,7 @@ func testProjectOverride[S rules.Service](t *testing.T, openFn OpenFunc[S]) {
 		keyErrors:  valWrap,  // language default survives
 		keyNaming:  valSnake, // project-only key lands
 	}
-	if got := ruleMap(set); !reflect.DeepEqual(got, want) {
+	if got := set.AsMap(); !reflect.DeepEqual(got, want) {
 		t.Errorf("merged rules = %v, want %v", got, want)
 	}
 }
@@ -149,7 +144,7 @@ func testMissingProjectFallsBack[S rules.Service](t *testing.T, openFn OpenFunc[
 	}
 
 	want := map[string]string{keyMaxLine: "120"}
-	if got := ruleMap(set); !reflect.DeepEqual(got, want) {
+	if got := set.AsMap(); !reflect.DeepEqual(got, want) {
 		t.Errorf("fallback rules = %v, want defaults %v", got, want)
 	}
 }

@@ -31,40 +31,39 @@ const NotifyDiscordWebhookEnv = "CAIRNOS_NOTIFY_DISCORD_WEBHOOK" // #nosec G101 
 // queueMetricsAdapter forwards the worker's queue metrics to the telemetry
 // recorder, so the work-queue panels (depth, runs, dead-letters, reclaimed
 // leases, oldest age) land on the same Prometheus endpoint the rest of the
-// metrics use. Metric recording is fire-and-forget, so it carries no request
-// context.
+// metrics use.
 type queueMetricsAdapter struct {
 	rec *telemetry.Recorder
 }
 
 // ItemRun records one queued run by outcome.
-func (m *queueMetricsAdapter) ItemRun(ok bool) {
-	m.rec.QueueItemRun(context.Background(), ok)
+func (m *queueMetricsAdapter) ItemRun(ctx context.Context, ok bool) {
+	m.rec.QueueItemRun(ctx, ok)
 }
 
 // ItemDeadLettered records one work item exhausting its deliveries.
-func (m *queueMetricsAdapter) ItemDeadLettered() {
-	m.rec.QueueDeadLettered(context.Background())
+func (m *queueMetricsAdapter) ItemDeadLettered(ctx context.Context) {
+	m.rec.QueueDeadLettered(ctx)
 }
 
 // ItemHeld records one work item parked for re-authentication.
-func (m *queueMetricsAdapter) ItemHeld() {
-	m.rec.QueueHeld(context.Background())
+func (m *queueMetricsAdapter) ItemHeld(ctx context.Context) {
+	m.rec.QueueHeld(ctx)
 }
 
 // ItemResumed records one held work item returned to ready after re-auth.
-func (m *queueMetricsAdapter) ItemResumed() {
-	m.rec.QueueResumed(context.Background())
+func (m *queueMetricsAdapter) ItemResumed(ctx context.Context) {
+	m.rec.QueueResumed(ctx)
 }
 
 // LeaseReclaimed records leases the sweep returned to ready.
-func (m *queueMetricsAdapter) LeaseReclaimed(count int) {
-	m.rec.QueueLeaseReclaimed(context.Background(), count)
+func (m *queueMetricsAdapter) LeaseReclaimed(ctx context.Context, count int) {
+	m.rec.QueueLeaseReclaimed(ctx, count)
 }
 
 // Depth records the queue-depth snapshot.
-func (m *queueMetricsAdapter) Depth(stats scheduler.QueueStats) {
-	m.rec.QueueDepth(context.Background(), stats.Ready, stats.Leased, stats.Held, stats.Dead, stats.OldestReadyAge.Seconds())
+func (m *queueMetricsAdapter) Depth(ctx context.Context, stats scheduler.QueueStats) {
+	m.rec.QueueDepth(ctx, stats)
 }
 
 // triggerPoll marks runs a poll fire enqueues, so run history tells a polled run
@@ -145,15 +144,6 @@ type QueueRunnerAdapter struct {
 	reach *reach.Monitor
 }
 
-// holdForOutage builds the error that tells the worker to hold an item while a
-// required host is down; cause is the run failure when the outage was found
-// after one, nil when the gate stopped the run first. It returns the concrete
-// type on purpose: a constructor never returns nil, so the typed-nil interface
-// trap cannot apply.
-func holdForOutage(workflowName, reason string, cause error) *reach.UnreachableError {
-	return reach.NewUnreachable(workflowName, reason, cause)
-}
-
 // Run decodes the work item and delegates to the inner runner. A failure goes
 // back to the worker for backoff or dead-letter, unless the required host is
 // down: that is an UnreachableError, which the worker holds. The host is
@@ -173,7 +163,7 @@ func (a *QueueRunnerAdapter) Run(ctx context.Context, item *scheduler.WorkItem) 
 	}
 
 	if reason, blocked := a.reach.Blocked(ctx, payload.WorkflowName); blocked {
-		return holdForOutage(payload.WorkflowName, reason, nil)
+		return fmt.Errorf("hold queued workflow: %w", reach.NewUnreachable(payload.WorkflowName, reason, nil))
 	}
 
 	trigger := payload.Trigger
@@ -198,7 +188,7 @@ func (a *QueueRunnerAdapter) Run(ctx context.Context, item *scheduler.WorkItem) 
 	}
 
 	if reason, blocked := a.reach.Check(ctx, payload.WorkflowName); blocked {
-		return holdForOutage(payload.WorkflowName, reason, err)
+		return fmt.Errorf("hold queued workflow: %w", reach.NewUnreachable(payload.WorkflowName, reason, err))
 	}
 
 	return fmt.Errorf("run queued workflow %q: %w", payload.WorkflowName, err)
@@ -241,15 +231,30 @@ func workQueueBackends(scheds scheduleStore) storeBackends[workQueue] {
 	}
 }
 
+// queueWorkerDeps is what newQueueWorker builds a worker from: the queue and
+// the runner each claimed item drives, the [scheduler] config block, and the
+// metrics, fan-out, and reach monitor its holds and dead letters report
+// through. Nil metrics leave the worker unmetered.
+type queueWorkerDeps struct {
+	queue   scheduler.WorkQueue
+	runner  scheduler.QueueRunner
+	metrics scheduler.QueueMetrics
+	cfg     *config.Scheduler
+	fanout  *notify.Fanout
+	monitor *reach.Monitor
+}
+
 // newQueueWorker builds the queue worker from the [scheduler] config block. It
 // wires runner.IsReauth as the hold predicate, so a NeedsReauth failure parks
 // the job for a human rather than dead-lettering it. The fan-out routes
 // held and dead_lettered alerts to Discord when those events are selected; a
 // nil fan-out leaves both callbacks unset.
-func newQueueWorker(queue scheduler.WorkQueue, queueRunner scheduler.QueueRunner, cfg *config.Scheduler, metrics scheduler.QueueMetrics, fanout *notify.Fanout, monitor *reach.Monitor, logger *slog.Logger) *scheduler.Worker {
+func newQueueWorker(deps *queueWorkerDeps, logger *slog.Logger) *scheduler.Worker {
+	cfg, fanout := deps.cfg, deps.fanout
+
 	return scheduler.NewWorker(&scheduler.WorkerConfig{
-		Queue:         queue,
-		Runner:        queueRunner,
+		Queue:         deps.queue,
+		Runner:        deps.runner,
 		Concurrency:   cfg.WorkerConcurrency,
 		Prefetch:      cfg.Prefetch,
 		AckWait:       cfg.AckWait,
@@ -257,12 +262,12 @@ func newQueueWorker(queue scheduler.WorkQueue, queueRunner scheduler.QueueRunner
 		MaxDeliveries: cfg.MaxDeliveries,
 		SweepInterval: cfg.SweepInterval,
 		MaxAge:        cfg.MaxAge,
-		Metrics:       metrics,
+		Metrics:       deps.metrics,
 		Holdable:      Holdable,
 		HoldKey:       HoldKey,
 		OnHold:        SkipReachHolds(NewReauthOnHold(fanout, logger)),
 		OnDeadLetter:  NewDeadLetterFanout(fanout),
-		ResumeProbe:   ResumeProbe(monitor, newReauthResumeProbe(logger)),
+		ResumeProbe:   ResumeProbe(deps.monitor, newReauthResumeProbe(logger)),
 		Logger:        logger,
 	})
 }
@@ -492,11 +497,6 @@ type PollAwareRunner struct {
 	pauses  pollPauseChecker
 	reach   *reach.Monitor
 	logger  *slog.Logger
-}
-
-// newPollAwareRunner wraps inner with poll awareness and the reach gate.
-func newPollAwareRunner(inner scheduler.Runner, queue pollQueue, sources poll.Sources, pauses pollPauseChecker, monitor *reach.Monitor, logger *slog.Logger) *PollAwareRunner {
-	return &PollAwareRunner{inner: inner, queue: queue, sources: sources, pauses: pauses, reach: monitor, logger: logger}
 }
 
 // A workflow whose required host is down is skipped without enqueueing, so an

@@ -101,6 +101,10 @@ type ModelOptions struct {
 	dryRun    bool
 	jsonOut   bool
 	purge     bool
+
+	// upgrade is set by the upgrade subcommand, not a flag: the install then
+	// proves the new server answers before discarding the runtime it replaced.
+	upgrade bool
 }
 
 // cmdModel dispatches the local-model subcommands.
@@ -172,19 +176,21 @@ func (a *App) cmdModelInstall(ctx context.Context, prefix string, args []string,
 
 	installFlags(flags, &opts)
 
+	opts.upgrade = upgrade
+
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
 	if err := validateServerFlags(&opts); err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
 
 	target, err := ResolveModelTarget(&opts, a.envLookup())
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -195,7 +201,7 @@ func (a *App) cmdModelInstall(ctx context.Context, prefix string, args []string,
 		return ExitOK
 	}
 
-	return a.applyInstall(ctx, prefix, target, &opts, upgrade)
+	return a.applyInstall(ctx, prefix, target, &opts)
 }
 
 // ModelTarget is everything an install pass needs that comes from flags and
@@ -300,21 +306,19 @@ func configBlockPlan(home string, port int) string {
 		return localRunnerHeader + " already present in " + path
 	}
 
-	return "append " + localRunnerHeader + " (base_url " + localmodel.BaseURL(port) + ") to " + path
+	return "append " + localRunnerHeader + " (base_url " + fmt.Sprintf(localmodel.BaseURLFormat, port) + ") to " + path
 }
 
 // applyInstall performs the install, writes the config block, and puts the
 // server under supervision.
-func (a *App) applyInstall(
-	ctx context.Context, prefix string, target *ModelTarget, opts *ModelOptions, upgrade bool,
-) int {
+func (a *App) applyInstall(ctx context.Context, prefix string, target *ModelTarget, opts *ModelOptions) int {
 	result, err := localmodel.Install(ctx, &localmodel.InstallOptions{
 		Layout: target.layout,
 		Model:  target.model,
 		Fetch:  localmodel.FetchOptions{Force: opts.force, Offline: opts.offline, Progress: a.stderr},
 	})
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -322,7 +326,7 @@ func (a *App) applyInstall(
 	a.printInstallResult(target, &result)
 
 	if err := a.WriteConfigBlock(target.home, target.model.Name, opts.port); err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -333,7 +337,17 @@ func (a *App) applyInstall(
 		return a.settleRuntime(target, &result, nil)
 	}
 
-	return a.installSidecar(ctx, prefix, target, opts, &result, upgrade)
+	if !a.installSidecar(ctx, prefix, target, opts) {
+		return ExitFailure
+	}
+
+	if !opts.upgrade {
+		a.printOutf("check it: cairnos model status\n")
+
+		return a.settleRuntime(target, &result, nil)
+	}
+
+	return a.settleRuntime(target, &result, a.verifyUpgrade(ctx, opts.port))
 }
 
 // printInstallResult reports what the pass changed, so a re-run that
@@ -354,27 +368,25 @@ func changeWord(installed bool) string {
 	return "already installed"
 }
 
-// installSidecar registers and starts the model server, then, for an upgrade,
-// waits for it to answer before letting go of the runtime it replaced.
-func (a *App) installSidecar(
-	ctx context.Context, prefix string, target *ModelTarget, opts *ModelOptions,
-	result *localmodel.InstallResult, upgrade bool,
-) int {
+// installSidecar registers and starts the model server under the host's
+// supervisor. It reports whether the server is supervised; on false the
+// failure is already printed.
+func (a *App) installSidecar(ctx context.Context, prefix string, target *ModelTarget, opts *ModelOptions) bool {
 	plan, err := sidecarPlan(target, opts)
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 		a.printErrf("%s: the runtime and model are installed; re-run with --%s to skip this step\n",
 			prefix, flagNoService)
 		a.printErrf("%s: start the server yourself with: %s\n", prefix, ManualStartHint(target, opts))
 
-		return ExitFailure
+		return false
 	}
 
 	notices, err := service.Apply(ctx, plan, service.ExecCommand)
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
-		return ExitFailure
+		return false
 	}
 
 	a.printOutf("service: %s\n", plan.Label)
@@ -383,13 +395,7 @@ func (a *App) installSidecar(
 		a.printOutf("%s\n", notice)
 	}
 
-	if !upgrade {
-		a.printOutf("check it: cairnos model status\n")
-
-		return a.settleRuntime(target, result, nil)
-	}
-
-	return a.settleRuntime(target, result, a.verifyUpgrade(ctx, opts.port))
+	return true
 }
 
 // sidecarPlan builds the supervisor plan for the model server on this host.
@@ -418,7 +424,7 @@ func sidecarPlan(target *ModelTarget, opts *ModelOptions) (*service.Plan, error)
 // endpoint. A nil result means the new runtime earned the right to replace the
 // old one.
 func (a *App) verifyUpgrade(ctx context.Context, port int) error {
-	baseURL := localmodel.BaseURL(port)
+	baseURL := fmt.Sprintf(localmodel.BaseURLFormat, port)
 	a.printOutf("waiting for %s to answer\n", baseURL)
 
 	if err := localmodel.WaitHealthy(ctx, nil, baseURL, upgradeProbeBudget); err != nil {
@@ -487,7 +493,7 @@ func (a *App) WriteConfigBlock(home, modelName string, port int) error {
 		return fmt.Errorf("create %s: %w", home, err)
 	}
 
-	block := fmt.Sprintf(localRunnerBlock, modelName, localmodel.BaseURL(port))
+	block := fmt.Sprintf(localRunnerBlock, modelName, fmt.Sprintf(localmodel.BaseURLFormat, port))
 
 	if err := appendToFile(path, block); err != nil {
 		return err
@@ -558,7 +564,7 @@ func (a *App) cmdModelCheck(ctx context.Context, args []string) int {
 
 	report, err := localmodel.Check(ctx, localmodel.NewUpstream(localmodel.UpstreamOptions{}))
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -573,7 +579,7 @@ func (a *App) cmdModelCheck(ctx context.Context, args []string) int {
 
 	encoded, err := report.JSON()
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -621,14 +627,14 @@ func (a *App) cmdModelStatus(ctx context.Context, args []string) int {
 
 	target, err := ResolveModelTarget(&opts, a.envLookup())
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
 
 	status, err := collectStatus(ctx, target, &opts, a.modelProbeClient())
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", prefix, err)
 
 		return ExitFailure
 	}
@@ -651,7 +657,7 @@ func collectStatus(ctx context.Context, target *ModelTarget, opts *ModelOptions,
 		return nil, fmt.Errorf("read the install record: %w", err)
 	}
 
-	endpoint := localmodel.BaseURL(opts.port)
+	endpoint := fmt.Sprintf(localmodel.BaseURLFormat, opts.port)
 	status := &modelStatus{
 		Runtime: statusComponent{
 			Installed: installedRuntimeText(&manifest),
@@ -718,7 +724,7 @@ func (a *App) printStatus(prefix string, status *modelStatus, asJSON bool) int {
 	if asJSON {
 		raw, err := json.MarshalIndent(status, "", "  ")
 		if err != nil {
-			a.printCmdErr(prefix, err)
+			a.printErrf("%s: %v\n", prefix, err)
 
 			return ExitFailure
 		}
@@ -766,12 +772,13 @@ func answerWord(answers bool) string {
 	return "(not answering)"
 }
 
+// modelUninstallPrefix labels the uninstall command's flag set and errors.
+const modelUninstallPrefix = "model uninstall"
+
 // cmdModelUninstall stops and deregisters the sidecar, keeping the downloads
 // unless --purge asks for the disk space back.
 func (a *App) cmdModelUninstall(ctx context.Context, args []string) int {
-	const prefix = "model uninstall"
-
-	flags := flag.NewFlagSet(prefix, flag.ContinueOnError)
+	flags := flag.NewFlagSet(modelUninstallPrefix, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
 	var opts ModelOptions
@@ -786,14 +793,14 @@ func (a *App) cmdModelUninstall(ctx context.Context, args []string) int {
 
 	home, err := resolveDir(opts.dir, a.envLookup())
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", modelUninstallPrefix, err)
 
 		return ExitFailure
 	}
 
 	plan, err := uninstallPlan()
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", modelUninstallPrefix, err)
 
 		return ExitFailure
 	}
@@ -805,7 +812,7 @@ func (a *App) cmdModelUninstall(ctx context.Context, args []string) int {
 		return ExitOK
 	}
 
-	return a.applyUninstall(ctx, prefix, plan, home, opts.purge)
+	return a.applyUninstall(ctx, plan, home, opts.purge)
 }
 
 // uninstallPlan builds the sidecar removal plan for this host.
@@ -834,10 +841,10 @@ func purgePlan(home string, purge bool) string {
 }
 
 // applyUninstall removes the service and, with --purge, the downloads.
-func (a *App) applyUninstall(ctx context.Context, prefix string, plan *service.Plan, home string, purge bool) int {
+func (a *App) applyUninstall(ctx context.Context, plan *service.Plan, home string, purge bool) int {
 	notices, err := service.Apply(ctx, plan, service.ExecCommand)
 	if err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", modelUninstallPrefix, err)
 
 		return ExitFailure
 	}
@@ -857,7 +864,7 @@ func (a *App) applyUninstall(ctx context.Context, prefix string, plan *service.P
 	}
 
 	if err := layout.Purge(); err != nil {
-		a.printCmdErr(prefix, err)
+		a.printErrf("%s: %v\n", modelUninstallPrefix, err)
 
 		return ExitFailure
 	}

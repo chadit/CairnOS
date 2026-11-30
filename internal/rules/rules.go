@@ -62,11 +62,10 @@ type RuleSet struct {
 }
 
 // Merge applies project overrides over language defaults and returns the
-// merged, sorted rule set. Both backends share it after reading their two rule
-// slices. A project rule whose Key already appears among the defaults replaces
-// that default; a new Key adds. The result carries the language both slices
-// came from and the project that supplied the overrides.
-func Merge(language, project string, defaults, overrides []Rule) RuleSet {
+// merged rules sorted by key. Both backends share it after reading their two
+// rule slices. A project rule whose Key already appears among the defaults
+// replaces that default; a new Key adds.
+func Merge(defaults, overrides []Rule) []Rule {
 	merged := make(map[string]Rule, len(defaults)+len(overrides))
 
 	for _, rule := range defaults {
@@ -77,7 +76,7 @@ func Merge(language, project string, defaults, overrides []Rule) RuleSet {
 		merged[rule.Key] = rule
 	}
 
-	return RuleSet{Language: language, Project: project, Rules: sortedRules(merged)}
+	return sortedRules(merged)
 }
 
 // sortedRules flattens a key-to-rule map into a slice sorted by key, so the

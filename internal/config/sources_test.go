@@ -3,6 +3,7 @@ package config_test
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +25,19 @@ const wantWorkflowsArray = "source.automation.workflows must be an array of stri
 // slash, the two spellings that leave an empty element.
 const wantGlobSlashes = "must not contain an empty element or end in a slash"
 
+// pathKey and pathExtKey are the variables a binary search on PATH reads.
+const (
+	pathKey    = "PATH"
+	pathExtKey = "PATHEXT"
+)
+
+// hostPath answers only the process's PATH and PATHEXT, which Windows needs to
+// resolve git.exe, so a case that needs the real git binary still ignores any
+// CAIRNOS_* variable the developer's shell exports.
+func hostPath() environ.Lookup {
+	return environ.Map(map[string]string{pathKey: os.Getenv(pathKey), pathExtKey: os.Getenv(pathExtKey)})
+}
+
 // sourceTOML builds one [source.automation] block from the lines a case
 // wants, so each test states only the keys it is about.
 func sourceTOML(lines ...string) string {
@@ -39,7 +53,7 @@ func TestLoadSourceParsesBlock(t *testing.T) {
 		`ref  = "v1.4.2"`,
 	)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), hostPath())
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -70,7 +84,7 @@ func TestLoadSourceDefaultsRef(t *testing.T) {
 		`dest = "/opt/src/automation"`,
 	)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), hostPath())
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -90,7 +104,7 @@ func TestLoadSourceDefaultsDirtyReset(t *testing.T) {
 		`dest = "/opt/src/automation"`,
 	)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), hostPath())
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -109,7 +123,7 @@ func TestLoadSourceAcceptsDirtyResetFalse(t *testing.T) {
 		`dirty_reset = false`,
 	)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), hostPath())
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -129,7 +143,7 @@ func TestLoadSourceParsesDiscoveryKeys(t *testing.T) {
 		`trusted   = true`,
 	)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), hostPath())
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -156,7 +170,7 @@ func TestLoadSourceLeavesDiscoveryOffByDefault(t *testing.T) {
 		`dest = "/opt/src/automation"`,
 	)
 
-	cfg, err := config.Load(writeConfig(t, toml))
+	cfg, err := config.LoadWith(writeConfig(t, toml), hostPath())
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -360,7 +374,7 @@ func TestLoadSourceRejectsBadBlocks(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, testCase.toml))
+			_, err := config.LoadWith(writeConfig(t, testCase.toml), hostPath())
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("load error = %v, want one wrapping ErrInvalidConfig", err)
 			}
@@ -373,17 +387,17 @@ func TestLoadSourceRejectsBadBlocks(t *testing.T) {
 	}
 }
 
-// TestLoadSourceRequiresGitOnPath proves the git check against an empty PATH: a host with
-// no git binary fails config load with an error naming it, instead of clearing
-// startup and failing on the first sync.
 // emptyPath answers a PATH with nothing on it, which is how these cases stage a
 // host that has no binary to find without rewriting the process environment.
 func emptyPath(t *testing.T) environ.Lookup {
 	t.Helper()
 
-	return environ.Map(map[string]string{"PATH": t.TempDir()})
+	return environ.Map(map[string]string{pathKey: t.TempDir()})
 }
 
+// TestLoadSourceRequiresGitOnPath proves the git check against an empty PATH: a host with
+// no git binary fails config load with an error naming it, instead of clearing
+// startup and failing on the first sync.
 func TestLoadSourceRequiresGitOnPath(t *testing.T) {
 	t.Parallel()
 
@@ -397,9 +411,12 @@ func TestLoadSourceRequiresGitOnPath(t *testing.T) {
 		t.Fatalf("load error = %v, want one wrapping ErrInvalidConfig", err)
 	}
 
-	message := err.Error()
-	if !strings.Contains(message, "git") {
-		t.Fatalf("load error %q does not name the missing binary", message)
+	if !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("load error = %v, want one wrapping exec.ErrNotFound", err)
+	}
+
+	if missing, isExec := errors.AsType[*exec.Error](err); !isExec || missing.Name != "git" {
+		t.Fatalf("load error = %v, want an *exec.Error naming git", err)
 	}
 }
 
@@ -415,10 +432,8 @@ func TestLoadWithoutSourcesSkipsGitProbe(t *testing.T) {
 }
 
 // TestLoadSourceRejectsDestInsideCairnOSDir proves the home guard against the
-// directory Load actually derives, the config file's own, rather than a literal
-// path a fixture could drift from.
-// TestLoadSourceRejectsDestInsideCairnOSDir writes the config into home itself,
-// since Load derives the off-limits directory from the config file's own path.
+// directory LoadWith actually derives, the config file's own, rather than a literal
+// path a fixture could drift from, so it writes the config into home itself.
 func TestLoadSourceRejectsDestInsideCairnOSDir(t *testing.T) {
 	t.Parallel()
 
@@ -435,7 +450,7 @@ func TestLoadSourceRejectsDestInsideCairnOSDir(t *testing.T) {
 			t.Fatalf("write config: %v", err)
 		}
 
-		_, err := config.Load(path)
+		_, err := config.LoadWith(path, hostPath())
 		if !errors.Is(err, config.ErrInvalidConfig) {
 			t.Fatalf("dest %q loaded with error %v, want one wrapping ErrInvalidConfig", dest, err)
 		}

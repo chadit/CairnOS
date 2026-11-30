@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -44,5 +45,9 @@ func (r *SkipOverlapping) Fire(ctx context.Context, sched *Schedule) error {
 		return nil
 	}
 
-	return r.inner.Fire(ctx, sched) //nolint:wrapcheck // the caller prefixes the schedule it fired
+	if err := r.inner.Fire(ctx, sched); err != nil {
+		return fmt.Errorf("fire workflow %s: %w", sched.WorkflowName, err)
+	}
+
+	return nil
 }

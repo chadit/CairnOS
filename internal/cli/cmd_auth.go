@@ -43,7 +43,7 @@ func (a *App) cmdAuthRevoke(ctx context.Context, args []string) int {
 
 	jtiFlag := flags.String("jti", "", "token id (jti claim) to denylist")
 	keyFlag := flags.String("key", "", "access key id whose live tokens to denylist")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -55,14 +55,14 @@ func (a *App) cmdAuthRevoke(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	authStore, cfg, code, proceed := openAt(ctx, a, "auth revoke", *dirFlag, authBackends())
+	authStore, cfg, code, proceed := openAt(ctx, a, storeCommand{label: "auth revoke", dir: *dirFlag}, authBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(authStore)
 
 	now := time.Now()
-	until := now.Add(revokeWindow(cfg.Auth.AccessTokenTTL))
+	until := now.Add(max(cfg.Auth.AccessTokenTTL, revokeCeiling))
 
 	if *jtiFlag != "" {
 		if err := authStore.DenyToken(ctx, *jtiFlag, until); err != nil {
@@ -91,12 +91,7 @@ func (a *App) cmdAuthRevoke(ctx context.Context, args []string) int {
 
 // revokeCeiling caps the CLI deny window for tokens whose exp this command
 // cannot look up: long enough that a shortened access_token_ttl cannot
-// resurrect a still-live token, and bounded so the row prunes.
+// resurrect a still-live token, and bounded so the row prunes. Callers take
+// the larger of it and the configured TTL, the authenticator's own fallback,
+// so the CLI and the served Revoke RPC agree.
 const revokeCeiling = 24 * time.Hour
-
-// revokeWindow is the CLI's deny-window bound: the larger of the configured
-// TTL and the 24-hour ceiling, mirroring the authenticator's own fallback so
-// the CLI and the served Revoke RPC agree.
-func revokeWindow(ttl time.Duration) time.Duration {
-	return max(ttl, revokeCeiling)
-}

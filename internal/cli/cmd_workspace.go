@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"flag"
+	"text/tabwriter"
 
 	"github.com/chadit/CairnOS/internal/tenancy"
 )
@@ -45,7 +46,7 @@ func (a *App) cmdWorkspaceCreate(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("workspace create", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -58,7 +59,7 @@ func (a *App) cmdWorkspaceCreate(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	tenants, _, code, proceed := openAt(ctx, a, "workspace create", *dirFlag, tenancyBackends())
+	tenants, _, code, proceed := openAt(ctx, a, storeCommand{label: "workspace create", dir: *dirFlag}, tenancyBackends())
 	if !proceed {
 		return code
 	}
@@ -81,13 +82,13 @@ func (a *App) cmdWorkspaceList(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("workspace list", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	tenants, _, code, proceed := openAt(ctx, a, "workspace list", *dirFlag, tenancyBackends())
+	tenants, _, code, proceed := openAt(ctx, a, storeCommand{label: "workspace list", dir: *dirFlag}, tenancyBackends())
 	if !proceed {
 		return code
 	}
@@ -106,7 +107,7 @@ func (a *App) cmdWorkspaceList(ctx context.Context, args []string) int {
 		return ExitOK
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ID\tNAME\tCREATED\n")
 
@@ -125,7 +126,7 @@ func (a *App) cmdWorkspaceAddMember(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("workspace add-member", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	positionals, code, proceed := parseThreePositionals(flags, args)
 	if !proceed {
@@ -145,7 +146,7 @@ func (a *App) cmdWorkspaceAddMember(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	tenants, _, code, proceed := openAt(ctx, a, "workspace add-member", *dirFlag, tenancyBackends())
+	tenants, _, code, proceed := openAt(ctx, a, storeCommand{label: "workspace add-member", dir: *dirFlag}, tenancyBackends())
 	if !proceed {
 		return code
 	}
@@ -171,7 +172,7 @@ func (a *App) cmdWorkspaceMembers(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("workspace members", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	workspaceID, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -184,7 +185,7 @@ func (a *App) cmdWorkspaceMembers(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	tenants, _, code, proceed := openAt(ctx, a, "workspace members", *dirFlag, tenancyBackends())
+	tenants, _, code, proceed := openAt(ctx, a, storeCommand{label: "workspace members", dir: *dirFlag}, tenancyBackends())
 	if !proceed {
 		return code
 	}
@@ -203,7 +204,7 @@ func (a *App) cmdWorkspaceMembers(ctx context.Context, args []string) int {
 		return ExitOK
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "SUBJECT\tROLE\tADDED\n")
 

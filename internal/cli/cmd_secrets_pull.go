@@ -41,7 +41,7 @@ func (a *App) cmdSecretsPull(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet(label, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 	dryRun := flags.Bool("dry-run", false, "resolve everything and report, without writing the file")
 	system := flags.Bool("system", false,
 		"write where a system-mode unit reads, under /etc/cairnos rather than the home")
@@ -205,7 +205,7 @@ func (a *App) pullBitwarden(
 		return ExitFailure
 	}
 
-	return a.renderEnvFile(label, target, values, opts.dryRun)
+	return a.renderEnvFile(label, envFile{path: target, values: values}, opts.dryRun)
 }
 
 // authHint names the command that creates the credentials file when the pull
@@ -236,7 +236,7 @@ func (a *App) warnMissingImplied(label string, cfg *config.Config, values map[st
 	}
 
 	a.printErrf("%s: warning: this config expects %s, which the item does not carry\n",
-		label, joinNames(missing))
+		label, strings.Join(missing, " "))
 
 	if mattermostOverrideApplies(cfg, values) {
 		a.printErrf("%s: an identity can take its token from "+
@@ -261,35 +261,42 @@ func (o pullOptions) resolve(configured, fallback string) (string, error) {
 	return filepath.Join(service.EnvDir(o.dir, o.system), fallback), nil
 }
 
+// envFile is a rendered environment file: where it goes and the variables it
+// holds.
+type envFile struct {
+	values map[string]string
+	path   string
+}
+
 // renderEnvFile writes the file and reports what went into it. Only variable
 // names and the path are printed: this runs in a deploy log that is not treated
 // as secret.
-func (a *App) renderEnvFile(label, path string, values map[string]string, dryRun bool) int {
-	names := sortedKeys(values)
+func (a *App) renderEnvFile(label string, file envFile, dryRun bool) int {
+	names := sortedKeys(file.values)
 
-	if err := checkRenderable(names, values); err != nil {
+	if err := checkRenderable(names, file.values); err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
 		return ExitFailure
 	}
 
-	rendered := renderEnv(names, values)
+	rendered := renderEnv(names, file.values)
 
 	if dryRun {
 		a.printOutf("%s: would write %s (%d variables): %s\n",
-			label, path, len(names), strings.Join(names, " "))
+			label, file.path, len(names), strings.Join(names, " "))
 
 		return ExitOK
 	}
 
-	if err := a.writeFileAtomic(path, rendered, envFilePerm); err != nil {
+	if err := a.writeFileAtomic(file.path, rendered, envFilePerm); err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
 		return ExitFailure
 	}
 
 	a.printOutf("%s: wrote %s (%d variables): %s\n",
-		label, path, len(names), strings.Join(names, " "))
+		label, file.path, len(names), strings.Join(names, " "))
 
 	return ExitOK
 }
@@ -318,7 +325,7 @@ func checkRenderable(names []string, values map[string]string) error {
 	var offenders []string
 
 	for _, name := range names {
-		if hasLineBreak(values[name]) {
+		if strings.ContainsAny(values[name], lineBreaks) {
 			offenders = append(offenders, name)
 		}
 	}
@@ -330,11 +337,10 @@ func checkRenderable(names []string, values map[string]string) error {
 	return fmt.Errorf("%w: %s", errValueHasNewline, strings.Join(offenders, ", "))
 }
 
-// hasLineBreak reports a value a line-based file cannot carry: the reader would
-// end the assignment at the break and read the rest as a line of its own.
-func hasLineBreak(value string) bool {
-	return strings.ContainsAny(value, "\n\r")
-}
+// lineBreaks are the characters that end a line. A line-based file cannot
+// carry a value holding one, because the reader would end the assignment at the
+// break and read the rest as a line of its own.
+const lineBreaks = "\r\n"
 
 // sortedKeys lists the mapping's variable names in order.
 func sortedKeys(fields map[string]string) []string {

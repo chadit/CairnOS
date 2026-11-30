@@ -71,7 +71,7 @@ func writeConfig(t *testing.T, content string) string {
 func TestLoadMissingFileServesDefaults(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.toml"))
+	cfg, err := config.LoadWith(filepath.Join(t.TempDir(), "absent.toml"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestLoadMissingFileServesDefaults(t *testing.T) {
 func TestLoadOverlaysFileOnDefaults(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, fileTOML))
+	cfg, err := config.LoadWith(writeConfig(t, fileTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -182,7 +182,7 @@ embedding_model = "text-embedding-3-small"
 equivalence_threshold = 0.92
 `
 
-	cfg, err := config.Load(writeConfig(t, tuningTOML))
+	cfg, err := config.LoadWith(writeConfig(t, tuningTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -207,7 +207,7 @@ codex = ["qwen", "omp"]
 qwen = ["omp"]
 `
 
-	cfg, err := config.Load(writeConfig(t, fallbackTOML))
+	cfg, err := config.LoadWith(writeConfig(t, fallbackTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -224,7 +224,7 @@ qwen = ["omp"]
 func TestLoadEngineFallbackDefaultsEmpty(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.toml"))
+	cfg, err := config.LoadWith(filepath.Join(t.TempDir(), "absent.toml"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestLoadEngineFallbackDefaultsEmpty(t *testing.T) {
 func TestLoadTuningEmbeddingDefaultsOff(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.toml"))
+	cfg, err := config.LoadWith(filepath.Join(t.TempDir(), "absent.toml"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -282,7 +282,7 @@ equivalence_threshold = 0.90
 func TestLoadAuthDefaultsAreSecure(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.toml"))
+	cfg, err := config.LoadWith(filepath.Join(t.TempDir(), "absent.toml"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -324,7 +324,7 @@ stream_recheck = "5s"
 clock_skew = "45s"
 `
 
-	cfg, err := config.Load(writeConfig(t, authTOML))
+	cfg, err := config.LoadWith(writeConfig(t, authTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -383,7 +383,7 @@ func TestLoadRejectsInvalidAuthWhenEnabled(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, tt.toml))
+			_, err := config.LoadWith(writeConfig(t, tt.toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("error = %v, want ErrInvalidConfig", err)
 			}
@@ -399,7 +399,7 @@ func TestLoadSkipsAuthValidationWhenDisabled(t *testing.T) {
 
 	disabled := "[auth]\nenabled = false\nissuer = \"\"\nsigning_algorithm = \"nonsense\""
 
-	if _, err := config.Load(writeConfig(t, disabled)); err != nil {
+	if _, err := config.LoadWith(writeConfig(t, disabled), environ.Map(nil)); err != nil {
 		t.Fatalf("auth-off config with a bad auth block should load: %v", err)
 	}
 }
@@ -422,7 +422,7 @@ serve_without_auth_on_network = true
 tls_terminated = true
 `
 
-	cfg, err := config.Load(writeConfig(t, authTOML))
+	cfg, err := config.LoadWith(writeConfig(t, authTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -457,7 +457,7 @@ key_file = "/tls/key.pem"
 client_ca_file = "/tls/ca.pem"
 `
 
-	cfg, err := config.Load(writeConfig(t, a2aTOML))
+	cfg, err := config.LoadWith(writeConfig(t, a2aTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -497,7 +497,7 @@ prev_key_ref = "hive_prev_key"
 categories = ["job-search"]
 `
 
-	cfg, err := config.Load(writeConfig(t, hiveTOML))
+	cfg, err := config.LoadWith(writeConfig(t, hiveTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -582,7 +582,7 @@ registry_url = "https://registry.example/v0"
 advertise_url = "https://node.example/mcp"
 `
 
-	cfg, err := config.Load(writeConfig(t, mcpTOML))
+	cfg, err := config.LoadWith(writeConfig(t, mcpTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -646,7 +646,7 @@ prefetch = 32
 sweep_interval = "45s"
 `
 
-	cfg, err := config.Load(writeConfig(t, schedTOML))
+	cfg, err := config.LoadWith(writeConfig(t, schedTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -745,7 +745,7 @@ func TestLoadChatOpenAICompat(t *testing.T) {
 	t.Run("toml_parse", func(t *testing.T) {
 		t.Parallel()
 
-		cfg, err := config.Load(writeConfig(t, "[chat]\nenabled = true\nopenai_compat = true"))
+		cfg, err := config.LoadWith(writeConfig(t, "[chat]\nenabled = true\nopenai_compat = true"), environ.Map(nil))
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
@@ -806,7 +806,7 @@ test_wait       = "10s"
 signature_skew  = "2m"
 `
 
-	cfg, err := config.Load(writeConfig(t, webhookTOML))
+	cfg, err := config.LoadWith(writeConfig(t, webhookTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -904,7 +904,7 @@ min_observations = 9
 auto_apply_enabled = true
 `
 
-	cfg, err := config.Load(writeConfig(t, hiveTOML))
+	cfg, err := config.LoadWith(writeConfig(t, hiveTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -996,7 +996,7 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, tt.toml))
+			_, err := config.LoadWith(writeConfig(t, tt.toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("error = %v, want ErrInvalidConfig", err)
 			}
@@ -1020,7 +1020,7 @@ func TestLoadRejectsBadEnvValue(t *testing.T) {
 func TestLoadChatFileRefsDefaults(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.toml"))
+	cfg, err := config.LoadWith(filepath.Join(t.TempDir(), "absent.toml"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -1044,7 +1044,7 @@ file_allowlist = ["/data/docs", "/data/runbooks"]
 max_file_bytes = 4096
 `
 
-	cfg, err := config.Load(writeConfig(t, chatTOML))
+	cfg, err := config.LoadWith(writeConfig(t, chatTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -1090,7 +1090,7 @@ max_file_bytes = 4096
 func TestLoadSecretsBackendDefaultsToEnv(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.toml"))
+	cfg, err := config.LoadWith(filepath.Join(t.TempDir(), "absent.toml"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -1103,7 +1103,7 @@ func TestLoadSecretsBackendDefaultsToEnv(t *testing.T) {
 func TestLoadSecretsBackendFromFile(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t, "[secrets]\nbackend = \"store\"\n"))
+	cfg, err := config.LoadWith(writeConfig(t, "[secrets]\nbackend = \"store\"\n"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -1135,7 +1135,7 @@ func TestLoadSecretsBackendEnvOverridesFile(t *testing.T) {
 func TestLoadSecretsBackendRejectsUnknown(t *testing.T) {
 	t.Parallel()
 
-	_, err := config.Load(writeConfig(t, "[secrets]\nbackend = \"vault\"\n"))
+	_, err := config.LoadWith(writeConfig(t, "[secrets]\nbackend = \"vault\"\n"), environ.Map(nil))
 	if !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("unknown secrets.backend error = %v, want ErrInvalidConfig", err)
 	}
@@ -1147,8 +1147,8 @@ func TestLoadSecretsBackendRejectsUnknown(t *testing.T) {
 func TestLoadNotifyAcceptsSourceDirty(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t,
-		"[notify.discord]\nevents = [\"run_failed\", \"source_dirty\"]\n"))
+	cfg, err := config.LoadWith(writeConfig(t,
+		"[notify.discord]\nevents = [\"run_failed\", \"source_dirty\"]\n"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -1162,7 +1162,7 @@ func TestLoadNotifyAcceptsSourceDirty(t *testing.T) {
 func TestLoadNotifyRejectsUnknownEvent(t *testing.T) {
 	t.Parallel()
 
-	_, err := config.Load(writeConfig(t, "[notify.discord]\nevents = [\"source_dirtied\"]\n"))
+	_, err := config.LoadWith(writeConfig(t, "[notify.discord]\nevents = [\"source_dirtied\"]\n"), environ.Map(nil))
 	if !errors.Is(err, config.ErrInvalidConfig) {
 		t.Fatalf("unknown notify event error = %v, want ErrInvalidConfig", err)
 	}

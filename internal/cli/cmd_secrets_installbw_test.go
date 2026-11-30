@@ -235,16 +235,16 @@ func TestSecretsInstallBWRejectsAnUnknownFlag(t *testing.T) {
 // same way.
 const linuxName = "linux"
 
-// releasePlatformNames is the word each pinned platform's archive name carries
-// in Bitwarden's releases.
-var releasePlatformNames = map[string]string{"darwin": "macos", linuxName: linuxName} //nolint:gochecknoglobals // a read-only table of cases
-
 // TestSecretsInstallBWHandsTheInstallerThisPlatformsPin covers the pin this
 // build carries. The one install asks for this platform's archive in the
 // pinned release, under the pinned version, with two well-formed digests that
 // differ, one for the archive and one for the binary inside it.
 func TestSecretsInstallBWHandsTheInstallerThisPlatformsPin(t *testing.T) {
 	t.Parallel()
+
+	// releasePlatformNames is the word each pinned platform's archive name
+	// carries in Bitwarden's releases.
+	releasePlatformNames := map[string]string{"darwin": "macos", linuxName: linuxName}
 
 	platform, pinned := releasePlatformNames[runtime.GOOS]
 	if !pinned {

@@ -41,6 +41,12 @@ params = { text = "wired" }
 // imported runner block calls.
 const mcpEchoTool = "echo"
 
+// mcpTestPeer is how this suite's MCP servers and clients name themselves to
+// the other side of a session.
+func mcpTestPeer() *mcp.Implementation {
+	return &mcp.Implementation{Name: "cairnos-test", Version: "0.0.1"}
+}
+
 // mcpEchoArgs is the echo tool's typed input; the SDK derives the input
 // schema from it.
 type mcpEchoArgs struct {
@@ -55,7 +61,7 @@ type mcpEchoArgs struct {
 func newMCPEchoServer(t *testing.T) *nettest.Server {
 	t.Helper()
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "cairnos-test", Version: "0.0.1"}, nil)
+	server := mcp.NewServer(mcpTestPeer(), nil)
 
 	mcp.AddTool(server, &mcp.Tool{Name: mcpEchoTool, Description: "echoes text back"},
 		func(_ context.Context, _ *mcp.CallToolRequest, args mcpEchoArgs) (*mcp.CallToolResult, any, error) {

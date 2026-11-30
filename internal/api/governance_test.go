@@ -11,7 +11,6 @@ import (
 
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/store/sqlite"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -43,7 +42,7 @@ func seedBudgetSpend(t *testing.T, fix *fixture, cost float64) {
 	t.Helper()
 
 	ctx := t.Context()
-	runID := sqlite.NewID()
+	runID := store.NewID()
 
 	err := fix.db.CreateRun(ctx, &store.Run{
 		ID:           runID,

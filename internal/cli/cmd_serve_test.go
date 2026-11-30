@@ -57,17 +57,18 @@ var grpcAddrPattern = regexp.MustCompile(`gRPC listening on (\S+)`)
 // output.
 var metricsAddrPattern = regexp.MustCompile(`metrics listening on (\S+)`)
 
-// signalWriter buffers output and closes ready once the marker appears, so
-// the smoke test waits on the server's own readiness line.
+// signalWriter buffers output and closes ready once marker appears, so a case
+// waits on a line the command itself prints rather than on a clock.
 type signalWriter struct {
 	ready  chan struct{}
+	marker string
 	buf    bytes.Buffer
 	mu     sync.Mutex
 	closed bool
 }
 
-func newSignalWriter() *signalWriter {
-	return &signalWriter{ready: make(chan struct{})}
+func newSignalWriter(marker string) *signalWriter {
+	return &signalWriter{ready: make(chan struct{}), marker: marker}
 }
 
 func (w *signalWriter) Write(data []byte) (int, error) {
@@ -76,7 +77,7 @@ func (w *signalWriter) Write(data []byte) (int, error) {
 
 	written, err := w.buf.Write(data)
 
-	if !w.closed && strings.Contains(w.buf.String(), serveReadyMarker) {
+	if !w.closed && strings.Contains(w.buf.String(), w.marker) {
 		w.closed = true
 		close(w.ready)
 	}
@@ -122,7 +123,7 @@ func TestServeSmoke(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	stdout := newSignalWriter()
+	stdout := newSignalWriter(serveReadyMarker)
 
 	var stderr bytes.Buffer
 
@@ -330,7 +331,7 @@ func serveUntilReadyOn(
 
 	ctx, cancel := context.WithCancel(t.Context())
 
-	stdout := newSignalWriter()
+	stdout := newSignalWriter(serveReadyMarker)
 	stderr := &bytes.Buffer{}
 	exit := make(chan int, oneShotChanSize)
 
@@ -465,6 +466,25 @@ func TestServeFailsWhenBridgeWithoutUsers(t *testing.T) {
 
 	if !strings.Contains(stderr, "must list at least one user") {
 		t.Fatalf("stderr missing the empty-allowlist error:\n%s", stderr)
+	}
+}
+
+// TestServeFailsWhenAuthHasNoSigningSecret proves the fail-fast auth step: auth
+// on with no signing secret in the environment stops serve with a failure exit
+// and the auth error, before the rest of serve is wired.
+func TestServeFailsWhenAuthHasNoSigningSecret(t *testing.T) {
+	t.Parallel()
+
+	dir, _ := writeServeHome(t, serveWebhookAuthConfig)
+
+	code, _, stderr := runCLI(t, serveCmd, flagDirArg, dir)
+
+	if code != cli.ExitFailure {
+		t.Fatalf("serve exit = %d, want failure\nstderr: %s", code, stderr)
+	}
+
+	if !strings.Contains(stderr, "serve: auth: load signing material:") {
+		t.Fatalf("stderr missing the auth error:\n%s", stderr)
 	}
 }
 

@@ -12,6 +12,7 @@ package execretry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"syscall"
 	"time"
@@ -39,9 +40,8 @@ func Start(ctx context.Context, build Build) (*exec.Cmd, error) {
 			return nil, err
 		}
 
-		//nolint:wrapcheck // callers classify this error themselves, and retry matches on it
 		if startErr := cmd.Start(); startErr != nil {
-			return nil, startErr
+			return nil, fmt.Errorf("spawn process: %w", startErr)
 		}
 
 		return cmd, nil
@@ -49,7 +49,8 @@ func Start(ctx context.Context, build Build) (*exec.Cmd, error) {
 }
 
 // Output runs a command to completion and returns its stdout. Errors come back
-// unwrapped so a caller can still match on exec.ExitError.
+// as exec.Cmd.Output returned them, with nothing added, because each caller
+// names the command it ran in its own message.
 func Output(ctx context.Context, build Build) ([]byte, error) {
 	return retry(ctx, func() ([]byte, error) {
 		cmd, err := build()

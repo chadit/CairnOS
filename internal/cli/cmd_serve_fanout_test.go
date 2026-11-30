@@ -121,15 +121,21 @@ func TestReauthOnHoldRoutesHeldByteIdentical(t *testing.T) {
 
 	ctx := drainFanout(t, fanout)
 
+	const remediation = "run: faketool login"
+
 	item := &scheduler.WorkItem{ID: "wi-1", DedupKey: "sched-9|2026-07-04T00:00:00Z"}
 	// A code whose tool is not a known re-auth provider keeps Account empty, so
 	// the expected line does not depend on the test host's credential files.
-	onHold(ctx, item, runner.NewReauthError("faketool.needs_reauth", "run: faketool login"))
+	onHold(ctx, item, &runner.Error{
+		Class:   runner.ClassNeedsReauth,
+		Code:    "faketool.needs_reauth",
+		Message: remediation,
+	})
 
 	want := notify.ReauthAlert{
 		DedupKey:    item.DedupKey,
 		Tool:        "faketool",
-		Remediation: "run: faketool login",
+		Remediation: remediation,
 	}.Message()
 
 	select {
@@ -150,7 +156,7 @@ func TestReauthOnHoldNilWhenHeldDeselected(t *testing.T) {
 
 	logger := slog.New(slog.DiscardHandler)
 	fanout := notify.NewFanout(logger, notify.Sink{
-		Poster: notify.NewDiscordNotifier("http://example.invalid"),
+		Poster: notify.NewDiscordNotifierOver("http://example.invalid", nil),
 		Events: []string{config.NotifyEventRunFailed},
 	})
 
@@ -183,7 +189,7 @@ func TestWrapRunFailedFanoutEmitsOnFailedFinish(t *testing.T) {
 		dispatched int
 	)
 
-	dispatch := func(engine.Event) {
+	dispatch := func(*engine.Event) {
 		dispatchMu.Lock()
 		dispatched++
 		dispatchMu.Unlock()
@@ -197,10 +203,10 @@ func TestWrapRunFailedFanoutEmitsOnFailedFinish(t *testing.T) {
 	)
 
 	// A start and a successful finish dispatch but emit nothing.
-	onEvent(engine.Event{RunID: succeededRunID, Type: engine.EventRunStarted})
-	onEvent(engine.Event{RunID: succeededRunID, Type: engine.EventRunFinished, Status: string(store.RunSucceeded)})
+	onEvent(&engine.Event{RunID: succeededRunID, Type: engine.EventRunStarted})
+	onEvent(&engine.Event{RunID: succeededRunID, Type: engine.EventRunFinished, Status: string(store.RunSucceeded)})
 	// A failed finish emits one line carrying the run ID and the error.
-	onEvent(engine.Event{
+	onEvent(&engine.Event{
 		RunID:  failedRunID,
 		Type:   engine.EventRunFinished,
 		Status: string(store.RunFailed),
@@ -412,10 +418,10 @@ func TestRunFailedFanoutSaysWhyARunDidNotFinish(t *testing.T) {
 			defer cancelRun()
 
 			fanoutCtx := drainFanout(t, fanout)
-			eng := fanoutEngine(t, cli.WrapRunFailedFanout(fanoutCtx, func(engine.Event) {}, fanout),
+			eng := fanoutEngine(t, cli.WrapRunFailedFanout(fanoutCtx, func(*engine.Event) {}, fanout),
 				map[string]builtins.Func{fanoutCancelFn: cancelThenWait(cancelRun)}, "")
 
-			flow, err := workflow.Parse([]byte(tt.flow))
+			flow, err := workflow.ParseInDir([]byte(tt.flow), "")
 			if err != nil {
 				t.Fatalf("parse workflow: %v", err)
 			}
@@ -440,7 +446,7 @@ func TestRunFailedFanoutSaysWhyARunDidNotFinish(t *testing.T) {
 // fanoutEngine builds a serve-shaped engine over the mock runner and a local_fn
 // runner holding funcs, persisting to a fresh sqlite store. A non-empty
 // workflowsDir is where workflow-call actions find their child workflows.
-func fanoutEngine(t *testing.T, onEvent func(engine.Event), funcs map[string]builtins.Func, workflowsDir string) *engine.Engine {
+func fanoutEngine(t *testing.T, onEvent func(*engine.Event), funcs map[string]builtins.Func, workflowsDir string) *engine.Engine {
 	t.Helper()
 
 	registry := runner.NewRegistry()
@@ -479,7 +485,7 @@ func fanoutEngine(t *testing.T, onEvent func(engine.Event), funcs map[string]bui
 		cfg.Workflows = api.NewWorkflowResolver(workflowsDir, slog.New(slog.DiscardHandler))
 	}
 
-	return engine.New(cfg, registry, db)
+	return engine.New(&cfg, registry, engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db})
 }
 
 // cancelThenWait is a local_fn body that cancels a run from inside one of its
@@ -572,13 +578,13 @@ func TestRunFailedFanoutSpeaksOnceForARunTree(t *testing.T) {
 
 			finished := &finishedRuns{}
 			fanoutCtx := drainFanout(t, fanout)
-			wrapped := cli.WrapRunFailedFanout(fanoutCtx, func(engine.Event) {}, fanout)
-			eng := fanoutEngine(t, func(evt engine.Event) {
-				finished.record(&evt)
+			wrapped := cli.WrapRunFailedFanout(fanoutCtx, func(*engine.Event) {}, fanout)
+			eng := fanoutEngine(t, func(evt *engine.Event) {
+				finished.record(evt)
 				wrapped(evt)
 			}, funcs, workflowsDir)
 
-			flow, err := workflow.Parse([]byte(tt.flow))
+			flow, err := workflow.ParseInDir([]byte(tt.flow), "")
 			if err != nil {
 				t.Fatalf("parse workflow: %v", err)
 			}
@@ -675,10 +681,10 @@ func TestRunFailedFanoutPostsACanceledReplay(t *testing.T) {
 	}
 
 	fanoutCtx := drainFanout(t, fanout)
-	eng := fanoutEngine(t, cli.WrapRunFailedFanout(fanoutCtx, func(engine.Event) {}, fanout),
+	eng := fanoutEngine(t, cli.WrapRunFailedFanout(fanoutCtx, func(*engine.Event) {}, fanout),
 		map[string]builtins.Func{fanoutCancelFn: stop}, "")
 
-	flow, err := workflow.Parse([]byte(fanoutCanceledFlow))
+	flow, err := workflow.ParseInDir([]byte(fanoutCanceledFlow), "")
 	if err != nil {
 		t.Fatalf("parse workflow: %v", err)
 	}
@@ -831,9 +837,9 @@ func TestRunFailedFanoutSpeaksOnceForACallerTimeout(t *testing.T) {
 			writeWorkflowFile(t, base, "leaf.toml", deadlineLeafFlow)
 
 			fanoutCtx := drainFanout(t, fanout)
-			eng := fanoutEngine(t, cli.WrapRunFailedFanout(fanoutCtx, func(engine.Event) {}, fanout), nil, workflowsDir)
+			eng := fanoutEngine(t, cli.WrapRunFailedFanout(fanoutCtx, func(*engine.Event) {}, fanout), nil, workflowsDir)
 
-			flow, err := workflow.Parse(fmt.Appendf(nil, deadlineCallerFlow, tt.callerTimeout))
+			flow, err := workflow.ParseInDir(fmt.Appendf(nil, deadlineCallerFlow, tt.callerTimeout), "")
 			if err != nil {
 				t.Fatalf("parse workflow: %v", err)
 			}

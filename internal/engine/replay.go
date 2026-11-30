@@ -71,7 +71,7 @@ func (e *Engine) ReplayRun(ctx context.Context, prior *store.Run, priorResults [
 		return nil, fmt.Errorf("create replay run: %w", err)
 	}
 
-	e.executeSeededDAG(ctx, flow, run, inputs, succeededSeeds(flow, priorResults), true)
+	e.executeSeededDAG(ctx, flow, run, runSeeds{outputs: succeededSeeds(flow, priorResults), persist: true})
 
 	return run, nil
 }
@@ -81,8 +81,8 @@ func (e *Engine) ReplayRun(ctx context.Context, prior *store.Run, priorResults [
 // Failed, skipped, and never-started actions re-execute through the loop. An
 // action absent from the current workflow is dropped, so a replay after an edit
 // that removed a stage doesn't seed a missing one.
-func succeededSeeds(flow *workflow.Workflow, priorResults []*store.ActionResult) map[string]seedEntry {
-	seeds := make(map[string]seedEntry, len(priorResults))
+func succeededSeeds(flow *workflow.Workflow, priorResults []*store.ActionResult) map[string]any {
+	seeds := make(map[string]any, len(priorResults))
 
 	for _, result := range priorResults {
 		if result.Status != store.ActionSucceeded {
@@ -93,7 +93,7 @@ func succeededSeeds(flow *workflow.Workflow, priorResults []*store.ActionResult)
 			continue
 		}
 
-		seeds[result.ActionName] = seedEntry{Output: result.Output}
+		seeds[result.ActionName] = result.Output
 	}
 
 	return seeds

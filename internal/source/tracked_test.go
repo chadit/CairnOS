@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/source"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
 
@@ -69,7 +70,7 @@ func TestCommittedFilesListsOnlyOriginMatches(t *testing.T) {
 	repo.commitFiles(t, firstWorkflow, secondWorkflow, notWorkflow, tooDeep)
 	spec := tamperedCheckout(t, repo)
 
-	got, err := source.CommittedFiles(t.Context(), source.GitCommand, spec, []string{workflowGlob})
+	got, err := source.CommittedFiles(t.Context(), source.GitCommandWith(os.Environ()), spec, []string{workflowGlob})
 	if err != nil {
 		t.Fatalf("committed files: %v", err)
 	}
@@ -95,9 +96,7 @@ func TestCommittedAs(t *testing.T) {
 		t.Fatalf("create link dir: %v", err)
 	}
 
-	if err := os.Symlink(filepath.Join(repo.work, firstWorkflow), filepath.Join(repo.work, link)); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+	symlinktest.Link(t, filepath.Join(repo.work, firstWorkflow), filepath.Join(repo.work, link))
 
 	git(t, repo.work, "add", link)
 	git(t, repo.work, "commit", "-m", "add link")
@@ -128,7 +127,7 @@ func TestCommittedAs(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := source.CommittedAs(t.Context(), source.GitCommand, spec, testCase.want)
+			got, err := source.CommittedAs(t.Context(), source.GitCommandWith(os.Environ()), spec, testCase.want)
 			if err != nil {
 				t.Fatalf("committed as: %v", err)
 			}
@@ -152,11 +151,11 @@ func TestEnsureAllFetchesBeforeDiscovery(t *testing.T) {
 
 	repo.commitFiles(t, firstWorkflow)
 
-	if err := source.EnsureAll(t.Context(), source.GitCommand, []source.Spec{spec}, nil); err != nil {
+	if err := source.EnsureAll(t.Context(), source.GitCommandWith(os.Environ()), []source.Spec{spec}, nil); err != nil {
 		t.Fatalf("ensure all: %v", err)
 	}
 
-	got, err := source.CommittedFiles(t.Context(), source.GitCommand, spec, []string{workflowGlob})
+	got, err := source.CommittedFiles(t.Context(), source.GitCommandWith(os.Environ()), spec, []string{workflowGlob})
 	if err != nil {
 		t.Fatalf("committed files: %v", err)
 	}
@@ -185,7 +184,7 @@ func TestEnsureAllStartsWhenTheStartupFetchFails(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 
-	if err := source.EnsureAll(t.Context(), source.GitCommand, []source.Spec{spec}, logger); err != nil {
+	if err := source.EnsureAll(t.Context(), source.GitCommandWith(os.Environ()), []source.Spec{spec}, logger); err != nil {
 		t.Fatalf("ensure all with origin unreachable: %v", err)
 	}
 
@@ -193,7 +192,7 @@ func TestEnsureAllStartsWhenTheStartupFetchFails(t *testing.T) {
 		t.Fatalf("no warning for the failed fetch:\n%s", logs.String())
 	}
 
-	got, err := source.CommittedFiles(t.Context(), source.GitCommand, spec, []string{workflowGlob})
+	got, err := source.CommittedFiles(t.Context(), source.GitCommandWith(os.Environ()), spec, []string{workflowGlob})
 	if err != nil {
 		t.Fatalf("committed files: %v", err)
 	}

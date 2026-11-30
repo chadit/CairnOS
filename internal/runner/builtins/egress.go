@@ -164,7 +164,7 @@ func validateScheme(name string, target *url.URL) error {
 	case schemeHTTP, schemeHTTPS:
 		return nil
 	default:
-		return taskError(runner.ClassPermanent, name+codeSuffixBlockedTarget,
+		return permanentError(name+codeSuffixBlockedTarget,
 			"scheme %q is not allowed; only http and https targets are permitted", target.Scheme)
 	}
 }
@@ -177,8 +177,10 @@ func validateScheme(name string, target *url.URL) error {
 func guardTarget(name, target string) error {
 	parsed, err := url.Parse(target)
 	if err != nil {
-		return runner.Wrapf(err, runner.ClassPermanent, name+codeSuffixBlockedTarget,
-			"parse target %q: %v", target, err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: name + codeSuffixBlockedTarget,
+			Message: fmt.Sprintf("parse target %q: %v", target, err), Cause: err,
+		}
 	}
 
 	return validateScheme(name, parsed)
@@ -194,6 +196,6 @@ func classifyBlockedDial(name string, err error) error {
 		return nil
 	}
 
-	return taskError(runner.ClassPermanent, name+codeSuffixBlockedTarget,
+	return permanentError(name+codeSuffixBlockedTarget,
 		"target resolves to a blocked address (loopback, link-local, or private); set allow_private_targets = true on the runner to reach internal endpoints")
 }

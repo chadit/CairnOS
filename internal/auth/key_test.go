@@ -15,6 +15,9 @@ import (
 // testLabel names every key minted by these tests.
 const testLabel = "test-key"
 
+// acmeWorkspace is the named tenant TestNewKeyWorkspace expects a key to keep.
+const acmeWorkspace = "acme"
+
 // Table case names shared across the key and token tests.
 const (
 	caseEmpty         = "empty"
@@ -23,15 +26,14 @@ const (
 
 // baseTime anchors created_at stamps; the value is arbitrary but fixed so
 // assertions never depend on the wall clock.
-var baseTime = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) //nolint:gochecknoglobals // shared immutable test anchor, never mutated
+func baseTime() time.Time {
+	return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+}
 
 func TestNewKeyRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	key, plaintext, err := auth.NewKey(testLabel, []string{auth.ScopeReadRun}, "", baseTime, authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: testLabel, Scopes: []string{auth.ScopeReadRun}}, baseTime(), authtest.FloorHashCost())
 
 	if key.ID == "" || key.Label != testLabel || !key.Enabled {
 		t.Fatalf("key fields wrong: %+v", key)
@@ -58,10 +60,7 @@ func TestNewKeyRoundTrip(t *testing.T) {
 func TestVerifyKeyRejectsWrongSecret(t *testing.T) {
 	t.Parallel()
 
-	key, _, err := auth.NewKey(testLabel, []string{auth.ScopeReadRun}, "", baseTime, authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, _ := auth.NewKey(auth.KeySpec{Label: testLabel, Scopes: []string{auth.ScopeReadRun}}, baseTime(), authtest.FloorHashCost())
 
 	if err := auth.VerifyKey("not-the-secret", key.Hash); !errors.Is(err, auth.ErrKeyMismatch) {
 		t.Fatalf("VerifyKey error = %v, want ErrKeyMismatch", err)
@@ -75,19 +74,13 @@ func TestVerifyKeyRejectsWrongSecret(t *testing.T) {
 func TestNewKeyWorkspace(t *testing.T) {
 	t.Parallel()
 
-	scoped, _, err := auth.NewKey(testLabel, []string{auth.ScopeReadRun}, "acme", baseTime, authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey scoped: %v", err)
+	scoped, _ := auth.NewKey(auth.KeySpec{Label: testLabel, Workspace: acmeWorkspace, Scopes: []string{auth.ScopeReadRun}}, baseTime(), authtest.FloorHashCost())
+
+	if scoped.Workspace != acmeWorkspace {
+		t.Fatalf("named workspace = %q, want %q", scoped.Workspace, acmeWorkspace)
 	}
 
-	if scoped.Workspace != "acme" {
-		t.Fatalf("named workspace = %q, want %q", scoped.Workspace, "acme")
-	}
-
-	defaulted, _, err := auth.NewKey(testLabel, []string{auth.ScopeReadRun}, "", baseTime, authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey default: %v", err)
-	}
+	defaulted, _ := auth.NewKey(auth.KeySpec{Label: testLabel, Scopes: []string{auth.ScopeReadRun}}, baseTime(), authtest.FloorHashCost())
 
 	if defaulted.Workspace != store.DefaultWorkspace {
 		t.Fatalf("empty workspace defaulted to %q, want %q", defaulted.Workspace, store.DefaultWorkspace)

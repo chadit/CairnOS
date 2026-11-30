@@ -15,6 +15,7 @@
 package releaseage
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -43,10 +44,10 @@ const DefaultIndexRetryWait = 2 * time.Second
 // seconds, so a longer wait means the feed is stalled.
 const DefaultIndexWait = 2 * time.Minute
 
-// requestTimeout bounds one fetch on the default client. The slowest is an npm
-// package document of tens of megabytes, and a stalled body would otherwise
-// hold the whole update open with nothing on screen.
-const requestTimeout = 5 * time.Minute
+// DefaultRequestTimeout bounds one fetch, its body included. The slowest is an
+// npm package document of tens of megabytes, and a stalled body would
+// otherwise hold the whole update open with nothing on screen.
+const DefaultRequestTimeout = 5 * time.Minute
 
 // Config is where versions and their dates are read from, and the cutoff they
 // are judged against.
@@ -75,6 +76,10 @@ type Config struct {
 	// IndexRetryWait is the pause between tries of one index page. Zero tries
 	// again at once.
 	IndexRetryWait time.Duration
+
+	// RequestTimeout bounds each fetch from its start to the end of its body,
+	// on Client or the default. Zero takes DefaultRequestTimeout.
+	RequestTimeout time.Duration
 }
 
 // Cutoff returns the latest release time a run started at now may take. It is
@@ -107,14 +112,19 @@ func (c *Config) log() *slog.Logger {
 	return slog.Default()
 }
 
-// httpClient resolves the client. The default carries a timeout because none
-// of these sources is worth waiting on forever.
+// httpClient resolves the client and sets the request limit on it, so a
+// caller supplying its own cannot leave a fetch to wait forever. The default
+// client's transport is http.DefaultTransport, which also gives up on a
+// connection after 30 seconds and on a TLS handshake after 10.
 func (c *Config) httpClient() *http.Client {
+	var client http.Client
 	if c.Client != nil {
-		return c.Client
+		client = *c.Client
 	}
 
-	return &http.Client{Timeout: requestTimeout}
+	client.Timeout = cmp.Or(c.RequestTimeout, DefaultRequestTimeout)
+
+	return &client
 }
 
 // tooYoung reports whether a release time is past the cutoff, which is what

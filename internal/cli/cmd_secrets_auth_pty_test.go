@@ -72,15 +72,15 @@ const wakeChanSize = 1
 func TestSecretsAuthHidesTypingAndRestoresTheTerminal(t *testing.T) {
 	t.Parallel()
 
-	master, slave := openPTY(t)
+	term := openPTY(t)
 	dir := t.TempDir()
 
-	before := readTermios(t, slave)
+	before := readTermios(t, term.slave)
 	if before.Lflag&unix.ECHO == 0 {
 		t.Fatal("the fresh terminal already has echo off, so this proves nothing")
 	}
 
-	seen := answerAuthPrompts(t, master, slave, dir, [promptCount]string{
+	seen := answerAuthPrompts(t, term, dir, [promptCount]string{
 		authTypedItem + "\n",
 		authTypedID + "\n",
 		authTypedSecret + "\n",
@@ -89,7 +89,7 @@ func TestSecretsAuthHidesTypingAndRestoresTheTerminal(t *testing.T) {
 
 	assertTerminalTranscript(t, seen.text())
 
-	if after := readTermios(t, slave); *after != *before {
+	if after := readTermios(t, term.slave); *after != *before {
 		t.Fatalf("terminal settings after = %+v, want the original %+v", *after, *before)
 	}
 
@@ -122,10 +122,10 @@ func assertTerminalTranscript(t *testing.T, transcript string) {
 func TestSecretsAuthShowsOneStarPerTypedCharacter(t *testing.T) {
 	t.Parallel()
 
-	master, slave := openPTY(t)
+	term := openPTY(t)
 	dir := t.TempDir()
 
-	seen := answerAuthPrompts(t, master, slave, dir, [promptCount]string{
+	seen := answerAuthPrompts(t, term, dir, [promptCount]string{
 		authTypedItem + "\n",
 		authTypedID + "\n",
 		authTypedSecret + "\n",
@@ -162,10 +162,10 @@ func TestSecretsAuthShowsOneStarPerTypedCharacter(t *testing.T) {
 func TestSecretsAuthBackspaceTakesBackACharacter(t *testing.T) {
 	t.Parallel()
 
-	master, slave := openPTY(t)
+	term := openPTY(t)
 	dir := t.TempDir()
 
-	seen := answerAuthPrompts(t, master, slave, dir, [promptCount]string{
+	seen := answerAuthPrompts(t, term, dir, [promptCount]string{
 		authTypedItem + "\n",
 		authTypedID + "X" + string(rune(keyDelete)) + "\n",
 		authTypedSecret + "Y" + string(rune(keyBackspace)) + "\n",
@@ -197,10 +197,10 @@ func TestSecretsAuthFiltersKeystrokesInASecret(t *testing.T) {
 
 	const tabbedSecret = "typed\tsecret"
 
-	master, slave := openPTY(t)
+	term := openPTY(t)
 	dir := t.TempDir()
 
-	seen := answerAuthPrompts(t, master, slave, dir, [promptCount]string{
+	seen := answerAuthPrompts(t, term, dir, [promptCount]string{
 		authTypedItem + "\n",
 		"typed" + keyLeftArrow + string(rune(keyEscape)) + "-id" + string(rune(keyKillLine)) + "\n",
 		tabbedSecret + "\n",
@@ -243,10 +243,10 @@ func TestSecretsAuthStripsAPastedCarriageReturn(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			master, slave := openPTY(t)
+			term := openPTY(t)
 			dir := t.TempDir()
 
-			answerAuthPrompts(t, master, slave, dir, testCase.typed)
+			answerAuthPrompts(t, term, dir, testCase.typed)
 
 			assertStored(t, dir, bitwarden.EnvItem, authTypedItem)
 			assertStored(t, dir, bitwarden.EnvClientID, authTypedID)
@@ -264,14 +264,14 @@ func TestSecretsAuthStripsAPastedCarriageReturn(t *testing.T) {
 func TestSecretsAuthInterruptRestoresTheTerminal(t *testing.T) {
 	t.Parallel()
 
-	master, slave := openPTY(t)
+	term := openPTY(t)
 	dir := t.TempDir()
-	before := readTermios(t, master)
-	seen := watchTerminal(t, master, slave)
+	before := readTermios(t, term.master)
+	seen := watchTerminal(t, term)
 
 	command := exec.CommandContext(t.Context(), linkedCairnos(t), secretsCmd, authSubcmd, flagDirArg, dir)
 	command.Env = []string{cli.HomeEnvName() + "=" + t.TempDir(), bwAppDataKey + "=" + t.TempDir()}
-	command.Stdin, command.Stdout, command.Stderr = slave, slave, slave
+	command.Stdin, command.Stdout, command.Stderr = term.slave, term.slave, term.slave
 	// Ctty 0 is the child's stdin, the terminal's slave side.
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 
@@ -284,16 +284,16 @@ func TestSecretsAuthInterruptRestoresTheTerminal(t *testing.T) {
 	go func() { finished <- command.Wait() }()
 
 	seen.await(t, authPrompts()[0])
-	typeOn(t, master, authTypedItem+"\n")
+	typeOn(t, term.master, authTypedItem+"\n")
 	seen.await(t, authPrompts()[1])
-	typeOn(t, master, string(rune(keyInterrupt)))
+	typeOn(t, term.master, string(rune(keyInterrupt)))
 
 	err := awaitFinish(t, finished)
 	if exitErr, exited := errors.AsType[*exec.ExitError](err); !exited || exitErr.ExitCode() != cli.ExitFailure {
 		t.Fatalf("the interrupted command finished with %v, want exit %d", err, cli.ExitFailure)
 	}
 
-	if after := readTermios(t, master); *after != *before {
+	if after := readTermios(t, term.master); *after != *before {
 		t.Fatalf("terminal settings after = %+v, want the original %+v", *after, *before)
 	}
 
@@ -306,22 +306,11 @@ func TestSecretsAuthInterruptRestoresTheTerminal(t *testing.T) {
 	assertAbsent(t, filepath.Join(dir, credentialsFileName), "a credentials file")
 }
 
-// linkedCairnos links this test binary under the name TestMain runs as the
-// real command, and returns the link.
-func linkedCairnos(t *testing.T) string {
-	t.Helper()
-
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatalf("locate the test binary: %v", err)
-	}
-
-	link := filepath.Join(t.TempDir(), cairnosName)
-	if err := os.Symlink(self, link); err != nil {
-		t.Fatalf("link the test binary as %s: %v", cairnosName, err)
-	}
-
-	return link
+// pseudoTerminal is the pair openPTY opens: the master side a test types on
+// and reads echo from, and the terminal side the command under test runs on.
+type pseudoTerminal struct {
+	master *os.File
+	slave  *os.File
 }
 
 // typeOn writes keystrokes to the master side, as an operator's keyboard would.
@@ -369,10 +358,11 @@ func visibleStars(t *testing.T, transcript, prompt, next string) int {
 // answerAuthPrompts runs `secrets auth` against the terminal, typing each answer
 // once its prompt lands: typing ahead would buffer it while echo was still on.
 // The prompts go to stderr, so that is the stream pointed at the terminal.
-func answerAuthPrompts(t *testing.T, master, slave *os.File, dir string, typed [promptCount]string) *terminalWatch {
+func answerAuthPrompts(t *testing.T, term pseudoTerminal, dir string, typed [promptCount]string) *terminalWatch {
 	t.Helper()
 
-	seen := watchTerminal(t, master, slave)
+	master, slave := term.master, term.slave
+	seen := watchTerminal(t, term)
 
 	finished := make(chan int, oneShotChanSize)
 
@@ -467,8 +457,8 @@ func (w *terminalWatch) record(chunk []byte) {
 // watchTerminal reads the master side for the life of the case. The read has to
 // run while the command is blocked on a prompt, which is also what keeps the
 // terminal's buffer from filling. Cleanup wakes the reader with one byte, then
-// waits, so the goroutine cannot outlive the case.
-func watchTerminal(t *testing.T, master, slave *os.File) *terminalWatch {
+// waits for it to stop, so the goroutine does not outlive the case.
+func watchTerminal(t *testing.T, term pseudoTerminal) *terminalWatch {
 	t.Helper()
 
 	watch := &terminalWatch{arrived: make(chan struct{}, wakeChanSize)}
@@ -482,7 +472,7 @@ func watchTerminal(t *testing.T, master, slave *os.File) *terminalWatch {
 		buffer := make([]byte, terminalReadSize)
 
 		for {
-			read, err := master.Read(buffer)
+			read, err := term.master.Read(buffer)
 			if read > 0 && !watch.stopping.Load() {
 				watch.record(buffer[:read])
 			}
@@ -496,40 +486,22 @@ func watchTerminal(t *testing.T, master, slave *os.File) *terminalWatch {
 	t.Cleanup(func() {
 		watch.stopping.Store(true)
 
-		// A reader that already stopped needs no wake, and the terminal side
-		// may be gone by then: darwin revokes it when a child that controlled
-		// it exits.
-		if !isDone(stopped) {
-			wakeReader(t, slave)
+		// The wake can fail with no harm done: darwin revokes the terminal side
+		// when a child that controlled it exits, which ends the master's read on
+		// its own. A failed wake is a fault only when the reader then does not
+		// stop.
+		_, wakeErr := term.slave.WriteString("\n")
+
+		select {
+		case <-stopped:
+		case <-time.After(promptWait):
+			t.Errorf("the terminal reader never stopped after the wake (write error: %v)", wakeErr)
 		}
 
-		<-stopped
-
-		_ = master.Close()
+		_ = term.master.Close()
 	})
 
 	return watch
-}
-
-// isDone checks done without blocking, so cleanup can tell a reader that
-// already stopped from one still waiting for a byte.
-func isDone(done <-chan struct{}) bool {
-	select {
-	case <-done:
-		return true
-	default:
-		return false
-	}
-}
-
-// wakeReader writes one byte out of the terminal side, which the master's
-// blocked read then returns with.
-func wakeReader(t *testing.T, slave *os.File) {
-	t.Helper()
-
-	if _, err := slave.WriteString("\n"); err != nil {
-		t.Errorf("wake the reader: %v", err)
-	}
 }
 
 // awaitFinish waits for the command's result, an exit code in process or the

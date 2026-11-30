@@ -16,7 +16,6 @@ import (
 
 	"github.com/chadit/CairnOS/internal/execretry"
 	"github.com/chadit/CairnOS/internal/procgroup"
-	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -245,12 +244,12 @@ func (c *CLI) guardDashedPrompt(task *runner.Task) error {
 		return nil
 	}
 
-	if !task.Resolved && containsRefDelimiter(prompt) {
+	if !task.Resolved && strings.Contains(prompt, refOpen) {
 		return nil
 	}
 
 	if strings.HasPrefix(prompt, "-") {
-		return taskError(runner.ClassPermanent, c.code("unsafe_prompt"),
+		return permanentError(c.code("unsafe_prompt"),
 			"prompt begins with a dash and would be read as a flag by %s; place {prompt} after a -- terminator in the args template, or set allow_dashed_prompt = true", c.binary)
 	}
 
@@ -286,13 +285,13 @@ func (c *CLI) code(suffix string) string {
 }
 
 // classifyStart maps a launch failure. A missing binary is permanent because no
-// retry installs it, and so is anything else at start. A
-// context already ended at launch gets the same stop error classifyWait reports
-// once the process runs. An expired deadline stays transient there, because
-// calling it permanent would deny a retry a fresh deadline could clear.
+// retry installs it, and so is anything else at start. A context already ended
+// at launch comes back as that context's error, unclassified, as in
+// classifyWait: the run context carries only the caller's cancel and
+// Task.Deadline, so the caller already knows why.
 func (c *CLI) classifyStart(runCtx context.Context, err error) error {
 	if runCtx.Err() != nil {
-		return stopcause.Wrap(runCtx, err, c.name, c.binary)
+		return fmt.Errorf("%s: %w", c.binary, runCtx.Err())
 	}
 
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
@@ -313,10 +312,11 @@ func (c *CLI) classifyStart(runCtx context.Context, err error) error {
 // classifyWait maps a finished-but-failed process. A done context wins over
 // the exit status because CommandContext kills the child on cancellation, so
 // the non-zero exit is an effect of the cancel or the timeout, not the tool's
-// verdict.
+// verdict. It comes back unclassified, carrying the run context's error for the
+// caller and the wait error that says how the process ended.
 func (c *CLI) classifyWait(runCtx context.Context, waitErr error, stderrTail, stdoutTail string) error {
 	if runCtx.Err() != nil {
-		return stopcause.Wrap(runCtx, waitErr, c.name, c.binary)
+		return fmt.Errorf("%s: %w: %w", c.binary, runCtx.Err(), waitErr)
 	}
 
 	if exitErr, isExit := errors.AsType[*exec.ExitError](waitErr); isExit {
@@ -429,8 +429,11 @@ func startPiped(ctx context.Context, build func() *exec.Cmd) (*pipedCmd, error) 
 
 	piped.cmd = started
 
-	//nolint:wrapcheck // each runner classifies this failure into its own code
-	return piped, err
+	if err != nil {
+		return piped, fmt.Errorf("set up piped process: %w", err)
+	}
+
+	return piped, nil
 }
 
 // collectStdout drains the pipe line by line, forwarding to the stream when

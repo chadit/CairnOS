@@ -2,7 +2,6 @@ package builtins
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -46,7 +45,7 @@ func (*LocalFn) Name() string {
 func (l *LocalFn) Validate(task *runner.Task) error {
 	name, exists := task.Params["fn"]
 	if !exists {
-		return taskError(runner.ClassPermanent, "local_fn.missing_fn", "params must include fn")
+		return permanentError("local_fn.missing_fn", "params must include fn")
 	}
 
 	text, isString := name.(string)
@@ -54,12 +53,12 @@ func (l *LocalFn) Validate(task *runner.Task) error {
 		return paramError(LocalFnName, "fn", "must be a string")
 	}
 
-	if !task.Resolved && containsRefDelimiter(text) {
+	if !task.Resolved && strings.Contains(text, refOpen) {
 		return nil
 	}
 
 	if _, known := l.funcs[text]; !known {
-		return taskError(runner.ClassPermanent, "local_fn.unknown",
+		return permanentError("local_fn.unknown",
 			"no registered function %q", text)
 	}
 
@@ -81,28 +80,8 @@ func (l *LocalFn) Execute(ctx context.Context, task *runner.Task) (runner.Result
 
 	output, err := fn(ctx, task)
 	if err != nil {
-		return runner.Result{}, wrapFnError(name, err)
+		return runner.Result{}, fmt.Errorf("function %q: %w", name, err)
 	}
 
 	return runner.Result{Output: output}, nil
-}
-
-// wrapFnError returns the runner error already in the chain unchanged and
-// marks everything else permanent, matching the contract's safe default:
-// never retry a side effect the function did not declare safe.
-func wrapFnError(name string, err error) error {
-	if classified, isClassified := errors.AsType[*runner.Error](err); isClassified {
-		return classified
-	}
-
-	return &runner.Error{
-		Class:   runner.ClassPermanent,
-		Code:    "local_fn.failed",
-		Message: fmt.Sprintf("function %q failed", name),
-		Cause:   err,
-	}
-}
-
-func containsRefDelimiter(text string) bool {
-	return strings.Contains(text, "${{")
 }

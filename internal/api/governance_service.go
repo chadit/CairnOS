@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
 	"github.com/chadit/CairnOS/internal/cairnerr"
@@ -19,15 +20,17 @@ const (
 	actorLocal = "local"
 )
 
-// governanceService implements cairnos.v1.GovernanceService over the store's
-// governance slice, the run manager (for terminate), and the workflow
+// governanceService implements cairnos.v1.GovernanceService over the pause,
+// spend, and audit stores, the run manager (for terminate), and the workflow
 // resolver (for budget state read from the file). Budgets are file-defined,
 // so there is no SetBudget here: the service reads spend-versus-limit state and
 // runs the admin control actions, each one audit-logged.
 type governanceService struct {
 	cairnosv1.UnimplementedGovernanceServiceServer
 
-	store         store.GovernanceStore
+	pauses        store.WorkflowPauseStore
+	spend         store.SpendLedger
+	auditLog      store.AuditLog
 	manager       *Manager
 	resolver      *WorkflowResolver
 	authenticator Authenticator
@@ -45,20 +48,22 @@ func (s *governanceService) GetWorkflowBudgetState(ctx context.Context, req *cai
 		return nil, errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, "workflow_name is required"))
 	}
 
-	_, paused, err := s.store.GetWorkflowPause(ctx, name)
+	_, paused, err := s.pauses.GetWorkflowPause(ctx, name)
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	resp := &cairnosv1.GetWorkflowBudgetStateResponse{WorkflowName: name, Paused: paused}
 
 	flow, resolveErr := s.resolver.Resolve(name)
 	if resolveErr != nil {
-		// A missing or unparsable file still answers the pause question; the
-		// budget fields stay zero with has_budget false. The resolve error is
-		// deliberately swallowed: budget state is a best-effort read, and a
-		// paused-but-unresolvable workflow still has a useful answer.
-		//nolint:nilerr // resolve failure degrades to the pause-only answer, not an RPC error
+		if status.Code(resolveErr) != codes.NotFound {
+			return nil, resolveErr
+		}
+
+		// A workflow with no loadable file still answers the pause question,
+		// with the budget fields zero and has_budget false. The resolver logs
+		// and skips a file it cannot parse, so that case arrives as NotFound.
 		return resp, nil
 	}
 
@@ -66,9 +71,9 @@ func (s *governanceService) GetWorkflowBudgetState(ctx context.Context, req *cai
 		return resp, nil
 	}
 
-	spend, err := s.store.SpendSince(ctx, name, engine.PeriodStart(flow.Budget.Period, time.Now()))
+	spend, err := s.spend.SpendSince(ctx, name, engine.PeriodStart(flow.Budget.Period, time.Now()))
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	resp.HasBudget = true
@@ -89,13 +94,13 @@ func (s *governanceService) PauseWorkflow(ctx context.Context, req *cairnosv1.Pa
 		return nil, errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, "workflow_name is required"))
 	}
 
-	actor := s.actor(ctx)
+	actor := actorFromContext(ctx, s.authenticator)
 
-	if err := s.store.SetWorkflowPause(ctx, &store.WorkflowPause{WorkflowName: name, Actor: actor, Reason: req.GetReason()}); err != nil {
-		return nil, canonicalStatus(err)
+	if err := s.pauses.SetWorkflowPause(ctx, &store.WorkflowPause{WorkflowName: name, Actor: actor, Reason: req.GetReason()}); err != nil {
+		return nil, CanonicalStatus(err)
 	}
 
-	s.audit(ctx, actor, store.AuditActionPause, name, req.GetReason())
+	s.audit(ctx, &store.AuditEntry{Actor: actor, Action: store.AuditActionPause, Target: name, Detail: req.GetReason()})
 
 	return &cairnosv1.PauseWorkflowResponse{WorkflowName: name, Paused: true}, nil
 }
@@ -109,14 +114,14 @@ func (s *governanceService) ResumeWorkflow(ctx context.Context, req *cairnosv1.R
 		return nil, errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, "workflow_name is required"))
 	}
 
-	actor := s.actor(ctx)
+	actor := actorFromContext(ctx, s.authenticator)
 
-	resumed, err := s.store.ClearWorkflowPause(ctx, name)
+	resumed, err := s.pauses.ClearWorkflowPause(ctx, name)
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
-	s.audit(ctx, actor, store.AuditActionResume, name, "")
+	s.audit(ctx, &store.AuditEntry{Actor: actor, Action: store.AuditActionResume, Target: name})
 
 	return &cairnosv1.ResumeWorkflowResponse{WorkflowName: name, Resumed: resumed}, nil
 }
@@ -135,7 +140,7 @@ func (s *governanceService) TerminateRun(ctx context.Context, req *cairnosv1.Ter
 			cairnerr.Newf(codeRunNotManaged, "run %s is not active on this server; terminate it where it was started", runID))
 	}
 
-	s.audit(ctx, s.actor(ctx), store.AuditActionTerminate, runID, "")
+	s.audit(ctx, &store.AuditEntry{Actor: actorFromContext(ctx, s.authenticator), Action: store.AuditActionTerminate, Target: runID})
 
 	return &cairnosv1.TerminateRunResponse{RunId: runID, Status: cancelAckStatus}, nil
 }
@@ -147,9 +152,9 @@ func (s *governanceService) ListAudit(ctx context.Context, req *cairnosv1.ListAu
 		limit = defaultListLimit
 	}
 
-	entries, err := s.store.ListAudit(ctx, store.AuditFilter{Limit: limit})
+	entries, err := s.auditLog.ListAudit(ctx, limit)
 	if err != nil {
-		return nil, canonicalStatus(err)
+		return nil, CanonicalStatus(err)
 	}
 
 	out := make([]*cairnosv1.AuditEntry, 0, len(entries))
@@ -163,14 +168,8 @@ func (s *governanceService) ListAudit(ctx context.Context, req *cairnosv1.ListAu
 // audit writes one append-only governance row, logging a write failure rather
 // than failing the control action: the action already happened, and losing
 // the audit row must not undo it or surface as the caller's error.
-func (s *governanceService) audit(ctx context.Context, actor, action, target, detail string) {
-	entry := &store.AuditEntry{Actor: actor, Action: action, Target: target, Detail: detail}
-	if err := s.store.AppendAudit(ctx, entry); err != nil {
-		s.logger.Error("append governance audit", "action", action, "target", target, "error", err)
+func (s *governanceService) audit(ctx context.Context, entry *store.AuditEntry) {
+	if err := s.auditLog.AppendAudit(ctx, entry); err != nil {
+		s.logger.Error("append governance audit", "action", entry.Action, "target", entry.Target, "error", err)
 	}
-}
-
-// actor names who performed a control action for the audit row.
-func (s *governanceService) actor(ctx context.Context) string {
-	return actorFromContext(ctx, s.authenticator)
 }

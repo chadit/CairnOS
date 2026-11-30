@@ -12,6 +12,7 @@ package bitwarden
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -125,13 +126,18 @@ func checkComplete(creds Credentials, path string) error {
 	}
 
 	if IsChezmoiConfig(path) {
-		return cairnerr.Wrapf(ErrMissingCredentials, CodeCredentials,
-			"%s has no [data.secret] %s, and the environment has no %s",
-			path, strings.Join(missingKeys, ", "), strings.Join(missingEnv, ", "))
+		return &cairnerr.Error{
+			Code:    CodeCredentials,
+			Message: fmt.Sprintf("%s has no [data.secret] %s, and the environment has no %s", path, strings.Join(missingKeys, ", "), strings.Join(missingEnv, ", ")),
+			Cause:   ErrMissingCredentials,
+		}
 	}
 
-	return cairnerr.Wrapf(ErrMissingCredentials, CodeCredentials, "%s is missing from %s and the environment",
-		strings.Join(missingEnv, ", "), path)
+	return &cairnerr.Error{
+		Code:    CodeCredentials,
+		Message: fmt.Sprintf("%s is missing from %s and the environment", strings.Join(missingEnv, ", "), path),
+		Cause:   ErrMissingCredentials,
+	}
 }
 
 // IsChezmoiConfig reports whether path names a chezmoi config. The comparison
@@ -153,7 +159,7 @@ func HoldsChezmoiCredentials(path string, rootOwnedOnly bool) (bool, error) {
 	}
 
 	if err != nil {
-		return false, cairnerr.Wrapf(err, CodeCredentials, "open %s: %v", path, err)
+		return false, &cairnerr.Error{Code: CodeCredentials, Message: fmt.Sprintf("open %s: %v", path, err), Cause: err}
 	}
 
 	defer func() { _ = file.Close() }()
@@ -195,7 +201,7 @@ func readCredentialsFile(path string, rootOwnedOnly bool) (map[string]string, er
 	}
 
 	if err != nil {
-		return nil, cairnerr.Wrapf(err, CodeCredentials, "open %s: %v", path, err)
+		return nil, &cairnerr.Error{Code: CodeCredentials, Message: fmt.Sprintf("open %s: %v", path, err), Cause: err}
 	}
 
 	defer func() { _ = file.Close() }()
@@ -226,7 +232,7 @@ func checkOwnedBy(file *os.File, path string, rootOwnedOnly bool) error {
 
 	info, err := file.Stat()
 	if err != nil {
-		return cairnerr.Wrapf(err, CodeCredentials, "read %s: %v", path, err)
+		return &cairnerr.Error{Code: CodeCredentials, Message: fmt.Sprintf("read %s: %v", path, err), Cause: err}
 	}
 
 	owner, known := fileUID(info)
@@ -234,20 +240,24 @@ func checkOwnedBy(file *os.File, path string, rootOwnedOnly bool) error {
 		return nil
 	}
 
-	return cairnerr.Wrapf(ErrNotRootOwned, CodeCredentials, "%s belongs to uid %d: %v", path, owner, ErrNotRootOwned)
+	return &cairnerr.Error{
+		Code:    CodeCredentials,
+		Message: fmt.Sprintf("%s belongs to uid %d: %v", path, owner, ErrNotRootOwned),
+		Cause:   ErrNotRootOwned,
+	}
 }
 
 // checkOwnerOnly refuses a file anybody but its owner can read.
 func checkOwnerOnly(file *os.File, path string) error {
 	info, err := file.Stat()
 	if err != nil {
-		return cairnerr.Wrapf(err, CodeCredentials, "read %s: %v", path, err)
+		return &cairnerr.Error{Code: CodeCredentials, Message: fmt.Sprintf("read %s: %v", path, err), Cause: err}
 	}
 
 	if perm := info.Mode().Perm(); perm&^credentialsPerm != 0 {
-		return vaultError(CodeCredentials,
+		return fmt.Errorf("check credentials file mode: %w", cairnerr.Newf(CodeCredentials,
 			"%s is mode %04o; it opens a vault and must be %04o or stricter",
-			path, perm, credentialsPerm)
+			path, perm, credentialsPerm))
 	}
 
 	return nil
@@ -297,11 +307,11 @@ func tomlProblem(err error, path string) error {
 	if decodeErr, isDecode := errors.AsType[*toml.DecodeError](err); isDecode {
 		row, column := decodeErr.Position()
 
-		return vaultError(CodeCredentials, "%s cannot be read as a chezmoi config at line %d, column %d",
-			path, row, column)
+		return fmt.Errorf("decode chezmoi config: %w", cairnerr.Newf(CodeCredentials, "%s cannot be read as a chezmoi config at line %d, column %d",
+			path, row, column))
 	}
 
-	return cairnerr.Wrapf(err, CodeCredentials, "read %s: %v", path, err)
+	return &cairnerr.Error{Code: CodeCredentials, Message: fmt.Sprintf("read %s: %v", path, err), Cause: err}
 }
 
 // parseCredentialsFile reads the KEY=VALUE lines the file is allowed to carry.
@@ -324,7 +334,11 @@ func parseCredentialsFile(file *os.File, path string) (map[string]string, error)
 	}
 
 	if scanErr := scanner.Err(); scanErr != nil {
-		return nil, cairnerr.Wrapf(scanErr, CodeCredentials, "read %s: %v", path, scanErr)
+		return nil, &cairnerr.Error{
+			Code:    CodeCredentials,
+			Message: fmt.Sprintf("read %s: %v", path, scanErr),
+			Cause:   scanErr,
+		}
 	}
 
 	return values, nil

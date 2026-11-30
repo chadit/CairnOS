@@ -15,19 +15,20 @@ import (
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/telemetry"
 	"github.com/chadit/CairnOS/internal/workflow"
+	"github.com/chadit/CairnOS/pkg/runner"
 )
 
 const runUsage = "usage: cairnos run <workflow.toml> [--input k=v ...] [--dir D]\n"
 
 func (a *App) cmdRun(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("run", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdRun, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
 	var inputs inputFlags
 
 	flags.Var(&inputs, "input", "workflow input as key=value (repeatable)")
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	path, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -54,13 +55,15 @@ func (a *App) cmdRun(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "run", *dirFlag, runStoreBackends())
+	cmd := storeCommand{label: subcmdRun, dir: *dirFlag}
+
+	db, cfg, code, proceed := openAt(ctx, a, cmd, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	mem, _, code, proceed := openAt(ctx, a, "run", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, cmd, memoryBackends())
 	if !proceed {
 		return code
 	}
@@ -73,15 +76,17 @@ func (a *App) cmdRun(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	return a.executeRun(ctx, &cfg, db, mem, flow, values, filepath.Join(dir, workflowsDirName))
+	env := localEngine{cfg: &cfg, db: db, mem: mem, workflowsDir: filepath.Join(dir, workflowsDirName)}
+
+	return a.executeRun(ctx, env, flow, values)
 }
 
 // executeRun reconciles interrupted work, wires the engine (agent loop and
 // telemetry included), runs the flow, and renders the outcome. A held run parked
 // on an approval exits OK, because the operator decides it later with
 // `cairnos runs approve`.
-func (a *App) executeRun(ctx context.Context, cfg *config.Config, db store.Store, mem memory.Store, flow *workflow.Workflow, values map[string]any, workflowsDir string) int {
-	reconciled, err := db.ReconcileInterrupted(ctx)
+func (a *App) executeRun(ctx context.Context, env localEngine, flow *workflow.Workflow, values map[string]any) int {
+	reconciled, err := env.db.upkeep.ReconcileInterrupted(ctx)
 	if err != nil {
 		a.printErrf("run: reconcile interrupted runs: %v\n", err)
 
@@ -92,7 +97,7 @@ func (a *App) executeRun(ctx context.Context, cfg *config.Config, db store.Store
 		a.logger.Info("reconciled interrupted runs", "count", reconciled)
 	}
 
-	eng, cleanup, code, proceed := a.buildEngine(ctx, "run", workflowsDir, cfg, db, mem)
+	eng, _, cleanup, code, proceed := a.buildEngine(ctx, subcmdRun, env)
 	if !proceed {
 		return code
 	}
@@ -111,7 +116,7 @@ func (a *App) executeRun(ctx context.Context, cfg *config.Config, db store.Store
 		return ExitFailure
 	}
 
-	a.printRunSummary(ctx, db, run)
+	a.printRunSummary(ctx, env.db.reader, run)
 
 	if run.Status == store.RunSucceeded || run.Status == store.RunHeld {
 		return ExitOK
@@ -120,25 +125,40 @@ func (a *App) executeRun(ctx context.Context, cfg *config.Config, db store.Store
 	return ExitFailure
 }
 
-// buildEngine wires the runner registry, telemetry, agent loop, and governance
-// onto an engine for a one-shot CLI command, returning a cleanup that flushes
-// telemetry and closes the registry. run and replay share it, so both execute
-// against an identically configured engine. A local command honors budgets and
-// pauses too: governance is an engine feature, not a serve-only one.
-func (a *App) buildEngine(ctx context.Context, label, workflowsDir string, cfg *config.Config, db store.Store, mem memory.Store) (*engine.Engine, func(), int, bool) {
-	tel, err := telemetry.Setup(ctx, oneShotTelemetry(cfg.Telemetry), appVersion(), nil)
+// localEngine is what a command that runs workflows in its own process builds
+// its engine over: the loaded config, the run and memory stores, and the
+// workflows directory, which resolves sub-workflows and whose parent is the
+// CairnOS home.
+type localEngine struct {
+	cfg          *config.Config
+	db           *runStores
+	mem          memory.Store
+	workflowsDir string
+}
+
+// buildEngine wires the runner registry, telemetry, agent loop, governance, and
+// sub-workflow resolver onto an engine for a command outside serve, and returns
+// the registry with a cleanup that flushes telemetry and closes it. run,
+// replay, approve, and schedule run all build through it, so none drifts. A
+// local command honors budgets and pauses: governance is an engine feature.
+func (a *App) buildEngine(ctx context.Context, label string, env localEngine) (*engine.Engine, *runner.Registry, func(), int, bool) {
+	cfg, db, mem, workflowsDir := env.cfg, env.db, env.mem, env.workflowsDir
+
+	tel, err := telemetry.Setup(ctx, localTelemetry(cfg.Telemetry), appVersion(), nil)
 	if err != nil {
 		a.printErrf("%s: telemetry: %v\n", label, err)
 
-		return nil, nil, ExitFailure, false
+		return nil, nil, nil, ExitFailure, false
 	}
 
-	source, closeSource, err := a.buildSecretSource(ctx, cairnHome(workflowsDir), cfg)
+	// The secrets store resolves its path against the CairnOS home, which is the
+	// parent of the workflows directory.
+	source, closeSource, err := a.buildSecretSource(ctx, filepath.Dir(workflowsDir), cfg)
 	if err != nil {
 		a.closeTelemetry(ctx, tel)
 		a.printErrf("%s: %v\n", label, err)
 
-		return nil, nil, ExitFailure, false
+		return nil, nil, nil, ExitFailure, false
 	}
 
 	credManager, err := buildCredentialManager(ctx, cfg, source)
@@ -147,27 +167,29 @@ func (a *App) buildEngine(ctx context.Context, label, workflowsDir string, cfg *
 		a.runCloser("secret source", closeSource)
 		a.printErrf("%s: %v\n", label, err)
 
-		return nil, nil, ExitFailure, false
+		return nil, nil, nil, ExitFailure, false
 	}
 
-	registry, err := newRegistry(ctx, cfg.Runners, sourcesFor(cfg.Sources), cfg.Hosts, a.envLookup(), mem, nil, credManager, nil,
-		nil, a.logger, a.runnerTransport)
+	deps := a.registryDeps(cfg, a.logger)
+	deps.mem, deps.credLookup = mem, credManager
+
+	registry, err := newRegistry(ctx, cfg, deps)
 	if err != nil {
 		a.closeTelemetry(ctx, tel)
 		a.runCloser("secret source", closeSource)
 		a.printErrf("%s: %v\n", label, err)
 
-		return nil, nil, ExitFailure, false
+		return nil, nil, nil, ExitFailure, false
 	}
 
 	engCfg := engineConfig(cfg, source)
 	engCfg.Instrumentation = tel.Recorder()
-	engCfg.AgentExecutor = agentloop.New(registry, mem, db, tel.Recorder())
-	engCfg.Budget = db
-	engCfg.Pause = db
+	engCfg.AgentExecutor = agentloop.New(registry, agentloop.Options{Memory: mem, Steps: db.steps, Instrumentation: tel.Recorder()})
+	engCfg.Budget = db.spend
+	engCfg.Pause = db.pauses
 	engCfg.Workflows = api.NewWorkflowResolver(workflowsDir, a.logger)
 
-	eng := engine.New(engCfg, registry, db)
+	eng := engine.New(&engCfg, registry, engine.Stores{RunWriter: db.writer, RunReader: db.reader, ApprovalStore: db.approvals})
 
 	cleanup := func() {
 		a.closeTelemetry(ctx, tel)
@@ -179,10 +201,10 @@ func (a *App) buildEngine(ctx context.Context, label, workflowsDir string, cfg *
 		cleanup()
 		a.printErrf("%s: telemetry: %v\n", label, err)
 
-		return nil, nil, ExitFailure, false
+		return nil, nil, nil, ExitFailure, false
 	}
 
-	return eng, cleanup, ExitOK, true
+	return eng, registry, cleanup, ExitOK, true
 }
 
 // rejectedBeforeAnyRecord reports whether the engine refused before any run
@@ -195,35 +217,29 @@ func rejectedBeforeAnyRecord(err error) bool {
 	return isValidation && len(problems) > 0
 }
 
-// oneShotTelemetry drops the Prometheus listener from a telemetry config. A
-// one-shot command has nothing to scrape, and binding the port would collide
-// with a serve process on the same machine. The hooks still fire: with an OTLP
-// endpoint they push on the deferred shutdown flush, and without one they cost
-// nearly nothing while trace IDs reach the logs.
-func oneShotTelemetry(cfg config.Telemetry) config.Telemetry {
+// localTelemetry drops the Prometheus listener from a telemetry config. Only
+// serve exposes a scrape endpoint, and another command binding the port would
+// collide with a serve process on the same machine. With an OTLP endpoint,
+// metrics still push on the periodic reader's interval and at the shutdown
+// flush; without one the hooks cost nearly nothing while trace IDs reach logs.
+func localTelemetry(cfg config.Telemetry) config.Telemetry {
 	cfg.Prometheus = ""
 
 	return cfg
-}
-
-// cairnHome returns the home the secrets store resolves its path against, which
-// is the parent of the workflows directory every caller passes.
-func cairnHome(workflowsDir string) string {
-	return filepath.Dir(workflowsDir)
 }
 
 // executeReplay wires the engine and replays a prior run, seeding its
 // succeeded actions and re-executing the rest, then renders the outcome. The
 // prior run, its results, and the current workflow arrive already resolved and
 // hash-checked by the caller.
-func (a *App) executeReplay(ctx context.Context, cfg *config.Config, db store.Store, mem memory.Store, prior *store.Run, results []*store.ActionResult, flow *workflow.Workflow, workflowsDir string) int {
-	eng, cleanup, code, proceed := a.buildEngine(ctx, "runs replay", workflowsDir, cfg, db, mem)
+func (a *App) executeReplay(ctx context.Context, env localEngine, sources *replaySources) int {
+	eng, _, cleanup, code, proceed := a.buildEngine(ctx, "runs replay", env)
 	if !proceed {
 		return code
 	}
 	defer cleanup()
 
-	run, err := eng.ReplayRun(ctx, prior, results, flow)
+	run, err := eng.ReplayRun(ctx, sources.prior, sources.results, sources.flow)
 	if err != nil {
 		if rejectedBeforeAnyRecord(err) {
 			a.printWorkflowErrors(err)
@@ -236,8 +252,8 @@ func (a *App) executeReplay(ctx context.Context, cfg *config.Config, db store.St
 		return ExitFailure
 	}
 
-	a.printOutf("replaying run %s as %s\n", prior.ID, run.ID)
-	a.printRunSummary(ctx, db, run)
+	a.printOutf("replaying run %s as %s\n", sources.prior.ID, run.ID)
+	a.printRunSummary(ctx, env.db.reader, run)
 
 	if run.Status == store.RunSucceeded {
 		return ExitOK
@@ -248,7 +264,7 @@ func (a *App) executeReplay(ctx context.Context, cfg *config.Config, db store.St
 
 // printRunSummary renders per-action status and cost lines plus the run
 // outcome.
-func (a *App) printRunSummary(ctx context.Context, db store.Store, run *store.Run) {
+func (a *App) printRunSummary(ctx context.Context, db store.RunReader, run *store.Run) {
 	results, err := db.ListActionResults(ctx, run.ID)
 	if err != nil {
 		a.logger.Warn("list action results", "run", run.ID, "error", err)

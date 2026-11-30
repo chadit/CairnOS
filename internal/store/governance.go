@@ -25,12 +25,6 @@ type AuditEntry struct {
 	Detail    string // free-form context, e.g. the pause reason
 }
 
-// AuditFilter narrows ListAudit.
-type AuditFilter struct {
-	// Limit caps the result count; zero means the caller's default.
-	Limit int
-}
-
 // WorkflowPause is the persisted pause flag for one workflow name. Presence
 // means paused; PausedAt, Actor, and Reason record who paused it and why.
 type WorkflowPause struct {
@@ -40,16 +34,6 @@ type WorkflowPause struct {
 	Reason       string
 }
 
-// GovernanceStore is the governance slice of the store: the append-only audit
-// log, the per-workflow pause flag, and the per-period spend query budgets
-// read. Split out so the engine and the governance API depend on this narrow
-// surface instead of all of Store.
-type GovernanceStore interface {
-	AuditLog
-	WorkflowPauseStore
-	SpendLedger
-}
-
 // AuditLog is the append-only record of governance actions. It has no update
 // or delete, so a written row is never rewritten.
 type AuditLog interface {
@@ -57,8 +41,9 @@ type AuditLog interface {
 	// ULID and a zero CreatedAt with the current time.
 	AppendAudit(ctx context.Context, entry *AuditEntry) error
 
-	// ListAudit returns audit rows newest-first, narrowed by the filter.
-	ListAudit(ctx context.Context, filter AuditFilter) ([]*AuditEntry, error)
+	// ListAudit returns audit rows newest-first, at most limit of them when
+	// limit is positive and every row otherwise.
+	ListAudit(ctx context.Context, limit int) ([]*AuditEntry, error)
 }
 
 // WorkflowPauseStore holds the per-workflow pause flags the engine checks
@@ -75,9 +60,6 @@ type WorkflowPauseStore interface {
 	// GetWorkflowPause fetches one workflow's pause flag, reporting whether
 	// the workflow is paused.
 	GetWorkflowPause(ctx context.Context, workflowName string) (*WorkflowPause, bool, error)
-
-	// ListWorkflowPauses returns every paused workflow, newest pause first.
-	ListWorkflowPauses(ctx context.Context) ([]*WorkflowPause, error)
 }
 
 // SpendLedger answers the budget question: how much a workflow has spent in

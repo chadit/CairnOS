@@ -46,7 +46,7 @@ func (a *App) cmdServe(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -65,31 +65,33 @@ func (a *App) cmdServe(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "serve", *dirFlag, runStoreBackends())
+	cmd := storeCommand{label: subcmdServe, dir: *dirFlag}
+
+	db, cfg, code, proceed := openAt(ctx, a, cmd, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	mem, _, code, proceed := openAt(ctx, a, "serve", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, cmd, memoryBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(mem)
 
-	vaultDB, _, code, proceed := openAt(ctx, a, "serve", *dirFlag, vaultBackends())
+	vaultDB, _, code, proceed := openAt(ctx, a, cmd, vaultBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(vaultDB)
 
-	rulesSvc, _, code, proceed := openAt(ctx, a, "serve", *dirFlag, rulesBackends())
+	rulesSvc, _, code, proceed := openAt(ctx, a, cmd, rulesBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(rulesSvc)
 
-	scheds, _, code, proceed := openAt(ctx, a, "serve", *dirFlag, scheduleBackends())
+	scheds, _, code, proceed := openAt(ctx, a, cmd, scheduleBackends())
 	if !proceed {
 		return code
 	}
@@ -98,7 +100,7 @@ func (a *App) cmdServe(ctx context.Context, args []string) int {
 	var keyStore authStore
 
 	if cfg.Auth.Enabled {
-		keyStore, _, code, proceed = openAt(ctx, a, "serve", *dirFlag, authBackends())
+		keyStore, _, code, proceed = openAt(ctx, a, cmd, authBackends())
 		if !proceed {
 			return code
 		}
@@ -108,7 +110,7 @@ func (a *App) cmdServe(ctx context.Context, args []string) int {
 	var tenants tenancyStore
 
 	if cfg.OAuth.Enabled {
-		tenants, _, code, proceed = openAt(ctx, a, "serve", *dirFlag, tenancyBackends())
+		tenants, _, code, proceed = openAt(ctx, a, cmd, tenancyBackends())
 		if !proceed {
 			return code
 		}
@@ -141,7 +143,7 @@ func (a *App) cmdServe(ctx context.Context, args []string) int {
 // argument instead of a long parameter list (gocritic paramTypeCombine,
 // varnamelen on a wide signature).
 type serveStores struct {
-	db       store.Store
+	db       *runStores
 	mem      memory.Store
 	vault    vault.Store
 	rules    rules.Service
@@ -152,6 +154,9 @@ type serveStores struct {
 	// engine and the webhook ingress both resolve through it, so a store secret
 	// is not visible to one and hidden from the other.
 	secrets secrets.Source
+	// authn is the authenticator attachServeAuth builds from keyStore. It stays
+	// nil when auth is off, which keeps the API serving without token checks.
+	authn *auth.Authenticator
 }
 
 // runServe wires telemetry, the manager, the engine, the API server, the
@@ -164,11 +169,8 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 
 	a.serveFail = newServeFailNotifier(cfg, dir, a.envLookup(), a.bridgeTransport, a.logger)
 
-	authn, err := buildAuthenticator(cfg, stores.keyStore, a.envLookup(), a.keyHashCost)
-	if err != nil {
-		a.printErrf("serve: auth: %v\n", err)
-
-		return ExitFailure
+	if code, authReady := a.attachServeAuth(cfg, stores); !authReady {
+		return code
 	}
 
 	credManager, proceed := a.buildServeCredentials(ctx, cfg, stores.secrets)
@@ -176,7 +178,7 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 		return ExitFailure
 	}
 
-	reconciled, err := db.ReconcileInterrupted(ctx)
+	reconciled, err := db.upkeep.ReconcileInterrupted(ctx)
 	if err != nil {
 		a.printErrf("serve: reconcile interrupted runs: %v\n", err)
 
@@ -212,8 +214,11 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 
 	msgRegistry := messaging.NewRegistry()
 
-	registry, sourceNotifier, err := newServeRegistry(ctx, cfg, reconcile, a.envLookup(), mem, stores.rules, credManager,
-		NewMessageSender(msgRegistry, logger), db, logger, a.runnerTransport)
+	runnerDeps := a.registryDeps(cfg, logger)
+	runnerDeps.mem, runnerDeps.rulesSvc, runnerDeps.credLookup = mem, stores.rules, credManager
+	runnerDeps.msgSender, runnerDeps.msgThreads = NewMessageSender(msgRegistry, logger), db.threads
+
+	registry, sourceNotifier, err := newServeRegistry(ctx, cfg, reconcile, runnerDeps)
 	if err != nil {
 		return a.failServe(ctx, tel, "runners", err)
 	}
@@ -252,8 +257,10 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 		transport:    a.serveTransport,
 	})
 
-	chatAgent, personalities, code, mounted := a.attachChat(ctx, cfg, tel, apiCfg, &chatDeps{
-		store:        db,
+	mount := &serveMount{cfg: cfg, tel: tel, apiCfg: apiCfg}
+
+	chatAgent, personalities, code, mounted := a.attachChat(ctx, mount, &chatDeps{
+		store:        db.chat,
 		memory:       mem,
 		vault:        stores.vault,
 		registry:     registry,
@@ -267,11 +274,12 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 		return code
 	}
 
-	bridges, code, bridgesMounted := a.buildServeBridges(ctx, cfg, tel, msgRegistry, &bridgeDeps{
-		chat:    chatAgent,
-		store:   db,
-		metrics: &bridgeMetricsAdapter{rec: tel.Recorder()},
-		logger:  logger,
+	bridges, code, bridgesMounted := a.buildServeBridges(ctx, cfg, tel, &bridgeDeps{
+		chat:     chatAgent,
+		store:    db.bridges,
+		metrics:  &bridgeMetricsAdapter{rec: tel.Recorder()},
+		registry: msgRegistry,
+		logger:   logger,
 	})
 	if !bridgesMounted {
 		return code
@@ -281,11 +289,11 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 
 	attachMessagingServe(apiCfg, msgRegistry, tel)
 
-	applyServeAuth(apiCfg, cfg, authn)
+	applyServeAuth(apiCfg, cfg, stores.authn)
 
-	if attachA2AServeErr, a2aMounted := a.attachA2AServe(ctx, cfg, tel, apiCfg, &a2aServeDeps{
+	if attachA2AServeErr, a2aMounted := a.attachA2AServe(ctx, mount, &a2aServeDeps{
 		manager:      manager,
-		store:        db,
+		store:        db.reader,
 		core:         bridges.core,
 		identities:   msgRegistry,
 		workflowsDir: workflowsDir,
@@ -294,14 +302,14 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 		return attachA2AServeErr
 	}
 
-	if attachOAuthServeErr, oauthMounted := a.attachOAuthServe(ctx, cfg, tel, authn, stores.tenants, apiCfg, logger); !oauthMounted {
+	if attachOAuthServeErr, oauthMounted := a.attachOAuthServe(ctx, mount, stores.authn, stores.tenants, logger); !oauthMounted {
 		return attachOAuthServeErr
 	}
 
-	closeHooks, code, hooksMounted := a.attachWebhookServe(ctx, cfg, tel, dir, apiCfg, &webhookDeps{
+	closeHooks, code, hooksMounted := a.attachWebhookServe(ctx, mount, dir, &webhookDeps{
 		scheds:  scheds,
 		manager: manager,
-		pauses:  db,
+		pauses:  db.pauses,
 		secrets: stores.secrets,
 		logger:  logger,
 	})
@@ -310,23 +318,23 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 	}
 	defer a.runCloser("webhook store", closeHooks)
 
-	if code, mcpMounted := a.attachMCPServe(ctx, cfg, tel, apiCfg, &mcpServeDeps{
+	if code, mcpMounted := a.attachMCPServe(ctx, mount, &mcpServeDeps{
 		manager:      manager,
-		store:        db,
+		store:        db.reader,
 		memory:       mem,
 		rules:        stores.rules,
 		workflowsDir: workflowsDir,
-		authn:        authn,
+		authn:        stores.authn,
 		logger:       logger,
 	}); !mcpMounted {
 		return code
 	}
 
-	if code, compatMounted := a.attachOpenAICompatServe(ctx, cfg, tel, apiCfg, &openaiCompatDeps{
+	if code, compatMounted := a.attachOpenAICompatServe(ctx, mount, &openaiCompatDeps{
 		agent:         chatAgent,
 		personalities: personalities,
-		store:         db,
-		authn:         authn,
+		store:         db.chat,
+		authn:         stores.authn,
 		logger:        logger,
 	}); !compatMounted {
 		return code
@@ -361,6 +369,15 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 		secrets:  stores.secrets,
 		dir:      dir,
 	})
+}
+
+// serveMount is what each optional serve surface mounts onto: the loaded
+// config, the telemetry a failed mount reports through, and the API config
+// that takes the surface's handlers.
+type serveMount struct {
+	cfg    *config.Config
+	tel    *telemetry.Telemetry
+	apiCfg *api.Config
 }
 
 // serveRuntime bundles what serveAndDrain runs the background loops and the
@@ -398,8 +415,8 @@ func (a *App) serveAndDrain(ctx context.Context, cfg *config.Config, stores *ser
 
 	a.printOutf("serving; interrupt to stop\n")
 
-	sweepDone := startSweep(ctx, cfg, stores.db, stores.keyStore, logger)
-	hiveDone := a.startHiveSubscribe(ctx, cfg, deps.secrets, stores.db, stores.scheds, logger)
+	sweepDone := startSweep(ctx, cfg, stores.db.upkeep, stores.keyStore, logger)
+	hiveDone := a.startHiveSubscribe(ctx, cfg, stores, logger)
 	usageDone := a.startUsageRefresh(ctx, deps.registry, logger)
 	updateDone := a.startAutoUpdate(ctx, &cfg.Update, deps.dir, deps.drain, logger)
 
@@ -409,7 +426,7 @@ func (a *App) serveAndDrain(ctx context.Context, cfg *config.Config, stores *ser
 		scheds:  stores.scheds,
 		manager: deps.manager,
 		drain:   deps.drain,
-		pauses:  stores.db,
+		pauses:  stores.db.pauses,
 		queue:   deps.queue,
 		sources: buildPollSources(deps.registry),
 		cfg:     &cfg.Scheduler,
@@ -460,7 +477,13 @@ func newServeAPIConfig(cfg *config.Config, stores *serveStores, deps *serveAPIDe
 		GRPCAddr:     cfg.API.GRPC,
 		HTTPAddr:     cfg.API.HTTP,
 		WorkflowsDir: deps.workflowsDir,
-		Store:        stores.db,
+		Runs:         stores.db.reader,
+		Approvals:    stores.db.approvals,
+		Versions:     stores.db.versions,
+		Suggestions:  stores.db.suggestions,
+		Pauses:       stores.db.pauses,
+		Spend:        stores.db.spend,
+		Audit:        stores.db.audit,
 		Memory:       stores.mem,
 		Vault:        stores.vault,
 		Rules:        stores.rules,
@@ -501,7 +524,7 @@ func applyServeAuth(apiCfg *api.Config, cfg *config.Config, authn *auth.Authenti
 // serveEngineDeps bundles what buildServeEngine wires onto the serve-mode
 // engine, so the helper takes one argument instead of a long parameter list.
 type serveEngineDeps struct {
-	db           store.Store
+	db           *runStores
 	mem          memory.Store
 	secrets      secrets.Source
 	manager      *api.Manager
@@ -522,17 +545,17 @@ func buildServeEngine(ctx context.Context, cfg *config.Config, deps *serveEngine
 	engCfg.NewID = deps.manager.NewID
 	engCfg.OnEvent = WrapRunFailedFanout(ctx, deps.manager.Dispatch, deps.fanout)
 	engCfg.Instrumentation = deps.tel.Recorder()
-	engCfg.AgentExecutor = agentloop.New(deps.registry, deps.mem, deps.db, deps.tel.Recorder())
+	engCfg.AgentExecutor = agentloop.New(deps.registry, agentloop.Options{Memory: deps.mem, Steps: deps.db.steps, Instrumentation: deps.tel.Recorder()})
 	engCfg.Workflows = api.NewWorkflowResolver(deps.workflowsDir, deps.logger)
 
 	if notifier := NewBudgetFanoutNotifier(deps.fanout, deps.logger); notifier != nil {
 		engCfg.Notifier = notifier
 	}
 
-	engCfg.Budget = deps.db
-	engCfg.Pause = deps.db
+	engCfg.Budget = deps.db.spend
+	engCfg.Pause = deps.db.pauses
 
-	eng := engine.New(engCfg, deps.registry, deps.db)
+	eng := engine.New(&engCfg, deps.registry, engine.Stores{RunWriter: deps.db.writer, RunReader: deps.db.reader, ApprovalStore: deps.db.approvals})
 	deps.manager.Bind(eng)
 
 	if err := wireBreakerTelemetry(ctx, eng, deps.tel.Recorder()); err != nil {
@@ -559,7 +582,7 @@ const hiveSubscribeInterval = time.Hour
 // the same human review as local suggestions. It returns nil and starts nothing
 // when the hive is disabled. Subscribing is receive-only and never publishes,
 // so the loop is safe regardless of the publish gate.
-func (a *App) startHiveSubscribe(ctx context.Context, cfg *config.Config, source secrets.Source, db store.Store, scheds scheduleStore, logger *slog.Logger) <-chan struct{} {
+func (a *App) startHiveSubscribe(ctx context.Context, cfg *config.Config, stores *serveStores, logger *slog.Logger) <-chan struct{} {
 	if !cfg.Hive.Enabled {
 		return nil
 	}
@@ -571,14 +594,14 @@ func (a *App) startHiveSubscribe(ctx context.Context, cfg *config.Config, source
 		return nil
 	}
 
-	coord := newHiveCoordinator(scheds)
+	coord := newHiveCoordinator(stores.scheds)
 	if coord == nil {
 		logger.Warn("hive subscribe loop not started: no postgres coordinator for the hive primary")
 
 		return nil
 	}
 
-	client, err := a.buildHiveClient(ctx, source, cfg)
+	client, err := a.buildHiveClient(ctx, stores.secrets, cfg)
 	if err != nil {
 		logger.Warn("hive subscribe loop not started", "error", err)
 		closeCoordinator(ctx, coord, logger)
@@ -586,7 +609,7 @@ func (a *App) startHiveSubscribe(ctx context.Context, cfg *config.Config, source
 		return nil
 	}
 
-	ingester, err := hive.NewIngester(db, store.NewID)
+	ingester, err := hive.NewIngester(stores.db.suggestions, store.NewID)
 	if err != nil {
 		logger.Warn("hive subscribe loop not started", "error", err)
 		closeCoordinator(ctx, coord, logger)
@@ -594,21 +617,38 @@ func (a *App) startHiveSubscribe(ctx context.Context, cfg *config.Config, source
 		return nil
 	}
 
+	subscription := &hiveSubscription{
+		coord:      coord,
+		client:     client,
+		ingester:   ingester,
+		categories: hiveCategories(cfg.Hive.Categories),
+		logger:     logger,
+	}
 	done := make(chan struct{})
-	categories := hiveCategories(cfg.Hive.Categories)
 
 	go func() {
 		defer close(done)
 		defer closeCoordinator(ctx, coord, logger)
 
-		runHiveSubscribeLoop(ctx, coord, client, ingester, categories, logger)
+		subscription.run(ctx)
 	}()
 
 	return done
 }
 
-// runHiveSubscribeLoop pulls tips on the interval until ctx cancels.
-func runHiveSubscribeLoop(ctx context.Context, coord scheduler.Coordinator, client *hive.HTTPHiveClient, ingester *hive.Ingester, categories []hive.Category, logger *slog.Logger) {
+// hiveSubscription is one node's hive subscribe loop: the coordinator that
+// elects the primary, the client it pulls the categories' tips from, and the
+// ingester that lands them in the suggestion queue.
+type hiveSubscription struct {
+	coord      scheduler.Coordinator
+	client     *hive.HTTPHiveClient
+	ingester   *hive.Ingester
+	logger     *slog.Logger
+	categories []hive.Category
+}
+
+// run pulls tips on the interval until ctx cancels.
+func (s *hiveSubscription) run(ctx context.Context) {
 	ticker := time.NewTicker(hiveSubscribeInterval)
 	defer ticker.Stop()
 
@@ -617,19 +657,19 @@ func runHiveSubscribeLoop(ctx context.Context, coord scheduler.Coordinator, clie
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pullHiveTips(ctx, coord, client, ingester, categories, logger)
+			s.pull(ctx)
 		}
 	}
 }
 
-// pullHiveTips runs one tick. A failed pull logs and waits for the next tick
-// rather than tearing down serve: network tips are a convenience, never
+// pull runs one tick. A failed pull logs and waits for the next tick rather
+// than tearing down serve: network tips are a convenience, never
 // load-bearing. Only the elected primary pulls; a follower node skips the tick,
 // so the cluster ingests each tip once.
-func pullHiveTips(ctx context.Context, coord scheduler.Coordinator, client *hive.HTTPHiveClient, ingester *hive.Ingester, categories []hive.Category, logger *slog.Logger) {
-	primary, err := coord.Leader(ctx)
+func (s *hiveSubscription) pull(ctx context.Context) {
+	primary, err := s.coord.Leader(ctx)
 	if err != nil {
-		logger.Warn("hive primary check", "error", err)
+		s.logger.Warn("hive primary check", "error", err)
 
 		return
 	}
@@ -638,22 +678,22 @@ func pullHiveTips(ctx context.Context, coord scheduler.Coordinator, client *hive
 		return
 	}
 
-	tips, err := client.Subscribe(ctx, categories)
+	tips, err := s.client.Subscribe(ctx, s.categories)
 	if err != nil {
-		logger.Warn("hive subscribe", "error", err)
+		s.logger.Warn("hive subscribe", "error", err)
 
 		return
 	}
 
-	saved, err := ingester.Ingest(ctx, tips)
+	saved, err := s.ingester.Ingest(ctx, tips)
 	if err != nil {
-		logger.Warn("hive ingest", "error", err)
+		s.logger.Warn("hive ingest", "error", err)
 
 		return
 	}
 
 	if saved > 0 {
-		logger.Info("hive tips ingested into suggestion queue", "count", saved)
+		s.logger.Info("hive tips ingested into suggestion queue", "count", saved)
 	}
 }
 
@@ -694,11 +734,11 @@ func (a *App) startUsageRefresh(ctx context.Context, registry *runner.Registry, 
 // in-flight pass to finish its writes. With auth on, the same pass clears
 // expired denylist rows. The denylist is assigned only when non-nil, so sweep's
 // own nil check stays meaningful.
-func startSweep(ctx context.Context, cfg *config.Config, db store.Store, keyStore authStore, logger *slog.Logger) <-chan struct{} {
+func startSweep(ctx context.Context, cfg *config.Config, pruner sweep.Pruner, keyStore authStore, logger *slog.Logger) <-chan struct{} {
 	done := make(chan struct{})
 
 	sweepCfg := &sweep.Config{
-		Store:    db,
+		Store:    pruner,
 		Interval: cfg.Retention.Sweep,
 		Runs:     cfg.Retention.Runs,
 		Outputs:  cfg.Retention.Outputs,
@@ -718,15 +758,32 @@ func startSweep(ctx context.Context, cfg *config.Config, db store.Store, keyStor
 	return done
 }
 
-// buildAuthenticator wires the authenticator from the config and
-// the signing material in the environment, with cost as the decoy's. A nil store
-// (auth disabled) yields a nil authenticator, which keeps the API serving
-// without token checks.
-func buildAuthenticator(cfg *config.Config, keyStore authStore, lookup environ.Lookup, cost auth.HashCost) (*auth.Authenticator, error) {
-	if keyStore == nil {
-		return nil, nil //nolint:nilnil // nil authenticator is the documented "auth disabled" state, not an error
+// attachServeAuth builds the authenticator into stores.authn when auth is on,
+// which a non-nil key store means. With auth off it leaves stores.authn nil.
+// It returns the failure exit code and false only when the signing material
+// does not load. runServe calls it before anything heavier starts, so a
+// missing secret fails fast.
+func (a *App) attachServeAuth(cfg *config.Config, stores *serveStores) (int, bool) {
+	if stores.keyStore == nil {
+		return ExitOK, true
 	}
 
+	authn, err := buildAuthenticator(cfg, stores.keyStore, a.envLookup(), a.keyHashCost)
+	if err != nil {
+		a.printErrf("serve: auth: %v\n", err)
+
+		return ExitFailure, false
+	}
+
+	stores.authn = authn
+
+	return ExitOK, true
+}
+
+// buildAuthenticator wires the authenticator from the config and the signing
+// material in the environment, with cost as the decoy's. keyStore must be
+// open: a caller with auth off has no store and does not call this.
+func buildAuthenticator(cfg *config.Config, keyStore authStore, lookup environ.Lookup, cost auth.HashCost) (*auth.Authenticator, error) {
 	material, err := auth.LoadMaterial(cfg.Auth.SigningAlgorithm, lookup.Get)
 	if err != nil {
 		return nil, fmt.Errorf("load signing material: %w", err)
@@ -756,7 +813,9 @@ func (a *App) serveUntilCanceled(ctx context.Context, server *api.Server, sched 
 	monitor := newReachMonitor(sched.fanout, a.logger)
 
 	enqueue := scheduler.NewSkipOverlapping(&scheduleEnqueueRunner{queue: sched.queue, logger: a.logger}, sched.queue, a.logger)
-	pollRunner := newPollAwareRunner(enqueue, sched.queue, sched.sources, sched.pauses, monitor, a.logger)
+	pollRunner := &PollAwareRunner{
+		inner: enqueue, queue: sched.queue, sources: sched.sources, pauses: sched.pauses, reach: monitor, logger: a.logger,
+	}
 
 	daemonCfg := scheduler.Config{
 		Store:  sched.scheds,
@@ -771,7 +830,14 @@ func (a *App) serveUntilCanceled(ctx context.Context, server *api.Server, sched 
 	daemon := scheduler.New(daemonCfg)
 
 	fire := api.NewFireRunner(sched.manager, sched.pauses, a.logger)
-	worker := newQueueWorker(sched.queue, &QueueRunnerAdapter{fire: fire, reach: monitor}, sched.cfg, sched.metrics, sched.fanout, monitor, a.logger)
+	worker := newQueueWorker(&queueWorkerDeps{
+		queue:   sched.queue,
+		runner:  &QueueRunnerAdapter{fire: fire, reach: monitor},
+		cfg:     sched.cfg,
+		metrics: sched.metrics,
+		fanout:  sched.fanout,
+		monitor: monitor,
+	}, a.logger)
 
 	daemonDone := make(chan error, oneShotChanSize)
 	workerDone := make(chan error, oneShotChanSize)

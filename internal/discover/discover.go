@@ -235,7 +235,7 @@ func resolvePath(path string) string {
 // the same path are duplicates and go.
 func (r *reconcile) ensure(ctx context.Context, path string, flow *workflow.Workflow, existing []scheduler.Schedule) error {
 	if len(existing) == 0 {
-		return r.add(ctx, path, flow, "workflow scheduled")
+		return r.add(ctx, path, flow)
 	}
 
 	keep, extra := existing[0], existing[1:]
@@ -245,24 +245,24 @@ func (r *reconcile) ensure(ctx context.Context, path string, flow *workflow.Work
 	if keep.Cron != flow.Schedule || keep.WorkflowName != flow.Name {
 		errs = append(errs,
 			r.removeAll(ctx, []scheduler.Schedule{keep}, "workflow schedule replaced"),
-			r.add(ctx, path, flow, "workflow scheduled"))
+			r.add(ctx, path, flow))
 	}
 
 	return errors.Join(errs...)
 }
 
 // add stores one entry and logs it.
-func (r *reconcile) add(ctx context.Context, path string, flow *workflow.Workflow, message string) error {
-	_, err := r.store.Add(ctx, &scheduler.Schedule{
+func (r *reconcile) add(ctx context.Context, path string, flow *workflow.Workflow) error {
+	sched := &scheduler.Schedule{
 		WorkflowPath: path,
 		WorkflowName: flow.Name,
 		Cron:         flow.Schedule,
-	})
-	if err != nil {
+	}
+	if _, err := r.store.Add(ctx, sched); err != nil {
 		return fmt.Errorf("schedule %s: %w", path, err)
 	}
 
-	r.info(message, flow.Name, path, flow.Schedule)
+	r.info("workflow scheduled", sched)
 
 	return nil
 }
@@ -280,19 +280,20 @@ func (r *reconcile) removeAll(ctx context.Context, entries []scheduler.Schedule,
 			continue
 		}
 
-		r.info(message, sched.WorkflowName, sched.WorkflowPath, sched.Cron)
+		r.info(message, sched)
 	}
 
 	return errors.Join(errs...)
 }
 
-// info logs one change with the fields every change line shares.
-func (r *reconcile) info(message, name, path, cron string) {
+// info logs one change to sched with the fields every change line shares.
+func (r *reconcile) info(message string, sched *scheduler.Schedule) {
 	if r.logger == nil {
 		return
 	}
 
-	r.logger.Info(message, "source", r.tree.Name, "workflow", name, "path", path, "cron", cron)
+	r.logger.Info(message, "source", r.tree.Name, "workflow", sched.WorkflowName,
+		"path", sched.WorkflowPath, "cron", sched.Cron)
 }
 
 // warn logs one file discovery passed over, with the reason.

@@ -71,14 +71,6 @@ func PinnedBitwardenVersion() string {
 	return bwVersion
 }
 
-// bwPinnedPath is where the pinned copy lives under home, which pinnedToolsHome
-// picks: the CairnOS home, or the system folder on a root run. It is keyed by
-// version so a pin bump installs beside the old one, and named bw because the
-// binary reads its own argv0.
-func bwPinnedPath(home string) string {
-	return filepath.Join(home, bwToolsDir, bwBinary, bwVersion, bwBinary)
-}
-
 // pinnedToolsHome is the folder the pinned copy is kept and run under. A
 // restricted run uses the root-owned system folder instead of the CairnOS
 // home, because the account that controls the home could swap a copy kept
@@ -344,8 +336,11 @@ func startRefused(path string, probeErr error) error {
 // cliPathRefusal is the error that stops a command over cli_path, naming the
 // key and the path the operator has to fix.
 func cliPathRefusal(path string, cause error) error {
-	return cairnerr.Wrapf(cause, CodeBitwardenCLIPath,
-		"[secrets.bitwarden] cli_path %s cannot be run by this account: %v", path, cause)
+	return &cairnerr.Error{
+		Code:    CodeBitwardenCLIPath,
+		Message: fmt.Sprintf("[secrets.bitwarden] cli_path %s cannot be run by this account: %v", path, cause),
+		Cause:   cause,
+	}
 }
 
 // cliPathMisconfigured reports whether err is a cliPathRefusal.
@@ -385,7 +380,9 @@ func (a *App) pinnedBitwarden(ctx context.Context, home, reason string) (bwChoic
 		return bwChoice{}, err
 	}
 
-	dest := bwPinnedPath(home)
+	// The path is keyed by version so a pin bump installs beside the old copy,
+	// and the file is named bw because the binary reads its own argv0.
+	dest := filepath.Join(home, bwToolsDir, bwBinary, bwVersion, bwBinary)
 
 	dir := filepath.Dir(dest)
 	if prepErr := prepareToolsDir(dir); prepErr != nil {

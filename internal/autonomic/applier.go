@@ -57,13 +57,13 @@ const (
 	annotationEnd   = "# <<< cairnos auto-apply"
 )
 
-// Store is the slice of store.Store the applier needs: the version store for
+// Stores is the slice of the store the applier needs: the version store for
 // rollback points, the suggestion store to read the approved suggestion, and
-// the audit log for the record. store.Store satisfies it.
-type Store interface {
+// the audit log for the record. Each field is one narrow role the wiring fills.
+type Stores struct {
 	store.WorkflowVersionStore
 	store.SuggestionStore
-	store.GovernanceStore
+	store.AuditLog
 }
 
 // Config gates the applier. AutoApplyEnabled is the master switch and defaults
@@ -90,18 +90,18 @@ type Config struct {
 // Applier applies approved output-neutral suggestions and reverts them. It
 // holds the store and its config; one value serves the whole node.
 type Applier struct {
-	store Store
+	store Stores
 	cfg   Config
 }
 
 // New builds an applier over a store and config. A nil Now falls back to
 // time.Now, so callers only set it in tests.
-func New(database Store, cfg Config) *Applier {
+func New(stores Stores, cfg Config) *Applier {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
 
-	return &Applier{store: database, cfg: cfg}
+	return &Applier{store: stores, cfg: cfg}
 }
 
 // ApplyResult reports what an Apply did: the workflow it touched, the hash of

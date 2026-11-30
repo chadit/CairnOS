@@ -64,7 +64,7 @@ max_parallel = 2
 
 	wantRunStatus(t, run, store.RunSucceeded)
 
-	each := wantActionStatus(t, db, run.ID, "each", store.ActionSucceeded)
+	each := db.wantActionStatus(t, run.ID, "each", store.ActionSucceeded)
 	wantItemOutputs(t, each.Output, []string{"a", "b", "c", "d"})
 }
 
@@ -98,7 +98,7 @@ items = "${{ list.output }}"
 
 	wantRunStatus(t, run, store.RunSucceeded)
 
-	each := wantActionStatus(t, db, run.ID, "each", store.ActionSucceeded)
+	each := db.wantActionStatus(t, run.ID, "each", store.ActionSucceeded)
 
 	got, isList := each.Output.([]any)
 	if !isList || len(got) != 3 {
@@ -143,7 +143,7 @@ items = "${{ list.output }}"
 
 	wantRunStatus(t, run, store.RunSucceeded)
 
-	each := wantActionStatus(t, db, run.ID, "each", store.ActionSucceeded)
+	each := db.wantActionStatus(t, run.ID, "each", store.ActionSucceeded)
 
 	got, isList := each.Output.([]any)
 	if !isList || len(got) != 0 {
@@ -187,7 +187,7 @@ items = "${{ list.output }}"
 
 	wantRunStatus(t, run, store.RunFailed)
 
-	each := wantActionStatus(t, db, run.ID, "each", store.ActionFailed)
+	each := db.wantActionStatus(t, run.ID, "each", store.ActionFailed)
 	wantErrCode(t, each.Error, engine.CodePreconditionFailed)
 
 	if calls := counter.count(); calls != 0 {
@@ -233,7 +233,7 @@ max_parallel = 2
 
 	wantRunStatus(t, run, store.RunSucceeded)
 
-	each := wantActionStatus(t, db, run.ID, "each", store.ActionSucceeded)
+	each := db.wantActionStatus(t, run.ID, "each", store.ActionSucceeded)
 	wantItemOutputs(t, each.Output, []string{"a", "b", "c"})
 
 	if tries := flaky.tries("b"); tries != 2 {
@@ -273,7 +273,7 @@ max_parallel = 1
 
 	wantRunStatus(t, run, store.RunFailed)
 
-	each := wantActionStatus(t, db, run.ID, "each", store.ActionFailed)
+	each := db.wantActionStatus(t, run.ID, "each", store.ActionFailed)
 	wantErrCode(t, each.Error, engine.CodeRunnerPermanent)
 
 	idx, isInt := each.Error.Details["item_index"].(int)
@@ -319,7 +319,7 @@ max_parallel = 2
 	run := mustRun(t, eng, parseFlow(t, toml), nil)
 
 	wantRunStatus(t, run, store.RunSucceeded)
-	wantActionStatus(t, db, run.ID, "each", store.ActionSucceeded)
+	db.wantActionStatus(t, run.ID, "each", store.ActionSucceeded)
 
 	// The local semaphore caps concurrency at max_parallel; the barrier gauge
 	// forces the fan-out to reach it, so the observed peak must equal 2.

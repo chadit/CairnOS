@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -68,7 +69,7 @@ func (s *Service) ServeStdio(ctx context.Context) error {
 	server := s.build("")
 
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
-		return wrapRun(err)
+		return fmt.Errorf("mcp stdio server: %w", err)
 	}
 
 	return nil
@@ -82,33 +83,10 @@ func (s *Service) ServeStdio(ctx context.Context) error {
 func (s *Service) Connect(ctx context.Context, token string, transport mcp.Transport) (*mcp.ServerSession, error) {
 	session, err := s.build(token).Connect(ctx, transport, nil)
 	if err != nil {
-		return nil, wrapRun(err)
+		return nil, fmt.Errorf("connect mcp server: %w", err)
 	}
 
 	return session, nil
-}
-
-// wrapRun adds context to a transport-level run failure through a typed error
-// rather than fmt.Errorf, so the CLI can match it and the cause stays
-// inspectable through Unwrap.
-func wrapRun(err error) error {
-	return &runError{cause: err}
-}
-
-// runError wraps a stdio transport failure so the CLI reports it with context
-// without the mcp package importing fmt just for one Errorf.
-type runError struct {
-	cause error
-}
-
-// Error renders the wrapped cause.
-func (e *runError) Error() string {
-	return "mcp stdio server: " + e.cause.Error()
-}
-
-// Unwrap exposes the cause for errors.Is/As.
-func (e *runError) Unwrap() error {
-	return e.cause
 }
 
 // bearerFromHeader pulls the token out of an Authorization header, returning the

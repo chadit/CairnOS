@@ -2,6 +2,7 @@ package bridgetest
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -22,7 +23,8 @@ type Sent struct {
 
 // Out is a recording bridge.Outbound: it keeps every send, hands back a reference
 // the expiry path later quotes, and can fail every send. It is the seam that lets
-// the core be exercised with no transport at all.
+// the core be exercised with no transport at all. A canceled context fails a
+// call before it records anything, the way a real transport's request would.
 type Out struct {
 	sent     []Sent
 	expired  []string
@@ -38,7 +40,11 @@ func NewOut(maxChars int) *Out {
 }
 
 // Send records one plain message and returns a fresh reference.
-func (o *Out) Send(_ context.Context, addr *bridge.Address, text string) (string, error) { //nolint:discardedcontext // a recorder appends in memory; nothing to cancel
+func (o *Out) Send(ctx context.Context, addr *bridge.Address, text string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("bridgetest send canceled: %w", err)
+	}
+
 	return o.record(&Sent{Addr: *addr, Text: text})
 }
 
@@ -46,11 +52,15 @@ func (o *Out) Send(_ context.Context, addr *bridge.Address, text string) (string
 // renders through bridge.ProposalText so a test reads the same body a real
 // adapter would post.
 func (o *Out) SendProposal(
-	_ context.Context, //nolint:discardedcontext // a recorder appends in memory; nothing to cancel
+	ctx context.Context,
 	addr *bridge.Address,
 	sessionID string,
 	proposal *chat.Proposal,
 ) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("bridgetest send proposal canceled: %w", err)
+	}
+
 	return o.record(&Sent{
 		Proposal:  proposal,
 		Addr:      *addr,
@@ -60,7 +70,11 @@ func (o *Out) SendProposal(
 }
 
 // Expired records the reference the core asked to mark lapsed.
-func (o *Out) Expired(_ context.Context, _ *bridge.Address, ref string) error { //nolint:discardedcontext // a recorder appends in memory; nothing to cancel
+func (o *Out) Expired(ctx context.Context, _ *bridge.Address, ref string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("bridgetest expire canceled: %w", err)
+	}
+
 	o.mu.Lock()
 	defer o.mu.Unlock()
 

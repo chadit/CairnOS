@@ -68,7 +68,7 @@ func (r *FireRunner) FireRun(ctx context.Context, sched *scheduler.Schedule, inp
 		inputs = map[string]any{}
 	}
 
-	handle, err := r.manager.StartRun(ctx, flow, inputs, false, trigger)
+	handle, err := r.manager.StartRun(ctx, flow, inputs, trigger)
 	if err != nil {
 		return fmt.Errorf("run %s: %w", sched.WorkflowName, err)
 	}

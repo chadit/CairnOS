@@ -160,7 +160,7 @@ func (a *Agent) GetSession(ctx context.Context, id string) (*store.ChatSession, 
 
 // ListSessions lists the workspace's sessions newest-first.
 func (a *Agent) ListSessions(ctx context.Context, limit int) ([]*store.ChatSession, error) {
-	sessions, err := a.cfg.Store.ListSessions(ctx, store.ChatSessionFilter{Limit: limit})
+	sessions, err := a.cfg.Store.ListSessions(ctx, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list chat sessions: %w", err)
 	}

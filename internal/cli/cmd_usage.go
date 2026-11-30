@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/runner/builtins"
@@ -34,7 +35,7 @@ func (a *App) cmdUsage(ctx context.Context, args []string) int {
 	hostFlag := flags.String(paramUsageHost, "", "configured [host.<name>] to probe (default this machine)")
 	launchersFlag := flags.String(paramUsageLaunchers, "", "comma-separated subset of the configured launchers")
 	jsonFlag := flags.Bool("json", false, "print the report as indented JSON")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -160,7 +161,7 @@ func (a *App) writeUsageTable(report *builtins.UsageReport) {
 		a.printOutf("%s\n", report.Notice)
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	for _, row := range report.Rows() {
 		a.tabWritef(tab, "%s\n", strings.Join(row, "\t"))

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +24,7 @@ import (
 
 // Environment variable names mirrored from the package under test.
 const (
-	secretEnvName      = "CAIRNOS_AUTH_HS256_SECRET" //nolint:gosec // environment variable name, not a credential
+	secretEnvName      = "CAIRNOS_AUTH_HS256_SECRET"
 	privateKeyFileName = "CAIRNOS_AUTH_PRIVATE_KEY_FILE"
 	publicKeyFileName  = "CAIRNOS_AUTH_PUBLIC_KEY_FILE"
 )
@@ -41,32 +40,6 @@ const (
 
 // testTTL keeps expiry math obvious: one hour, like the default.
 const testTTL = time.Hour
-
-// fakeClock is an advanceable clock injected as Config.Now.
-type fakeClock struct {
-	now time.Time
-	mu  sync.Mutex
-}
-
-func newFakeClock() *fakeClock {
-	return &fakeClock{now: baseTime}
-}
-
-// Now implements the Config.Now contract.
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.now
-}
-
-// Advance moves the clock forward.
-func (c *fakeClock) Advance(step time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.now = c.now.Add(step)
-}
 
 // fakeEnv builds a getenv over a fixed map, so material loading needs no
 // process environment and tests stay parallel-safe.
@@ -91,7 +64,7 @@ func openTestStore(t *testing.T) *auth.SQLite {
 }
 
 // testConfig is the secure-default Config every test starts from.
-func testConfig(clock *fakeClock) auth.Config {
+func testConfig(clock *authtest.Clock) auth.Config {
 	return auth.Config{
 		Issuer:     testIssuer,
 		Audience:   testAudience,
@@ -105,7 +78,7 @@ func testConfig(clock *fakeClock) auth.Config {
 
 // newHS256Authenticator builds the standard test authenticator: sqlite
 // store, HS256 material from a fake environment, secure defaults.
-func newHS256Authenticator(t *testing.T, clock *fakeClock) (*auth.Authenticator, *auth.SQLite) {
+func newHS256Authenticator(t *testing.T, clock *authtest.Clock) (*auth.Authenticator, *auth.SQLite) {
 	t.Helper()
 
 	store := openTestStore(t)
@@ -123,10 +96,7 @@ func newHS256Authenticator(t *testing.T, clock *fakeClock) (*auth.Authenticator,
 func seedKey(t *testing.T, store *auth.SQLite, scopes []string) (*auth.Key, string) {
 	t.Helper()
 
-	key, plaintext, err := auth.NewKey(testLabel, scopes, "", baseTime, authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: testLabel, Scopes: scopes}, baseTime(), authtest.FloorHashCost())
 
 	if err := store.CreateKey(t.Context(), key); err != nil {
 		t.Fatalf("CreateKey: %v", err)
@@ -136,7 +106,7 @@ func seedKey(t *testing.T, store *auth.SQLite, scopes []string) (*auth.Key, stri
 }
 
 // registeredClaims builds the valid claim set the crafting tests mutate.
-func registeredClaims(clock *fakeClock) jwt.RegisteredClaims {
+func registeredClaims(clock *authtest.Clock) jwt.RegisteredClaims {
 	return jwt.RegisteredClaims{
 		Subject:   "some-key-id",
 		ID:        "some-jti",
@@ -164,7 +134,7 @@ func craftHS256(t *testing.T, claims jwt.Claims) string {
 func TestLoginIssuesVerifiableToken(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, store := newHS256Authenticator(t, clock)
 	key, plaintext := seedKey(t, store, []string{auth.ScopeReadRun, auth.ScopeWriteWorkflow})
 
@@ -198,7 +168,7 @@ func TestLoginIssuesVerifiableToken(t *testing.T) {
 func TestLoginRejectsBadCredentials(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, store := newHS256Authenticator(t, clock)
 	key, plaintext := seedKey(t, store, []string{auth.ScopeReadRun})
 
@@ -239,7 +209,7 @@ func TestLoginRejectsBadCredentials(t *testing.T) {
 func TestVerifyRejectsExpiredToken(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, store := newHS256Authenticator(t, clock)
 	_, plaintext := seedKey(t, store, []string{auth.ScopeReadRun})
 
@@ -258,7 +228,7 @@ func TestVerifyRejectsExpiredToken(t *testing.T) {
 func TestVerifyRejectsBadTokens(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, _ := newHS256Authenticator(t, clock)
 
 	noJTI := registeredClaims(clock)
@@ -378,7 +348,7 @@ func writePEM(t *testing.T, path, blockType string, der []byte) {
 
 // newEdDSAAuthenticator builds an EdDSA-tier authenticator from generated
 // PEM files, returning the public key PEM path too for the confusion test.
-func newEdDSAAuthenticator(t *testing.T, clock *fakeClock) (*auth.Authenticator, *auth.SQLite, string) {
+func newEdDSAAuthenticator(t *testing.T, clock *authtest.Clock) (*auth.Authenticator, *auth.SQLite, string) {
 	t.Helper()
 
 	privPath, pubPath := writeEdDSAKeyFiles(t)
@@ -399,7 +369,7 @@ func newEdDSAAuthenticator(t *testing.T, clock *fakeClock) (*auth.Authenticator,
 func TestEdDSAIssueAndVerify(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, store, _ := newEdDSAAuthenticator(t, clock)
 	key, plaintext := seedKey(t, store, []string{auth.ScopeAdmin})
 
@@ -426,7 +396,7 @@ func TestEdDSAIssueAndVerify(t *testing.T) {
 func TestEdDSARejectsHS256ConfusionToken(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, _, pubPath := newEdDSAAuthenticator(t, clock)
 
 	pubPEM, err := os.ReadFile(pubPath) // #nosec G304 -- test-owned temp path
@@ -467,7 +437,7 @@ func TestClockSkewLeewayAcceptsFutureIAT(t *testing.T) {
 		return material
 	}
 
-	issuerClock := newFakeClock()
+	issuerClock := authtest.NewClock(baseTime())
 	issuerClock.Advance(5 * time.Second)
 
 	issuerStore := openTestStore(t)
@@ -479,7 +449,7 @@ func TestClockSkewLeewayAcceptsFutureIAT(t *testing.T) {
 		t.Fatalf("issuer Login: %v", err)
 	}
 
-	verifierClock := newFakeClock()
+	verifierClock := authtest.NewClock(baseTime())
 
 	verifierCfg := testConfig(verifierClock)
 	verifierCfg.ClockSkew = skew
@@ -503,7 +473,7 @@ func TestClockSkewLeewayAcceptsFutureIAT(t *testing.T) {
 func TestRevokeTokenBlocksImmediately(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, store := newHS256Authenticator(t, clock)
 	_, plaintext := seedKey(t, store, []string{auth.ScopeReadRun})
 
@@ -529,7 +499,7 @@ func TestRevokeTokenBlocksImmediately(t *testing.T) {
 func TestRevokeKeyBlocksEveryToken(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, store := newHS256Authenticator(t, clock)
 	key, plaintext := seedKey(t, store, []string{auth.ScopeReadRun})
 
@@ -557,7 +527,7 @@ func TestRevokeKeyBlocksEveryToken(t *testing.T) {
 // newAuthenticatorWithTTL builds an HS256 authenticator over one store whose
 // only difference from the standard fixture is its token TTL, so the TTL-drop
 // tests can mint long and then verify short.
-func newAuthenticatorWithTTL(t *testing.T, store *auth.SQLite, clock *fakeClock, ttl time.Duration) *auth.Authenticator {
+func newAuthenticatorWithTTL(t *testing.T, store *auth.SQLite, clock *authtest.Clock, ttl time.Duration) *auth.Authenticator {
 	t.Helper()
 
 	material, err := auth.LoadMaterial(auth.AlgHS256, fakeEnv(map[string]string{secretEnvName: testSecret}))
@@ -580,7 +550,7 @@ func TestRevokeHonorsRealExpAfterTTLDrop(t *testing.T) {
 
 	const longTTL = 24 * time.Hour
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	store := openTestStore(t)
 	_, plaintext := seedKey(t, store, []string{auth.ScopeReadRun})
 
@@ -617,7 +587,7 @@ func TestRevokeHonorsRealExpAfterTTLDrop(t *testing.T) {
 func TestRevokeKeyKeepsKeyMinting(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, store := newHS256Authenticator(t, clock)
 	key, plaintext := seedKey(t, store, []string{auth.ScopeReadRun})
 
@@ -651,7 +621,7 @@ func TestRevokeKeyKeepsKeyMinting(t *testing.T) {
 func TestDenylistPruneDropsExpiredRows(t *testing.T) {
 	t.Parallel()
 
-	clock := newFakeClock()
+	clock := authtest.NewClock(baseTime())
 	authn, store := newHS256Authenticator(t, clock)
 	_, plaintext := seedKey(t, store, []string{auth.ScopeReadRun})
 
@@ -813,10 +783,7 @@ func TestNewKeyStoresTheCostItWasGiven(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			key, plaintext, err := auth.NewKey("cost", []string{auth.ScopeReadRun}, "", baseTime, tt.cost)
-			if err != nil {
-				t.Fatalf("NewKey: %v", err)
-			}
+			key, plaintext := auth.NewKey(auth.KeySpec{Label: "cost", Scopes: []string{auth.ScopeReadRun}}, baseTime(), tt.cost)
 
 			if got := phcParamField(t, key.Hash); got != tt.want {
 				t.Fatalf("stored hash params %s, want %s", got, tt.want)

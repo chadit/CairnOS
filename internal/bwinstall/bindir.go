@@ -1,8 +1,11 @@
 package bwinstall
 
 import (
+	"fmt"
 	"os"
 	"runtime"
+
+	"github.com/chadit/CairnOS/internal/cairnerr"
 )
 
 // writableByOthers are the mode bits that would let another account replace the
@@ -35,7 +38,7 @@ func dirTakeoverRisk(dir string, info os.FileInfo) error {
 		return nil
 	}
 
-	return installError(CodeBinDir,
+	return fmt.Errorf("check bin dir mode: %w", cairnerr.Newf(CodeBinDir,
 		"%s is mode %04o, which lets another account replace the binary; "+
-			"tighten it to 0755 or install elsewhere with --bin-dir", dir, mode)
+			"tighten it to 0755 or install elsewhere with --bin-dir", dir, mode))
 }

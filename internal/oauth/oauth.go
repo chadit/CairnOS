@@ -13,6 +13,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -98,8 +99,10 @@ type identity struct {
 // default, and the email-domain and subject allowlists gate who may
 // self-provision. Cross-workspace OAuth needs a workspace selector at the IdP,
 // which is a follow-up.
-func resolveRole(ctx context.Context, members Tenancy, policy ProvisionPolicy, workspace, defaultRole string, who identity) (string, []string, error) {
-	role, err := members.GetMemberRole(ctx, workspace, who.subject)
+func (h *Handler) resolveRole(ctx context.Context, who identity) (string, []string, error) {
+	cfg := h.cfg
+
+	role, err := cfg.Members.GetMemberRole(ctx, cfg.DefaultWorkspace, who.subject)
 	if err == nil {
 		scopes, ok := tenancy.ScopesForRole(role)
 		if !ok {
@@ -109,26 +112,28 @@ func resolveRole(ctx context.Context, members Tenancy, policy ProvisionPolicy, w
 		return role, scopes, nil
 	}
 
-	if !isMemberNotFound(err) {
+	// Only tenancy's not-a-member signal marks a first login to auto-provision;
+	// any other lookup failure stops the login.
+	if !errors.Is(err, tenancy.ErrMemberNotFound) {
 		return "", nil, fmt.Errorf("resolve member role: %w", err)
 	}
 
-	if err := checkAutoProvision(policy, who); err != nil {
+	if err := checkAutoProvision(cfg.Provision, who); err != nil {
 		return "", nil, err
 	}
 
 	// First login passed the gate: provision the subject into the default
 	// workspace with the default role, then grant that role's scopes.
-	if addErr := members.AddMember(ctx, workspace, who.subject, defaultRole); addErr != nil {
+	if addErr := cfg.Members.AddMember(ctx, cfg.DefaultWorkspace, who.subject, cfg.DefaultRole); addErr != nil {
 		return "", nil, fmt.Errorf("provision member: %w", addErr)
 	}
 
-	scopes, ok := tenancy.ScopesForRole(defaultRole)
+	scopes, ok := tenancy.ScopesForRole(cfg.DefaultRole)
 	if !ok {
-		return "", nil, fmt.Errorf("%w: %q", ErrRoleUnknown, defaultRole)
+		return "", nil, fmt.Errorf("%w: %q", ErrRoleUnknown, cfg.DefaultRole)
 	}
 
-	return defaultRole, scopes, nil
+	return cfg.DefaultRole, scopes, nil
 }
 
 // checkAutoProvision decides whether a first-time subject may self-provision.

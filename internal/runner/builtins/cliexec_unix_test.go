@@ -62,14 +62,14 @@ func executeUntilCanceled(t *testing.T, wrapper string) (time.Duration, error) {
 	return executeCanceledOnFirstLine(t, cli, cliTask())
 }
 
-// requireKilledByCancel fails unless err is the permanent canceled error of a
-// wrapper the cancellation killed. The exit error in the chain tells that apart
-// from a run canceled before the wrapper started, which classifies the same
-// way.
+// requireKilledByCancel fails unless err is the error of a wrapper the
+// cancellation killed: unclassified, with context.Canceled and the wrapper's
+// exit error in its chain. The exit error tells that apart from a run canceled
+// before the wrapper started, which carries none.
 func requireKilledByCancel(t *testing.T, err error) {
 	t.Helper()
 
-	requireStopError(t, err, qwenCanceledCode, runner.ClassPermanent)
+	requireCallerStop(t, err, context.Canceled)
 
 	exitErr, hasExit := errors.AsType[*exec.ExitError](err)
 	if !hasExit {
@@ -315,7 +315,7 @@ func TestCLICancelAfterTheWrapperExitsEndsAChildHoldingStderr(t *testing.T) {
 
 	cancel()
 
-	requireStopError(t, <-done, qwenCanceledCode, runner.ClassPermanent)
+	requireUnclassified(t, <-done)
 
 	requireGroupGone(t, group)
 }

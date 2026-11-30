@@ -66,20 +66,19 @@ type Anthropic struct {
 	cfg llmConfig
 }
 
-// NewAnthropic builds the runner for a block named after the type, over an
-// injected HTTP client so tests can point it at httptest servers and an
-// injected lookup so they can supply a key without setting one process-wide.
-func NewAnthropic(cfg map[string]any, client *http.Client, lookup environ.Lookup) (*Anthropic, error) {
-	return NewAnthropicFor(AnthropicName, cfg, client, lookup)
-}
-
-// NewAnthropicFor builds the runner for a block under any name. The name
-// decides which API key it reads first, so two anthropic-type blocks pointed at
-// different gateways do not have to share one credential.
+// NewAnthropicFor builds the runner for a block under any name, AnthropicName
+// for the block named after the type. The name decides which API key it reads
+// first, so two anthropic-type blocks pointed at different gateways need not
+// share one credential. The client and lookup are injected so tests can supply
+// a key without setting one process-wide.
 func NewAnthropicFor(
 	block string, cfg map[string]any, client *http.Client, lookup environ.Lookup,
 ) (*Anthropic, error) {
-	decoded, err := decodeLLMConfig(cfg, AnthropicName, defaultAnthropicBaseURL, defaultAnthropicMaxTokens, lookup)
+	decoded, err := decodeLLMConfig(cfg, llmProvider{
+		name:             AnthropicName,
+		defaultBaseURL:   defaultAnthropicBaseURL,
+		defaultMaxTokens: defaultAnthropicMaxTokens,
+	}, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -91,15 +90,10 @@ func NewAnthropicFor(
 	}, nil
 }
 
-// AnthropicFactory adapts NewAnthropic to the registry contract with a
-// backstopped HTTP client. A nil transport keeps http.DefaultTransport; a test
-// passes one that answers in the process instead of over a socket.
-func AnthropicFactory(lookup environ.Lookup, transport http.RoundTripper) runner.Factory {
-	return AnthropicFactoryFor(AnthropicName, lookup, transport)
-}
-
-// AnthropicFactoryFor is the registration for a `[runner.<name>]` block of this
-// type under another name.
+// AnthropicFactoryFor adapts NewAnthropicFor to the registry contract for the
+// `[runner.<block>]` block, with a backstopped HTTP client. A nil transport
+// keeps http.DefaultTransport; a test passes one that answers in the process
+// instead of over a socket.
 func AnthropicFactoryFor(block string, lookup environ.Lookup, transport http.RoundTripper) runner.Factory {
 	return func(cfg map[string]any) (runner.Runner, error) {
 		return NewAnthropicFor(block, cfg, &http.Client{Timeout: defaultLLMTimeout, Transport: transport}, lookup)
@@ -136,8 +130,11 @@ func (a *Anthropic) ExecuteWithTools(ctx context.Context, task *runner.Task, too
 	payload := a.payload(task, false)
 	payload.Tools = anthropicToolDefs(tools)
 
-	response, err := sendJSON(ctx, a.client, AnthropicName,
-		a.cfg.baseURL+messagesPath, a.authHeaders(), payload)
+	response, err := sendJSON(ctx, a.client, AnthropicName, jsonPost{
+		endpoint: a.cfg.baseURL + messagesPath,
+		headers:  a.authHeaders(),
+		payload:  payload,
+	})
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -155,21 +152,17 @@ func (a *Anthropic) ExecuteStream(ctx context.Context, task *runner.Task, stream
 		return runner.Result{}, err
 	}
 
-	start := time.Now()
+	return executeAPIStream(ctx, a, task, stream)
+}
 
-	response, err := sendJSON(ctx, a.client, AnthropicName,
-		a.cfg.baseURL+messagesPath, a.authHeaders(), a.payload(task, stream != nil))
-	if err != nil {
-		return runner.Result{}, err
+// request builds the Messages call for task, asking for SSE mode when
+// streaming.
+func (a *Anthropic) request(task *runner.Task, streaming bool) (*http.Client, string, jsonPost) {
+	return a.client, AnthropicName, jsonPost{
+		endpoint: a.cfg.baseURL + messagesPath,
+		headers:  a.authHeaders(),
+		payload:  a.payload(task, streaming),
 	}
-
-	defer func() { _ = response.Body.Close() }()
-
-	if stream == nil {
-		return a.decodeResponse(ctx, response.Body, a.cfg.resolveOutputFormat(task), start)
-	}
-
-	return a.decodeStream(ctx, response.Body, stream, start)
 }
 
 // authHeaders builds the per-call auth headers; the key reads at call time
@@ -225,13 +218,13 @@ func appendJSONInstruction(system string) string {
 // decodeResponse maps a non-streaming response body onto a Result, shaping
 // Output per the resolved output format: text passes through, json parses the
 // joined response text into a map or array.
-func (a *Anthropic) decodeResponse(ctx context.Context, body io.Reader, format string, start time.Time) (runner.Result, error) {
+func (a *Anthropic) decodeResponse(ctx context.Context, body io.Reader, task *runner.Task, start time.Time) (runner.Result, error) {
 	decoded, err := decodeAnthropicBody(ctx, body)
 	if err != nil {
 		return runner.Result{}, err
 	}
 
-	output, err := formatModelOutput(AnthropicName, format, joinAnthropicText(decoded.Content))
+	output, err := formatModelOutput(AnthropicName, a.cfg.resolveOutputFormat(task), joinAnthropicText(decoded.Content))
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -285,8 +278,7 @@ func decodeAnthropicBody(ctx context.Context, body io.Reader) (*anthropicRespons
 	}
 
 	if len(decoded.Content) == 0 {
-		return nil, taskError(runner.ClassPermanent,
-			AnthropicName+codeSuffixBadResponse, "response carried no content")
+		return nil, permanentError(AnthropicName+codeSuffixBadResponse, "response carried no content")
 	}
 
 	return &decoded, nil

@@ -12,21 +12,20 @@ import (
 	"github.com/chadit/CairnOS/internal/memory"
 	"github.com/chadit/CairnOS/internal/rules"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/telemetry"
 )
 
 // attachMCPServe mounts the MCP http transport and logs its endpoint, returning
 // an exit code and false on a wiring failure so the serve flow stays under the
 // complexity ceiling, the same shape attachChat uses. With MCP disabled or set
 // to stdio, nothing mounts and it reports success.
-func (a *App) attachMCPServe(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry, apiCfg *api.Config, deps *mcpServeDeps) (int, bool) {
-	path, err := attachMCP(cfg, deps, apiCfg)
+func (a *App) attachMCPServe(ctx context.Context, mount *serveMount, deps *mcpServeDeps) (int, bool) {
+	path, err := attachMCP(mount.cfg, deps, mount.apiCfg)
 	if err != nil {
-		return a.failServe(ctx, tel, "mcp", err), false
+		return a.failServe(ctx, mount.tel, "mcp", err), false
 	}
 
 	if path != "" {
-		a.printOutf("mcp server available at %s%s\n", "http://"+cfg.API.HTTP, path)
+		a.printOutf("mcp server available at %s%s\n", "http://"+mount.cfg.API.HTTP, path)
 	}
 
 	return ExitOK, true
@@ -36,7 +35,7 @@ func (a *App) attachMCPServe(ctx context.Context, cfg *config.Config, tel *telem
 // the serve process, so attachMCP takes one argument rather than a long
 // parameter list (gocritic paramTypeCombine, varnamelen on a wide signature).
 type mcpServeDeps struct {
-	store        store.Store
+	store        store.RunReader
 	memory       memory.Store
 	rules        rules.Service
 	manager      *api.Manager

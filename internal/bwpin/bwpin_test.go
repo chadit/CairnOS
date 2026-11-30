@@ -1458,7 +1458,7 @@ func pointAt(handler http.Handler) bwpin.Config {
 	return bwpin.Config{
 		Cutoff:   cutoff(),
 		Client:   nettest.Client(handler),
-		Logger:   quietLogger(),
+		Logger:   slog.New(slog.DiscardHandler),
 		API:      "https://bwpin.test",
 		Download: "https://bwpin.test/download",
 	}
@@ -1743,11 +1743,6 @@ func readFile(t *testing.T, path string) string {
 	}
 
 	return string(body)
-}
-
-// quietLogger keeps the tool's progress lines out of the test output.
-func quietLogger() *slog.Logger {
-	return slog.New(slog.DiscardHandler)
 }
 
 // captureLogs sends cfg's log lines to a buffer the case reads back. The

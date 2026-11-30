@@ -34,9 +34,15 @@ func (e *Engine) resolver(ctx context.Context, inputs, outputs map[string]any) w
 			// item and index only exist inside a fan-out, layered on by
 			// foreachResolver; the base resolver never binds them. Validation
 			// rejects them elsewhere, so reaching here is a precondition bug.
-			return nil, errf(CodePreconditionFailed, "%s is only available inside a foreach action", ref.Raw)
+			return nil, &cairnerr.Error{
+				Code:    CodePreconditionFailed,
+				Message: ref.Raw + " is only available inside a foreach action",
+			}
 		default:
-			return nil, errf(CodePreconditionFailed, "unsupported reference %s", ref.Raw)
+			return nil, &cairnerr.Error{
+				Code:    CodePreconditionFailed,
+				Message: "unsupported reference " + ref.Raw,
+			}
 		}
 	}
 }
@@ -44,16 +50,16 @@ func (e *Engine) resolver(ctx context.Context, inputs, outputs map[string]any) w
 // foreachResolver layers the current element and its position over the base
 // resolver so ${{ item }} and ${{ index }} bind during a fan-out; every other
 // reference falls through unchanged.
-func (e *Engine) foreachResolver(ctx context.Context, inputs, outputs map[string]any, item any, index int) workflow.Resolver {
+func (e *Engine) foreachResolver(ctx context.Context, inputs, outputs map[string]any, item foreachItem) workflow.Resolver {
 	base := e.resolver(ctx, inputs, outputs)
 
 	return func(ref workflow.Ref) (any, error) {
 		if ref.Kind == workflow.RefItem {
-			return resolveItemRef(ref, item)
+			return resolveItemRef(ref, item.value)
 		}
 
 		if ref.Kind == workflow.RefIndex {
-			return index, nil
+			return item.index, nil
 		}
 
 		return base(ref)
@@ -68,13 +74,18 @@ func resolveItemRef(ref workflow.Ref, item any) (any, error) {
 	for _, field := range ref.Path {
 		object, isObject := value.(map[string]any)
 		if !isObject {
-			return nil, errf(CodePreconditionFailed,
-				"%s: cannot read field %q of a %T value", ref.Raw, field, value)
+			return nil, &cairnerr.Error{
+				Code:    CodePreconditionFailed,
+				Message: fmt.Sprintf("%s: cannot read field %q of a %T value", ref.Raw, field, value),
+			}
 		}
 
 		next, exists := object[field]
 		if !exists {
-			return nil, errf(CodePreconditionFailed, "%s: item has no field %q", ref.Raw, field)
+			return nil, &cairnerr.Error{
+				Code:    CodePreconditionFailed,
+				Message: fmt.Sprintf("%s: item has no field %q", ref.Raw, field),
+			}
 		}
 
 		value = next
@@ -123,7 +134,10 @@ func (e *Engine) resolveGoal(ctx context.Context, action *workflow.Action, input
 
 	rendered, err := renderScalar(value)
 	if err != nil {
-		return "", errf(CodePreconditionFailed, "agent action %q goal: %v", action.Name, err)
+		return "", &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("agent action %q goal: %v", action.Name, err),
+		}
 	}
 
 	return rendered, nil
@@ -133,12 +147,18 @@ func (e *Engine) resolveGoal(ctx context.Context, action *workflow.Action, input
 // it actually ran on rather than the one that loaded the workflow.
 func (e *Engine) resolveSystem(ref workflow.Ref) (any, error) {
 	if ref.Target != workflow.SystemHostname {
-		return nil, errf(CodePreconditionFailed, "unknown system value %s", ref.Raw)
+		return nil, &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: "unknown system value " + ref.Raw,
+		}
 	}
 
 	hostname, err := e.cfg.Hostname()
 	if err != nil {
-		return nil, errf(CodePreconditionFailed, "%s: read hostname: %v", ref.Raw, err)
+		return nil, &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("%s: read hostname: %v", ref.Raw, err),
+		}
 	}
 
 	return hostname, nil
@@ -148,8 +168,10 @@ func (e *Engine) resolveSystem(ref workflow.Ref) (any, error) {
 // engine allowlist; everything else is a configuration error, never a leak.
 func (e *Engine) resolveEnv(ref workflow.Ref) (any, error) {
 	if !slices.Contains(e.cfg.EnvAllowlist, ref.Target) {
-		return nil, errf(CodeConfigInvalid,
-			"environment variable %q is not in the engine allowlist", ref.Target)
+		return nil, &cairnerr.Error{
+			Code:    CodeConfigInvalid,
+			Message: fmt.Sprintf("environment variable %q is not in the engine allowlist", ref.Target),
+		}
 	}
 
 	return os.Getenv(ref.Target), nil
@@ -160,12 +182,18 @@ func (e *Engine) resolveEnv(ref workflow.Ref) (any, error) {
 // run cannot have that secret.
 func (e *Engine) resolveSecret(ctx context.Context, ref workflow.Ref) (any, error) {
 	if e.cfg.Secrets == nil {
-		return nil, errf(CodeMissingSecret, "secret %q: %v", ref.Target, ErrNoSecretSource)
+		return nil, &cairnerr.Error{
+			Code:    CodeMissingSecret,
+			Message: fmt.Sprintf("secret %q: %v", ref.Target, ErrNoSecretSource),
+		}
 	}
 
 	value, err := e.cfg.Secrets.Get(ctx, ref.Target)
 	if err != nil {
-		return nil, errf(CodeMissingSecret, "secret %q: %v", ref.Target, err)
+		return nil, &cairnerr.Error{
+			Code:    CodeMissingSecret,
+			Message: fmt.Sprintf("secret %q: %v", ref.Target, err),
+		}
 	}
 
 	return value, nil
@@ -231,7 +259,10 @@ func resolveString(text string, resolve workflow.Resolver) (any, error) {
 
 	refs, refErrs := workflow.ExtractRefs(text)
 	if len(refErrs) > 0 {
-		return nil, errf(CodePreconditionFailed, "bad reference in %q: %v", text, refErrs[0])
+		return nil, &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("bad reference in %q: %v", text, refErrs[0]),
+		}
 	}
 
 	for _, ref := range refs {
@@ -257,7 +288,10 @@ func renderRef(ref workflow.Ref, resolve workflow.Resolver) (string, error) {
 
 	rendered, err := renderScalar(value)
 	if err != nil {
-		return "", errf(CodePreconditionFailed, "%s: %v", ref.Raw, err)
+		return "", &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("%s: %v", ref.Raw, err),
+		}
 	}
 
 	return rendered, nil
@@ -286,7 +320,10 @@ func renderScalar(value any) (string, error) {
 func resolveActionRef(ref workflow.Ref, outputs map[string]any) (any, error) {
 	value, exists := outputs[ref.Target]
 	if !exists {
-		return nil, errf(CodePreconditionFailed, "action %q has no recorded output", ref.Target)
+		return nil, &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("action %q has no recorded output", ref.Target),
+		}
 	}
 
 	for _, field := range ref.Path {
@@ -310,15 +347,20 @@ func stepActionPath(value any, field, raw string) (any, error) {
 	case map[string]any:
 		next, exists := container[field]
 		if !exists {
-			return nil, errf(CodePreconditionFailed, "%s: output has no field %q", raw, field)
+			return nil, &cairnerr.Error{
+				Code:    CodePreconditionFailed,
+				Message: fmt.Sprintf("%s: output has no field %q", raw, field),
+			}
 		}
 
 		return next, nil
 	case []any:
 		return indexActionList(container, field, raw)
 	default:
-		return nil, errf(CodePreconditionFailed,
-			"%s: cannot read field %q of a %T value", raw, field, value)
+		return nil, &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("%s: cannot read field %q of a %T value", raw, field, value),
+		}
 	}
 }
 
@@ -328,13 +370,17 @@ func stepActionPath(value any, field, raw string) (any, error) {
 func indexActionList(list []any, field, raw string) (any, error) {
 	index, err := strconv.Atoi(field)
 	if err != nil || index < 0 {
-		return nil, errf(CodePreconditionFailed,
-			"%s: cannot read field %q of a %T value", raw, field, list)
+		return nil, &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("%s: cannot read field %q of a %T value", raw, field, list),
+		}
 	}
 
 	if index >= len(list) {
-		return nil, errf(CodePreconditionFailed,
-			"%s: index %d out of range for a list of length %d", raw, index, len(list))
+		return nil, &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("%s: index %d out of range for a list of length %d", raw, index, len(list)),
+		}
 	}
 
 	return list[index], nil
@@ -345,7 +391,10 @@ func indexActionList(list []any, field, raw string) (any, error) {
 func resolveInputRef(ref workflow.Ref, inputs map[string]any) (any, error) {
 	value, exists := inputs[ref.Target]
 	if !exists {
-		return nil, errf(CodePreconditionFailed, "input %q has no value for this run", ref.Target)
+		return nil, &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("input %q has no value for this run", ref.Target),
+		}
 	}
 
 	return value, nil
@@ -360,5 +409,5 @@ func asPrecondition(err error) *cairnerr.Error {
 		return cerr
 	}
 
-	return errf(CodePreconditionFailed, "%v", err)
+	return &cairnerr.Error{Code: CodePreconditionFailed, Message: err.Error()}
 }

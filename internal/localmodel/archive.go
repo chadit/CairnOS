@@ -19,45 +19,36 @@ import (
 // 256 << 20 is 256 multiplied by 2^20.
 const MaxMemberBytes = 256 << 20
 
-// MemberTooLargeError names the archive member that blew the per-member
-// ceiling. It carries the path as a field so a caller can report which file
-// was refused without reading it back out of the message.
-type MemberTooLargeError struct {
-	Path  string
-	Limit int64
+// Extraction is one server install from a release archive: the build whose
+// members are wanted, the directory they land in, and the per-member byte
+// ceiling. Limit is MaxMemberBytes in every command path and a small figure in
+// the test that proves an oversized member is refused.
+type Extraction struct {
+	Build   *Build
+	DestDir string
+	Limit   int64
 }
-
-// Error renders the refusal with the path and the ceiling it exceeded.
-func (e *MemberTooLargeError) Error() string {
-	return fmt.Sprintf("%s: %s is larger than the %d byte member ceiling", ErrArchiveMember, e.Path, e.Limit)
-}
-
-// Unwrap keeps errors.Is(err, ErrArchiveMember) true for callers that only
-// care that an archive member could not be installed.
-func (*MemberTooLargeError) Unwrap() error { return ErrArchiveMember }
 
 // ExtractServer installs llama-server and the shared libraries shipped beside
-// it into destDir. Every other executable is skipped: a release carries a
-// dozen CLI tools CairnOS never runs. limit is the per-member byte ceiling,
-// MaxMemberBytes in every command path and a small figure in the test that
-// proves an oversized member is refused.
-func ExtractServer(archivePath, destDir string, build *Build, limit int64) error {
-	if err := os.MkdirAll(destDir, dirPerm); err != nil {
-		return fmt.Errorf("create %s: %w", destDir, err)
+// it into extraction.DestDir. Every other executable is skipped: a release
+// carries a dozen CLI tools CairnOS never runs.
+func ExtractServer(archivePath string, extraction Extraction) error {
+	if err := os.MkdirAll(extraction.DestDir, dirPerm); err != nil {
+		return fmt.Errorf("create %s: %w", extraction.DestDir, err)
 	}
 
-	extract := extractTarGz
-	if build.Format == FormatZip {
-		extract = extractZip
+	extract := extraction.extractTarGz
+	if extraction.Build.Format == FormatZip {
+		extract = extraction.extractZip
 	}
 
-	installed, err := extract(archivePath, destDir, build, limit)
+	installed, err := extract(archivePath)
 	if err != nil {
 		return err
 	}
 
 	if installed == 0 {
-		return fmt.Errorf("%w: %s", ErrNoServerInArchive, build.Asset)
+		return fmt.Errorf("%w: %s", ErrNoServerInArchive, extraction.Build.Asset)
 	}
 
 	return nil
@@ -66,7 +57,7 @@ func ExtractServer(archivePath, destDir string, build *Build, limit int64) error
 // extractTarGz walks a gzipped tarball, writing the members the server needs.
 // It returns how many times the server binary itself was seen, so the caller
 // can tell an archive that carried it from one that did not.
-func extractTarGz(archivePath, destDir string, build *Build, limit int64) (int, error) {
+func (ex Extraction) extractTarGz(archivePath string) (int, error) {
 	// #nosec G304 -- archivePath is the managed download location
 	file, err := os.Open(archivePath)
 	if err != nil {
@@ -80,11 +71,11 @@ func extractTarGz(archivePath, destDir string, build *Build, limit int64) (int, 
 	}
 	defer func() { _ = zipped.Close() }()
 
-	return walkTar(tar.NewReader(zipped), destDir, build, limit)
+	return ex.walkTar(tar.NewReader(zipped))
 }
 
-// walkTar applies one tar stream's wanted members to destDir.
-func walkTar(reader *tar.Reader, destDir string, build *Build, limit int64) (int, error) {
+// walkTar applies one tar stream's wanted members to the destination.
+func (ex Extraction) walkTar(reader *tar.Reader) (int, error) {
 	var servers int
 
 	for {
@@ -97,16 +88,16 @@ func walkTar(reader *tar.Reader, destDir string, build *Build, limit int64) (int
 			return 0, fmt.Errorf("read tar entry: %w", err)
 		}
 
-		name, want := memberName(header.Name, build)
+		name, want := memberName(header.Name, ex.Build)
 		if !want {
 			continue
 		}
 
-		if err := writeTarMember(reader, header, destDir, name, limit); err != nil {
+		if err := ex.writeTarMember(reader, header, name); err != nil {
 			return 0, err
 		}
 
-		if name == build.Binary {
+		if name == ex.Build.Binary {
 			servers++
 		}
 	}
@@ -115,8 +106,8 @@ func walkTar(reader *tar.Reader, destDir string, build *Build, limit int64) (int
 // writeTarMember installs one wanted tar entry: a symlink is recreated as a
 // symlink so the library soname chain survives, and a regular file is copied
 // with the executable bit the loader and the supervisor both need.
-func writeTarMember(reader io.Reader, header *tar.Header, destDir, name string, limit int64) error {
-	target := filepath.Join(destDir, name)
+func (ex Extraction) writeTarMember(reader io.Reader, header *tar.Header, name string) error {
+	target := filepath.Join(ex.DestDir, name)
 
 	if header.Typeflag == tar.TypeSymlink {
 		return writeSymlink(header.Linkname, target)
@@ -126,7 +117,7 @@ func writeTarMember(reader io.Reader, header *tar.Header, destDir, name string, 
 		return nil
 	}
 
-	return copyMember(reader, target, limit)
+	return copyMember(reader, target, ex.Limit)
 }
 
 // writeSymlink recreates a library symlink. A link target naming anything but
@@ -150,7 +141,7 @@ func writeSymlink(linkname, target string) error {
 }
 
 // extractZip walks a zip archive, writing the members the server needs.
-func extractZip(archivePath, destDir string, build *Build, limit int64) (int, error) {
+func (ex Extraction) extractZip(archivePath string) (int, error) {
 	reader, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return 0, fmt.Errorf("open %s as zip: %w", archivePath, err)
@@ -160,7 +151,7 @@ func extractZip(archivePath, destDir string, build *Build, limit int64) (int, er
 	var servers int
 
 	for _, entry := range reader.File {
-		name, want := memberName(entry.Name, build)
+		name, want := memberName(entry.Name, ex.Build)
 
 		// A zip records a symlink as a regular-looking entry whose body is the
 		// link text, so copying it would install a file full of a path with the
@@ -170,11 +161,11 @@ func extractZip(archivePath, destDir string, build *Build, limit int64) (int, er
 			continue
 		}
 
-		if err := copyZipMember(entry, filepath.Join(destDir, name), limit); err != nil {
+		if err := copyZipMember(entry, filepath.Join(ex.DestDir, name), ex.Limit); err != nil {
 			return 0, err
 		}
 
-		if name == build.Binary {
+		if name == ex.Build.Binary {
 			servers++
 		}
 	}
@@ -216,7 +207,7 @@ func copyMember(source io.Reader, target string, limit int64) error {
 	}
 
 	if written > limit {
-		return &MemberTooLargeError{Path: target, Limit: limit}
+		return fmt.Errorf("%w: %s is larger than the %d byte member ceiling", ErrArchiveMember, target, limit)
 	}
 
 	// Written at filePerm, the member turns runnable only once it is whole.

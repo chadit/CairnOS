@@ -92,7 +92,7 @@ describe('builder run panel', () => {
     server.use(
       http.post('/v1/workflows/hello/runs', () =>
         ndjsonResponse(
-          runEventLines('r1', [
+          runEventLines([
             ['greet', 'running'],
             ['greet', 'succeeded'],
           ]),

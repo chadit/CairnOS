@@ -8,6 +8,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -123,8 +124,10 @@ func (t *chatTurn) run(ctx context.Context) error {
 		}
 	}
 
-	return errf(CodeMaxIterations,
-		"chat turn used all %d driver iterations without an answer", maxTurnIterations)
+	return &cairnerr.Error{
+		Code:    CodeMaxIterations,
+		Message: fmt.Sprintf("chat turn used all %d driver iterations without an answer", maxTurnIterations),
+	}
 }
 
 // callDriver runs one driver turn over the freshly assembled prompt. The
@@ -150,7 +153,7 @@ func (t *chatTurn) callDriver(ctx context.Context) (runner.Result, error) {
 	t.usage = addUsage(t.usage, result.Usage)
 
 	if err != nil {
-		return runner.Result{}, errf(CodeDriverFailed, "chat driver failed: %v", err)
+		return runner.Result{}, &cairnerr.Error{Code: CodeDriverFailed, Message: fmt.Sprintf("chat driver failed: %v", err)}
 	}
 
 	return result, nil
@@ -303,9 +306,11 @@ func (t *chatTurn) checkBudget(iteration int) error {
 	}
 
 	if t.usage.CostUSD >= t.agent.cfg.TurnBudgetUSD {
-		return errf(CodeBudgetExhausted,
-			"chat turn spent an estimated $%.4f of its $%.2f budget after %d iteration(s)",
-			t.usage.CostUSD, t.agent.cfg.TurnBudgetUSD, iteration)
+		return &cairnerr.Error{
+			Code: CodeBudgetExhausted,
+			Message: fmt.Sprintf("chat turn spent an estimated $%.4f of its $%.2f budget after %d iteration(s)",
+				t.usage.CostUSD, t.agent.cfg.TurnBudgetUSD, iteration),
+		}
 	}
 
 	return nil

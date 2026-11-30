@@ -44,13 +44,6 @@ const (
 // exercised rather than assumed away.
 const pendingScheduleID = "sched-1"
 
-// queueBaseTime is the fixed clock the conformance subtests reason from. Every
-// queue method takes an explicit now, so the suite drives lease and backoff
-// decisions without sleeping.
-func queueBaseTime() time.Time {
-	return time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
-}
-
 // Queue is the handle a backend gives the suite: the work-queue contract plus
 // the poll cursors every backend keeps beside its work-item table.
 type Queue interface {
@@ -59,9 +52,10 @@ type Queue interface {
 }
 
 // RunWorkQueueConformance drives one backend through the queue contract. Each
-// case gets a fresh, empty queue from newQueue, so the cases stay independent
+// case gets an empty queue from newQueue, so the cases stay independent
 // and parallel. Q is the backend's own queue type, so newQueue returns the
-// concrete handle it opened.
+// handle it opened. Every queue method takes an explicit now, so the cases
+// reason from one fixed clock and drive lease and backoff without sleeping.
 func RunWorkQueueConformance[Q Queue](t *testing.T, newQueue func(*testing.T) Q) {
 	t.Helper()
 
@@ -100,7 +94,7 @@ func RunWorkQueueConformance[Q Queue](t *testing.T, newQueue func(*testing.T) Q)
 func testQueueEnqueueExactlyOnce(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	if !mustEnqueue(t, queue, "sched-1|t0", base) {
 		t.Fatal("first enqueue should insert")
@@ -129,25 +123,25 @@ func testQueueEnqueueExactlyOnce(t *testing.T, queue Queue) {
 func testQueueOccurrencePending(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
-	assertPending(t, queue, base, false, "empty queue")
+	assertPending(t, queue, base, pendingCheck{stage: "empty queue", want: false})
 
 	mustEnqueue(t, queue, scheduler.DedupKeyFor(pendingScheduleID, base), base)
-	assertPending(t, queue, base, true, "ready occurrence")
+	assertPending(t, queue, base, pendingCheck{stage: "ready occurrence", want: true})
 
 	item := mustClaimOne(t, queue, base)
-	assertPending(t, queue, base, true, "leased occurrence")
+	assertPending(t, queue, base, pendingCheck{stage: "leased occurrence", want: true})
 
 	if err := queue.Ack(t.Context(), item.ID); err != nil {
 		t.Fatalf("ack: %v", err)
 	}
 
-	assertPending(t, queue, base, false, "acked occurrence")
+	assertPending(t, queue, base, pendingCheck{stage: "acked occurrence", want: false})
 
 	mustEnqueue(t, queue, scheduler.PollDedupKeyFor(pendingScheduleID, "42"), base)
 	mustEnqueue(t, queue, scheduler.DedupKeyFor(pendingScheduleID+"0", base), base)
-	assertPending(t, queue, base, false, "poll event plus a longer schedule id")
+	assertPending(t, queue, base, pendingCheck{stage: "poll event plus a longer schedule id", want: false})
 }
 
 // testQueueOccurrencePendingIgnoresExpiredLease pins the crash case: a worker
@@ -157,13 +151,13 @@ func testQueueOccurrencePending(t *testing.T, queue Queue) {
 func testQueueOccurrencePendingIgnoresExpiredLease(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, scheduler.DedupKeyFor(pendingScheduleID, base), base)
 	mustClaimOne(t, queue, base) // leased with lease_until = base + 1m, then the worker dies
 
-	assertPending(t, queue, base, true, "lease still live")
-	assertPending(t, queue, base.Add(pastLease), false, "lease expired with no worker to renew it")
+	assertPending(t, queue, base, pendingCheck{stage: "lease still live", want: true})
+	assertPending(t, queue, base.Add(pastLease), pendingCheck{stage: "lease expired with no worker to renew it", want: false})
 }
 
 // testQueueRenewHoldsTheLease pins the other half: a worker that is still
@@ -172,7 +166,7 @@ func testQueueOccurrencePendingIgnoresExpiredLease(t *testing.T, queue Queue) {
 func testQueueRenewHoldsTheLease(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, scheduler.DedupKeyFor(pendingScheduleID, base), base)
 	claimed := mustClaimOne(t, queue, base)
@@ -181,7 +175,7 @@ func testQueueRenewHoldsTheLease(t *testing.T, queue Queue) {
 		t.Fatalf("renew: %v", err)
 	}
 
-	assertPending(t, queue, base.Add(pastLease), true, "renewed lease")
+	assertPending(t, queue, base.Add(pastLease), pendingCheck{stage: "renewed lease", want: true})
 
 	reclaimed, dead, err := queue.SweepExpired(t.Context(), base.Add(pastLease), maxDeliveries)
 	if err != nil {
@@ -196,7 +190,7 @@ func testQueueRenewHoldsTheLease(t *testing.T, queue Queue) {
 func testQueueClaimLeasesDueItems(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "a", base)
 	mustEnqueue(t, queue, "b", base)
@@ -229,7 +223,7 @@ func testQueueClaimLeasesDueItems(t *testing.T, queue Queue) {
 func testQueueClaimSkipsFutureItems(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "later", base.Add(time.Hour))
 
@@ -255,7 +249,7 @@ func testQueueClaimSkipsFutureItems(t *testing.T, queue Queue) {
 func testQueueAckRemovesItem(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "ack-me", base)
 	claimed := mustClaimOne(t, queue, base)
@@ -273,12 +267,12 @@ func testQueueAckRemovesItem(t *testing.T, queue Queue) {
 func testQueueNakRequeuesWithBackoff(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "retry", base)
 	claimed := mustClaimOne(t, queue, base)
 
-	state, err := queue.Nak(t.Context(), claimed.ID, base, time.Minute, maxDeliveries)
+	state, err := queue.Nak(t.Context(), claimed.ID, base, scheduler.RetryPolicy{Backoff: time.Minute, MaxDeliveries: maxDeliveries})
 	if err != nil {
 		t.Fatalf("nak: %v", err)
 	}
@@ -305,12 +299,12 @@ func testQueueNakRequeuesWithBackoff(t *testing.T, queue Queue) {
 func testQueueNakDeadLettersAtLimit(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "doomed", base)
 	claimed := mustClaimOne(t, queue, base) // deliveries -> 1
 
-	state, err := queue.Nak(t.Context(), claimed.ID, base, time.Minute, 1)
+	state, err := queue.Nak(t.Context(), claimed.ID, base, scheduler.RetryPolicy{Backoff: time.Minute, MaxDeliveries: 1})
 	if err != nil {
 		t.Fatalf("nak: %v", err)
 	}
@@ -327,7 +321,7 @@ func testQueueNakDeadLettersAtLimit(t *testing.T, queue Queue) {
 func testQueueSweepReclaimsExpiredLease(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "stalled", base)
 	mustClaimOne(t, queue, base) // leased with lease_until = base + 1m
@@ -350,7 +344,7 @@ func testQueueSweepReclaimsExpiredLease(t *testing.T, queue Queue) {
 func testQueueSweepDeadLettersExhaustedLease(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "exhausted", base)
 	mustClaimOne(t, queue, base) // deliveries -> 1, lease_until = base + 1m
@@ -368,7 +362,7 @@ func testQueueSweepDeadLettersExhaustedLease(t *testing.T, queue Queue) {
 func testQueueHoldThenResume(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "paused", base)
 	claimed := mustClaimOne(t, queue, base)
@@ -424,12 +418,13 @@ func testQueueHoldThenResume(t *testing.T, queue Queue) {
 func testQueuePurgeDeadRemovesOldItems(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "trash", base)
 	claimed := mustClaimOne(t, queue, base)
 
-	if _, err := queue.Nak(t.Context(), claimed.ID, base, time.Minute, 1); err != nil {
+	policy := scheduler.RetryPolicy{Backoff: time.Minute, MaxDeliveries: 1}
+	if _, err := queue.Nak(t.Context(), claimed.ID, base, policy); err != nil {
 		t.Fatalf("nak to dead: %v", err)
 	}
 
@@ -446,7 +441,7 @@ func testQueuePurgeDeadRemovesOldItems(t *testing.T, queue Queue) {
 func testQueueStatsReportsOldestReadyAge(t *testing.T, queue Queue) {
 	t.Helper()
 
-	base := queueBaseTime()
+	base := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
 
 	mustEnqueue(t, queue, "waiting", base)
 
@@ -546,6 +541,8 @@ func testCursorPerScheduleIsolation(t *testing.T, cursors Queue) {
 }
 
 // mustEnqueue enqueues a ready item keyed by dedup, failing the test on error.
+// The item is created when it becomes available, so the age and purge cases
+// read created_at from the same time they pass in.
 func mustEnqueue(t *testing.T, queue scheduler.ProducerQueue, dedup string, availableAt time.Time) bool {
 	t.Helper()
 
@@ -553,7 +550,7 @@ func mustEnqueue(t *testing.T, queue scheduler.ProducerQueue, dedup string, avai
 		DedupKey:    dedup,
 		Payload:     []byte(`{"workflow":"x"}`),
 		AvailableAt: availableAt,
-		CreatedAt:   queueBaseTime(),
+		CreatedAt:   availableAt,
 	})
 	if err != nil {
 		t.Fatalf("enqueue %s: %v", dedup, err)
@@ -562,19 +559,25 @@ func mustEnqueue(t *testing.T, queue scheduler.ProducerQueue, dedup string, avai
 	return inserted
 }
 
+// pendingCheck is one expected pending-occurrence answer: stage names the
+// queue state it is read in, and want is the answer that state should give.
+type pendingCheck struct {
+	stage string
+	want  bool
+}
+
 // assertPending reads the pending-occurrence answer for the schedule under test
-// at now and fails when it differs from want; stage names the queue state it is
-// read in.
-func assertPending(t *testing.T, queue scheduler.OccurrenceQueue, now time.Time, want bool, stage string) {
+// at now and fails when it differs from the check's want.
+func assertPending(t *testing.T, queue scheduler.OccurrenceQueue, now time.Time, check pendingCheck) {
 	t.Helper()
 
 	got, err := queue.OccurrencePending(t.Context(), pendingScheduleID, now)
 	if err != nil {
-		t.Fatalf("occurrence pending (%s): %v", stage, err)
+		t.Fatalf("occurrence pending (%s): %v", check.stage, err)
 	}
 
-	if got != want {
-		t.Errorf("occurrence pending (%s) = %t, want %t", stage, got, want)
+	if got != check.want {
+		t.Errorf("occurrence pending (%s) = %t, want %t", check.stage, got, check.want)
 	}
 }
 

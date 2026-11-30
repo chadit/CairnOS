@@ -22,6 +22,11 @@ const (
 	// archive.
 	fixtureLibraryBody = "library"
 
+	// defaultRuntimeHost is where an install with no download host configured
+	// fetches the runtime. It is the behavior under test, so it is spelled out
+	// here rather than read from the package.
+	defaultRuntimeHost = "https://github.com"
+
 	// upgradeServerBody is the server a second install pass delivers, so a
 	// case can tell the upgraded runtime from the first one.
 	upgradeServerBody = "broken build"
@@ -31,6 +36,8 @@ const (
 // release archive and a synthetic GGUF, both digest-pinned the way the real
 // registry pins the real ones.
 type installHarness struct {
+	// hits counts requests by full URL, so a case can see which host a
+	// download went to as well as which path.
 	hits    map[string]int
 	layout  localmodel.Layout
 	archive []byte
@@ -113,6 +120,44 @@ func TestInstallLaysOutRuntimeAndWeights(t *testing.T) {
 	archive := filepath.Join(harness.layout.Root(), harness.opts.Build.Asset)
 	if _, err := os.Stat(archive); err == nil {
 		t.Errorf("%s survived extraction as a second copy of the runtime", archive)
+	}
+}
+
+// TestInstallRequestsThePinnedPaths proves an install with no hosts configured
+// fetches the runtime from GitHub under the build tag that carries the
+// binaries, not the stable tag that points at it, and the weights from the
+// pinned Hugging Face repository. The fixture client answers every host in
+// process, so the defaults are requested without reaching the network.
+func TestInstallRequestsThePinnedPaths(t *testing.T) {
+	t.Parallel()
+
+	harness := newInstallHarness(t)
+	harness.opts.DownloadBase = ""
+	harness.opts.ResolveBase = ""
+
+	if _, err := localmodel.Install(t.Context(), &harness.opts); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+
+	harness.mu.Lock()
+	defer harness.mu.Unlock()
+
+	var fromBuildTag, fromModelRepo bool
+
+	for requested := range harness.hits {
+		fromBuildTag = fromBuildTag || strings.HasPrefix(requested, defaultRuntimeHost+"/") &&
+			strings.Contains(requested, localmodel.PinnedBuild) &&
+			strings.HasSuffix(requested, harness.opts.Build.Asset)
+		fromModelRepo = fromModelRepo || strings.HasPrefix(requested, localmodel.HuggingFaceBase+"/"+harness.opts.Model.Repo+"/") &&
+			strings.HasSuffix(requested, harness.opts.Model.File)
+	}
+
+	if !fromBuildTag {
+		t.Errorf("requests = %v, want the archive from %s under build tag %s", harness.hits, defaultRuntimeHost, localmodel.PinnedBuild)
+	}
+
+	if !fromModelRepo {
+		t.Errorf("requests = %v, want the weights under %s/%s", harness.hits, localmodel.HuggingFaceBase, harness.opts.Model.Repo)
 	}
 }
 
@@ -411,7 +456,7 @@ func newInstallHarness(t *testing.T) *installHarness {
 		harness.mu.Lock()
 		defer harness.mu.Unlock()
 
-		harness.hits[r.URL.Path]++
+		harness.hits[r.URL.String()]++
 
 		if strings.HasSuffix(r.URL.Path, ".tar.gz") {
 			writeResponse(t, w, harness.archive)

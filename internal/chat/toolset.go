@@ -44,7 +44,7 @@ func BuildToolSet(readTools map[string]runner.Runner) ToolSet {
 	}
 
 	// The gate descriptor goes last so the driver reads the read tools first.
-	specs = append(specs, newRunWorkflowTool().Describe())
+	specs = append(specs, runWorkflowSpec())
 
 	return ToolSet{Tools: tools, Specs: specs}
 }

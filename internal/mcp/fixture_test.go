@@ -93,7 +93,7 @@ type fixtureOptions struct {
 const authTestSecret = "0123456789abcdef0123456789abcdef"
 
 // hs256EnvName is the variable the authenticator reads its secret from.
-const hs256EnvName = "CAIRNOS_AUTH_HS256_SECRET" //nolint:gosec // environment variable name, not a credential
+const hs256EnvName = "CAIRNOS_AUTH_HS256_SECRET"
 
 // startFixture builds the service over fresh seams and seeds one workflow file
 // plus one memory entry the tests query.
@@ -129,7 +129,7 @@ func startFixture(t *testing.T, opts fixtureOptions) *fixture {
 
 	logger := slog.New(slog.DiscardHandler)
 	manager := api.NewManager(logger)
-	manager.Bind(engine.New(testEngineConfig(manager), testRegistry(t), store))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: store, RunReader: store, ApprovalStore: store}))
 
 	mcpCfg := &mcp.Config{
 		Manager:      manager,
@@ -234,13 +234,10 @@ func (f *fixture) token(t *testing.T, scopes ...string) string {
 func (f *fixture) workspaceToken(t *testing.T, workspace string, scopes ...string) string {
 	t.Helper()
 
-	key, plaintext, err := auth.NewKey("fixture", scopes, workspace, time.Now(), authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: "fixture", Workspace: workspace, Scopes: scopes}, time.Now(), authtest.FloorHashCost())
 
-	if createKeyErr := f.authStore.CreateKey(t.Context(), key); createKeyErr != nil {
-		t.Fatalf("CreateKey: %v", createKeyErr)
+	if err := f.authStore.CreateKey(t.Context(), key); err != nil {
+		t.Fatalf("CreateKey: %v", err)
 	}
 
 	tokenStr, _, err := f.authn.Login(t.Context(), plaintext)

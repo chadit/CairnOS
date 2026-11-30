@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,11 +22,13 @@ import (
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/nettest"
+	"github.com/chadit/CairnOS/internal/outputtest"
 )
 
 // The signal tests run their subject in a child copy of this test binary, so a
 // real signal never reaches this process, where every parallel test's signal
-// watch would see it. Each child test skips unless its variable is set.
+// watch would see it. The chat child runs through the cairnos link TestMain
+// dispatches, and the blocked-read child test skips unless its variable is set.
 const (
 	// childWait bounds a child's startup and how long it may run after the
 	// signal that should end it.
@@ -35,7 +38,6 @@ const (
 	// runs in a goroutine just after the first cancel, catches up.
 	resendEvery = 100 * time.Millisecond
 
-	chatChildAddrEnv    = "CAIRNOS_TEST_CHAT_CHILD_ADDR"
 	blockedReadChildEnv = "CAIRNOS_TEST_BLOCKED_READ_CHILD"
 
 	// chatBanner is the part of the session banner the chat child prints once
@@ -60,7 +62,7 @@ func TestChatStopSignalEndsSession(t *testing.T) {
 				cairnosv1.RegisterChatServiceServer(server, newScriptedChat())
 			})
 
-			child, lines := startChild(t, "TestChatStopSignalChild", chatChildAddrEnv+"="+addr)
+			child, lines := startChild(t, linkedCairnos(t), chatArgs(addr))
 			waitForLine(t, child, lines, chatBanner)
 
 			if err := child.Process.Signal(stop); err != nil {
@@ -79,34 +81,13 @@ func TestChatStopSignalEndsSession(t *testing.T) {
 	}
 }
 
-// TestChatStopSignalChild is the chat session TestChatStopSignalEndsSession
-// runs in a child process; run directly, it skips.
-func TestChatStopSignalChild(t *testing.T) {
-	t.Parallel()
-
-	addr := os.Getenv(chatChildAddrEnv)
-	if addr == "" {
-		t.Skip("runs only as the child of TestChatStopSignalEndsSession")
-	}
-
-	ctx, stop := cli.StopContext(t.Context())
-
-	code := cli.New(os.Stdout, os.Stderr).Run(ctx, chatArgs(addr))
-
-	stop()
-
-	// Exiting here hands the parent the chat's own exit code and skips the leak
-	// sweep, which would flag the REPL goroutine a stop leaves parked on stdin.
-	os.Exit(code) //nolint:revive // the child process ends here, as main would
-}
-
 // TestSecondStopSignalEndsBlockedRead covers a command blocked in a stdin read,
 // which never sees its context. The first SIGTERM only cancels that context,
 // and a later one has to end the process by signal.
 func TestSecondStopSignalEndsBlockedRead(t *testing.T) {
 	t.Parallel()
 
-	child, lines := startChild(t, "TestBlockedReadChild", blockedReadChildEnv+"=1")
+	child, lines := startChild(t, testBinary(t), []string{"-test.run=^TestBlockedReadChild$"}, blockedReadChildEnv+"=1")
 	waitForLine(t, child, lines, blockedReadReady)
 
 	if err := child.Process.Signal(syscall.SIGTERM); err != nil {
@@ -152,22 +133,17 @@ func TestBlockedReadChild(t *testing.T) {
 	t.Fatal("stdin closed before a second signal ended the process")
 }
 
-// startChild re-runs this test binary limited to childTest, with env added,
+// startChild runs program, a copy of this test binary, with args and env added,
 // and returns it with a scanner over its stdout. The child's stdin is a pipe
 // nothing writes to, so a read on it blocks until the test ends.
-func startChild(t *testing.T, childTest string, env ...string) (*exec.Cmd, *bufio.Scanner) {
+func startChild(t *testing.T, program string, args []string, env ...string) (*exec.Cmd, *bufio.Scanner) {
 	t.Helper()
 
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatalf("locate the test binary: %v", err)
-	}
-
-	// #nosec G204 -- re-runs this test binary, limited to one child test.
-	child := exec.CommandContext(t.Context(), self, "-test.run=^"+childTest+"$")
+	// #nosec G204 -- program is this test binary or its cairnos link.
+	child := exec.CommandContext(t.Context(), program, args...)
 
 	child.Env = append(os.Environ(), env...)
-	child.Stderr = &syncBuffer{}
+	child.Stderr = &outputtest.SyncBuffer{}
 
 	stdin, err := child.StdinPipe()
 	if err != nil {
@@ -186,6 +162,33 @@ func startChild(t *testing.T, childTest string, env ...string) (*exec.Cmd, *bufi
 	t.Cleanup(func() { _ = stdin.Close() })
 
 	return child, bufio.NewScanner(stdout)
+}
+
+// testBinary returns the path of this test binary, which a child test re-runs.
+func testBinary(t *testing.T) string {
+	t.Helper()
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locate the test binary: %v", err)
+	}
+
+	return self
+}
+
+// linkedCairnos links this test binary under the name TestMain runs as the
+// real command, and returns the link. A child started through it exits from
+// TestMain with the command's own code and skips the leak sweep, which would
+// flag the REPL goroutine a stop leaves parked on stdin.
+func linkedCairnos(t *testing.T) string {
+	t.Helper()
+
+	link := filepath.Join(t.TempDir(), cairnosName)
+	if err := os.Symlink(testBinary(t), link); err != nil {
+		t.Fatalf("link the test binary as %s: %v", cairnosName, err)
+	}
+
+	return link
 }
 
 // waitForLine reads the child's stdout until a line contains want. A child

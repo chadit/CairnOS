@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"text/tabwriter"
 	"time"
 
@@ -22,11 +21,6 @@ const outputPreviewLen = 48
 
 // tableTimeLayout renders timestamps compactly for table columns.
 const tableTimeLayout = "2006-01-02 15:04:05"
-
-// newTab builds the column writer every tabular command shares.
-func newTab(out io.Writer) *tabwriter.Writer {
-	return tabwriter.NewWriter(out, tabMinWidth, 0, tabPadding, ' ', 0)
-}
 
 // tabWritef writes one table line with the same broken-stream tolerance as
 // printOutf.
@@ -47,7 +41,7 @@ func (a *App) flushTab(tab *tabwriter.Writer) {
 // writeActionTable renders one row per action with status, cost, and a
 // truncated output preview.
 func (a *App) writeActionTable(results []*store.ActionResult) {
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ACTION\tRUNNER\tSTATUS\tATTEMPT\tCOST\tOUTPUT\tERROR\n")
 

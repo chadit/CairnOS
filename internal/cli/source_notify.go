@@ -78,7 +78,7 @@ func (n *SourceDirtyNotifier) Skipped(ctx context.Context, source, dest, reason 
 		return
 	}
 
-	fanout.Emit(ctx, config.NotifyEventSourceDirty, sourceDirtyLine(n.hostname, source, dest, reason))
+	fanout.Emit(ctx, config.NotifyEventSourceDirty, fmt.Sprintf(sourceDirtyFormat, n.hostname, source, dest, reason))
 }
 
 // Synced clears the window for a source that synced without a skip, so a tree
@@ -123,10 +123,7 @@ func (n *SourceDirtyNotifier) silenced(source string, now time.Time) bool {
 	return seen && now.Sub(last) < notifyRepeat
 }
 
-// sourceDirtyLine names the host, because a notification channel collects lines
-// from every box an operator runs and the source name alone does not say which
-// one needs a look.
-func sourceDirtyLine(host, source, dest, reason string) string {
-	return fmt.Sprintf("CairnOS on %s: source %q at %s left alone: %s; fix the tree or set dirty_reset = true",
-		host, source, dest, reason)
-}
+// sourceDirtyFormat names the host, because a notification channel collects
+// lines from every box an operator runs and the source name alone does not say
+// which one needs a look.
+const sourceDirtyFormat = "CairnOS on %s: source %q at %s left alone: %s; fix the tree or set dirty_reset = true"

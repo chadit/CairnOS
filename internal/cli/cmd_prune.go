@@ -11,18 +11,18 @@ import (
 )
 
 func (a *App) cmdPrune(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("prune", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdPrune, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
 	olderFlag := flags.String("older-than", "", "delete runs older than this, e.g. 90d (default: retention.runs from config)")
 	outputsFlag := flags.String("outputs-older-than", "", "truncate outputs older than this, e.g. 30d (default: retention.outputs)")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "prune", *dirFlag, runStoreBackends())
+	db, cfg, code, proceed := openAt(ctx, a, storeCommand{label: subcmdPrune, dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
@@ -42,7 +42,7 @@ func (a *App) cmdPrune(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	stats, err := db.Prune(ctx, store.PruneOptions{RunsOlderThan: runsAge, OutputsOlderThan: outputsAge})
+	stats, err := db.upkeep.Prune(ctx, store.PruneOptions{RunsOlderThan: runsAge, OutputsOlderThan: outputsAge})
 	if err != nil {
 		a.printErrf("prune: %v\n", err)
 

@@ -3,16 +3,14 @@ package cli_test
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/chadit/CairnOS/internal/bitwarden"
+	"github.com/chadit/CairnOS/internal/bitwarden/bitwardentest"
 	"github.com/chadit/CairnOS/internal/bwinstall"
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/config"
@@ -115,7 +113,7 @@ func pinnedApp(t *testing.T, stdout, stderr *bytes.Buffer, binarySum string) *cl
 	return cli.New(stdout, stderr).
 		WithBitwardenPin(nonReleaseSource, binarySum).
 		WithBitwardenInstaller(refuseInstall).
-		WithBitwardenClock(bitwarden.NewSteppingClock(bwReadyPolls)).
+		WithBitwardenClock(bitwardentest.NewSteppingClock(bwReadyPolls)).
 		WithEffectiveUID(normalUID).
 		WithSystemEnvDir(filepath.Join(t.TempDir(), "etc-cairnos"))
 }
@@ -243,39 +241,27 @@ func runUnpinnedWithInstall(
 		WithBitwardenInstaller(install).
 		WithEffectiveUID(uid).
 		WithSystemEnvDir(filepath.Join(t.TempDir(), "etc-cairnos")).
-		WithBitwardenClock(bitwarden.NewSteppingClock(bwReadyPolls)).
+		WithBitwardenClock(bitwardentest.NewSteppingClock(bwReadyPolls)).
 		WithEnv(environ.Map(privateHome(t, env))).
 		Run(t.Context(), args)
 
 	return code, stdout.String(), stderr.String()
 }
 
-// testBinaryDigest hashes the binary running this suite. stageFakeBW stages its
-// fake bw as a symlink to this same file, so this is the digest of the binary
-// those cases actually put on PATH. The result is cached because every
-// invocation asks for it and the test binary runs to tens of megabytes.
+// testBinaryDigest is the SHA-256 of the binary running this suite, which
+// TestMain hashes once and shares through testBinaryDigestEnv. stageFakeBW
+// stages its fake bw as a symlink to this same file, so this is the digest of
+// the binary those cases actually put on PATH.
 func testBinaryDigest(t *testing.T) string {
 	t.Helper()
 
-	digest, err := cachedTestBinaryDigest()
-	if err != nil {
-		t.Fatalf("hash the test binary: %v", err)
+	digest := os.Getenv(testBinaryDigestEnv)
+	if digest == "" {
+		t.Fatalf("%s is empty: TestMain did not hash the test binary", testBinaryDigestEnv)
 	}
 
 	return digest
 }
-
-// cachedTestBinaryDigest hashes the test binary once per process.
-//
-//nolint:gochecknoglobals // a read-only cache of one immutable value, computed on first use
-var cachedTestBinaryDigest = sync.OnceValues(func() (string, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locate the test binary: %w", err)
-	}
-
-	return bwinstall.FileDigest(self)
-})
 
 // initDir scaffolds a fresh CairnOS home in a temp directory.
 func initDir(t *testing.T) string {
@@ -383,7 +369,7 @@ func TestInitScaffoldsRunnableLayout(t *testing.T) {
 		t.Fatalf("example = %q with %d actions, want hello with 2", flow.Name, len(flow.Actions))
 	}
 
-	cfg, err := config.Load(filepath.Join(dir, "config.toml"))
+	cfg, err := config.LoadWith(filepath.Join(dir, "config.toml"), environ.OS())
 	if err != nil {
 		t.Fatalf("scaffolded config does not load: %v", err)
 	}
@@ -670,7 +656,7 @@ func TestMemoryExportImportRoundTrip(t *testing.T) {
 
 	mdPath := filepath.Join(exportDir, id+".md")
 
-	data, err := os.ReadFile(mdPath) //nolint:gosec // test-owned temp path
+	data, err := os.ReadFile(mdPath)
 	if err != nil {
 		t.Fatalf("read exported file: %v", err)
 	}

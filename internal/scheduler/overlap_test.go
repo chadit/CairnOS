@@ -3,6 +3,7 @@ package scheduler_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
@@ -128,7 +129,7 @@ func TestSkipOverlappingClearsACrashedWorkersOccurrence(t *testing.T) {
 	}
 
 	runner := &recordRunner{}
-	guard := scheduler.NewSkipOverlapping(runner, fresh, discardLogger())
+	guard := scheduler.NewSkipOverlapping(runner, fresh, slog.New(slog.DiscardHandler))
 
 	if fireErr := guard.Fire(t.Context(), &scheduler.Schedule{ID: fastScheduleID, WorkflowName: flowName}); fireErr != nil {
 		t.Fatalf("Fire = %v, want nil", fireErr)
@@ -163,7 +164,7 @@ func TestSkipOverlappingSkipsALiveLease(t *testing.T) {
 	}
 
 	runner := &recordRunner{}
-	guard := scheduler.NewSkipOverlapping(runner, queue, discardLogger())
+	guard := scheduler.NewSkipOverlapping(runner, queue, slog.New(slog.DiscardHandler))
 
 	if fireErr := guard.Fire(t.Context(), &scheduler.Schedule{ID: fastScheduleID, WorkflowName: flowName}); fireErr != nil {
 		t.Fatalf("Fire = %v, want nil", fireErr)

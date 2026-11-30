@@ -124,7 +124,7 @@ func (s *SQLiteWebhooks) GetByTokenHash(ctx context.Context, hash string) (*Regi
 		"SELECT "+webhookColumns+" FROM webhook_registrations WHERE prod_token_hash = ? OR test_token_hash = ?",
 		hash, hash)
 
-	reg, err := scanRegistrationRow(row)
+	reg, err := scanRegistration(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, EndpointProd, ErrNotFound
@@ -146,7 +146,7 @@ func (s *SQLiteWebhooks) GetByWorkflow(ctx context.Context, workflowName string)
 	row := s.db.QueryRowContext(ctx,
 		"SELECT "+webhookColumns+" FROM webhook_registrations WHERE workflow_name = ?", workflowName)
 
-	reg, err := scanRegistrationRow(row)
+	reg, err := scanRegistration(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: %s", ErrNotFound, workflowName)
@@ -256,16 +256,10 @@ func scanRegistration(scanner rowScanner) (*Registration, error) {
 	err := scanner.Scan(&reg.ID, &reg.WorkflowName, &reg.WorkflowPath, &reg.ProdTokenHash,
 		&reg.TestTokenHash, &reg.HMACSecretRef, &reg.PayloadInput, &reg.RatePerMinute, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers add the operation context and map sql.ErrNoRows
+		return nil, fmt.Errorf("scan webhook registration: %w", err)
 	}
 
 	reg.CreatedAt = createdAt.Time
 
 	return &reg, nil
-}
-
-// scanRegistrationRow is scanRegistration for a single-row query, kept distinct
-// so the sql.ErrNoRows mapping stays in the caller.
-func scanRegistrationRow(row *sql.Row) (*Registration, error) {
-	return scanRegistration(row)
 }

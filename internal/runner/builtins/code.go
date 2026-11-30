@@ -3,6 +3,7 @@ package builtins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
 
-	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -71,10 +71,11 @@ const (
 )
 
 // Stable error codes. requireStringParam emits code.missing_script and
-// code.bad_script, and stopcause.Wrap emits code.timeout and code.canceled for
-// a run its deadline or a cancel ended; the rest are raised here. Every code is
+// code.bad_script; the rest are raised here, code.timeout for a run past its
+// deadline among them. A canceled run comes back unclassified. Every code is
 // ClassPermanent: same script, same inputs, same result, so a retry cannot help.
 const (
+	codeScriptTimeout  = CodeName + ".timeout"
 	codeScriptTooLarge = CodeName + ".script_too_large"
 	codeSyntax         = CodeName + ".syntax"
 	codeBadParams      = CodeName + ".bad_params"
@@ -125,7 +126,7 @@ func codeFromConfig(cfg map[string]any) (*Code, error) {
 
 	timeout, hasTimeout, err := configInt(cfg, cfgKeyTimeout)
 	if err != nil {
-		return nil, &configError{runner: CodeName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, CodeName, err)
 	}
 
 	if hasTimeout && timeout > 0 {
@@ -134,12 +135,12 @@ func codeFromConfig(cfg map[string]any) (*Code, error) {
 
 	maxSteps, hasSteps, err := configInt(cfg, cfgKeyMaxSteps)
 	if err != nil {
-		return nil, &configError{runner: CodeName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, CodeName, err)
 	}
 
 	if hasSteps {
 		if maxSteps <= 0 {
-			return nil, &configError{runner: CodeName, err: fmt.Errorf("%w: %s must be positive", ErrConfigValue, cfgKeyMaxSteps)}
+			return nil, fmt.Errorf(configFailureFormat, CodeName, fmt.Errorf("%w: %s must be positive", ErrConfigValue, cfgKeyMaxSteps))
 		}
 
 		code.maxSteps = uint64(maxSteps)
@@ -173,7 +174,7 @@ func (*Code) Validate(task *runner.Task) error {
 			fmt.Sprintf("script is %d bytes, over the %d cap", len(script), maxScriptBytes), nil)
 	}
 
-	if !task.Resolved && containsRefDelimiter(script) {
+	if !task.Resolved && strings.Contains(script, refOpen) {
 		return nil
 	}
 
@@ -245,23 +246,27 @@ func (c *Code) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 	}, nil
 }
 
-// classifyExecError maps a Starlark eval error onto a stable code. It compares
+// classifyExecError maps a Starlark eval error onto a stable code, except a
+// cancel, which comes back unclassified. It compares
 // the step counter against the cap first and the ctx state second, rather
 // than matching Starlark's cancellation text: both
 // cap paths surface the same cancellation message from the library, and that
 // string is not ours to depend on across upgrades.
-func (c *Code) classifyExecError(ctx context.Context, thread *starlark.Thread, execErr error) *runner.Error {
+func (c *Code) classifyExecError(ctx context.Context, thread *starlark.Thread, execErr error) error {
 	if thread.ExecutionSteps() >= c.maxSteps {
 		return newCodeError(codeTooManySteps, "script exceeded the step budget: "+execErr.Error(), execErr)
 	}
 
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		// A timeout here is permanent too: the same script spends the same budget
 		// and hits the same cap again.
-		stopped := stopcause.Wrap(ctx, execErr, CodeName, "script")
-		stopped.Class = runner.ClassPermanent
+		return newCodeError(codeScriptTimeout, "script timed out", execErr)
+	}
 
-		return stopped
+	// A cancel carries the context's error for the caller that stopped the run,
+	// and Starlark's own error for how the script ended.
+	if ctx.Err() != nil {
+		return fmt.Errorf("script: %w: %w", ctx.Err(), execErr)
 	}
 
 	return newCodeError(codeFailed, "script failed: "+execErr.Error(), execErr)
@@ -362,8 +367,8 @@ func readOutput(globals starlark.StringDict) (any, error) {
 		return nil, newCodeError(codeBadOutput, "script must assign a global named output", nil)
 	}
 
-	converted, err := fromStarlarkValue(value)
-	if err != nil {
+	var converted any
+	if err := fromStarlarkValue(value, &converted); err != nil {
 		return nil, newCodeError(codeBadOutput, err.Error(), err)
 	}
 

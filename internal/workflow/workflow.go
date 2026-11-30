@@ -95,7 +95,7 @@ type Workflow struct {
 	includes []includedFile
 
 	// Hash is the hex SHA-256 of the file bytes, stamped by Load so run
-	// records can prove which definition they executed. Parse leaves it
+	// records can prove which definition they executed. ParseInDir leaves it
 	// empty because raw bytes from other sources carry no file identity.
 	Hash string
 

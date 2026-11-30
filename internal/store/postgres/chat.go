@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -55,7 +56,7 @@ func (s *Store) GetSession(ctx context.Context, id string) (*store.ChatSession, 
 		id, store.WorkspaceFromContext(ctx))
 
 	session, err := scanChatSession(row)
-	if isNoRows(err) {
+	if errors.Is(err, errNoRows) {
 		return nil, fmt.Errorf("%w: %s", store.ErrChatSessionNotFound, id)
 	}
 
@@ -68,16 +69,16 @@ func (s *Store) GetSession(ctx context.Context, id string) (*store.ChatSession, 
 
 // ListSessions returns the request workspace's sessions, most-recently-updated
 // first, with the id as tie-break for a stable order.
-func (s *Store) ListSessions(ctx context.Context, filter store.ChatSessionFilter) ([]*store.ChatSession, error) {
+func (s *Store) ListSessions(ctx context.Context, limit int) ([]*store.ChatSession, error) {
 	query := "SELECT " + chatSessionColumns +
 		" FROM chat_sessions WHERE workspace_id = $1 ORDER BY updated_at DESC, id DESC"
 
 	args := []any{store.WorkspaceFromContext(ctx)}
 
-	if filter.Limit > 0 {
+	if limit > 0 {
 		query += limitAfterWorkspace
 
-		args = append(args, filter.Limit)
+		args = append(args, limit)
 	}
 
 	rows, err := s.pool.Query(ctx, query, args...)
@@ -156,7 +157,7 @@ func nextChatSeq(ctx context.Context, tx pgx.Tx, sessionID, workspace string) (i
 	err := tx.QueryRow(ctx,
 		"SELECT 1 FROM chat_sessions WHERE id = $1 AND workspace_id = $2",
 		sessionID, workspace).Scan(&present)
-	if isNoRows(err) {
+	if errors.Is(err, errNoRows) {
 		return 0, fmt.Errorf("%w: %s", store.ErrChatSessionNotFound, sessionID)
 	}
 
@@ -262,7 +263,7 @@ func scanChatSession(row rowScanner) (*store.ChatSession, error) {
 
 	err := row.Scan(&session.ID, &session.WorkspaceID, &session.Personality, &createdAt, &updatedAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and session id
+		return nil, fmt.Errorf("scan chat session: %w", err)
 	}
 
 	session.CreatedAt = createdAt
@@ -280,7 +281,7 @@ func scanChatMessage(row rowScanner) (*store.ChatMessage, error) {
 
 	err := row.Scan(&message.SessionID, &message.Seq, &message.Role, &message.Content, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and session id
+		return nil, fmt.Errorf("scan chat message: %w", err)
 	}
 
 	message.CreatedAt = createdAt

@@ -47,10 +47,10 @@ func TestOpenAIValidateKeyRequirementFollowsTheAddress(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			llm, err := builtins.NewOpenAI(map[string]any{
+			llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, map[string]any{
 				modelKey:   localModelName,
 				baseURLKey: testCase.baseURL,
-			}, &http.Client{Timeout: time.Second}, openAIKey(""))
+			}, &http.Client{Timeout: time.Second}, keyEnv(builtins.OpenAIKeyEnv, ""))
 			if err != nil {
 				t.Fatalf("new openai: %v", err)
 			}
@@ -73,7 +73,7 @@ func TestOpenAIValidateKeyRequirementFollowsTheAddress(t *testing.T) {
 func TestOpenAIValidateStillRequiresAPIKeyForTheHostedAPI(t *testing.T) {
 	t.Parallel()
 
-	llm, err := builtins.NewOpenAI(map[string]any{modelKey: testModel}, &http.Client{Timeout: time.Second}, openAIKey(""))
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, map[string]any{modelKey: testModel}, &http.Client{Timeout: time.Second}, keyEnv(builtins.OpenAIKeyEnv, ""))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}
@@ -105,10 +105,10 @@ func TestOpenAISendsTheConfiguredModelToALocalServer(t *testing.T) {
 		writeBody(t, w, openaiSuccessBody)
 	})
 
-	llm, err := builtins.NewOpenAI(map[string]any{
+	llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, map[string]any{
 		modelKey:   localModelName,
 		baseURLKey: localBaseURL,
-	}, nettest.Client(handler), openAIKey(""))
+	}, nettest.Client(handler), keyEnv(builtins.OpenAIKeyEnv, ""))
 	if err != nil {
 		t.Fatalf("new openai: %v", err)
 	}

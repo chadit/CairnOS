@@ -806,6 +806,17 @@ Module resolution can raise a module past what the plan chose, so after the
 Go step the script checks every changed version in the final module graph and
 stops the run when one is younger than the cutoff.
 
+Reading index.golang.org from the cutoff on is the slow part of the Go step.
+Three days of the feed is well over a hundred pages, which takes around five
+minutes, and a live run reads it twice: once for the plan and once for the
+module check. While it reads, the log says how many modules it has checked
+out of the total and how far through the index it has read, at most once
+every ten seconds. Every request has a time limit. `curl` gets 15 seconds to
+connect and two minutes in all. The Go tools give up on a connection after 30
+seconds, and on a request after five minutes, or ten in `tools/bwpin`, which
+downloads the Bitwarden archives. A request that runs out of time stops the
+run with an error that names the host.
+
 Workflow actions are pinned as `owner/repo@<commit> # vX.Y.Z`. A tag such as
 `@v7` moves whenever the action's maintainers release, so CI would run
 whatever it points at that day, and the script stops on an action pinned that
@@ -1900,7 +1911,7 @@ Targets are written as `#channel`, `@user`, `channel:<id>`, or `user:<id>`.
 
 ```sh
 make test-unit          # race tests, no container
-make test-integration   # live-Postgres suite via testcontainers
+make test-integration   # live-Postgres suite in a throwaway container
 make lint               # golangci-lint + gosec
 ```
 

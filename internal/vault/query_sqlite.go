@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // maxHops caps link traversal depth so a dense graph cannot run the BFS
@@ -21,24 +23,22 @@ const emptyInList = "NULL"
 // filtering, bounded link traversal from LinkedFrom out to Hops, and FTS5
 // keyword match. A traversal, when present, produces the candidate id set the
 // other filters narrow. Semantic falls back to keyword.
-//
-//nolint:gocritic // Store.Query fixes the by-value signature; helpers take *Query
-func (s *SQLite) Query(ctx context.Context, query Query) (QueryResult, error) {
+func (s *SQLite) Query(ctx context.Context, query *Query) (QueryResult, error) {
 	result := QueryResult{Fallback: query.Semantic}
-	workspace := workspaceFromContext(ctx)
+	workspace := store.WorkspaceFromContext(ctx)
 
-	candidates, bounded, err := s.candidateIDs(ctx, &query, workspace)
+	scope, err := s.candidateIDs(ctx, query, workspace)
 	if err != nil {
 		return QueryResult{}, err
 	}
 
-	if bounded && len(candidates) == 0 {
+	if scope.bounded && len(scope.ids) == 0 {
 		// A link traversal that reached nothing means an empty result, not a
 		// fall-through to the whole workspace.
 		return result, nil
 	}
 
-	docs, err := s.filterDocuments(ctx, &query, workspace, candidates, bounded)
+	docs, err := s.filterDocuments(ctx, query, workspace, scope)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -48,20 +48,28 @@ func (s *SQLite) Query(ctx context.Context, query Query) (QueryResult, error) {
 	return result, nil
 }
 
-// candidateIDs returns the id set the link traversal restricts the query to,
-// and whether a traversal ran (bounded). With no LinkedFrom the result is
-// (nil, false): the filter step then scans the whole workspace.
-func (s *SQLite) candidateIDs(ctx context.Context, query *Query, workspace string) ([]string, bool, error) {
+// linkScope is the id set a link traversal restricts a query to. bounded
+// reports whether a traversal ran, because an empty id set from a traversal
+// means no match while an unbounded scope means the whole workspace.
+type linkScope struct {
+	ids     []string
+	bounded bool
+}
+
+// candidateIDs returns the scope the link traversal restricts the query to.
+// With no LinkedFrom the scope is unbounded: the filter step then scans the
+// whole workspace.
+func (s *SQLite) candidateIDs(ctx context.Context, query *Query, workspace string) (linkScope, error) {
 	if query.LinkedFrom == "" {
-		return nil, false, nil
+		return linkScope{}, nil
 	}
 
 	reached, err := s.traverseLinks(ctx, query.LinkedFrom, clampHops(query.Hops), workspace)
 	if err != nil {
-		return nil, false, err
+		return linkScope{}, err
 	}
 
-	return reached, true, nil
+	return linkScope{ids: reached, bounded: true}, nil
 }
 
 // traverseLinks runs a bounded breadth-first walk over the links table from
@@ -125,12 +133,12 @@ func (s *SQLite) linkTargetsFor(ctx context.Context, sources []string, workspace
 // returning the matching documents with their bodies. Link fields stay empty:
 // a Query result is for reading content, and Get is the call that hydrates a
 // single document's link graph.
-func (s *SQLite) filterDocuments(ctx context.Context, query *Query, workspace string, candidates []string, bounded bool) ([]Document, error) {
+func (s *SQLite) filterDocuments(ctx context.Context, query *Query, workspace string, scope linkScope) ([]Document, error) {
 	where := []string{"workspace_id = ?"}
 	args := []any{workspace}
 
-	if bounded {
-		placeholders, idArgs := inClause(candidates)
+	if scope.bounded {
+		placeholders, idArgs := inClause(scope.ids)
 		where = append(where, "id IN ("+placeholders+")")
 		args = append(args, idArgs...)
 	}

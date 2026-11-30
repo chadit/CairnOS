@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"text/tabwriter"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/store"
@@ -28,12 +29,12 @@ type costRow struct {
 // cmdCost aggregates per-run Usage from action results into a per-workflow
 // cost table, optionally bounded by a --since window.
 func (a *App) cmdCost(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("cost", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdCost, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
 	sinceFlag := flags.String("since", "", "only count runs created within this window (e.g. 7d, 12h)")
 	workflowFlag := flags.String("workflow", "", "narrow to one workflow name")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -58,13 +59,13 @@ func (a *App) cmdCost(ctx context.Context, args []string) int {
 		cutoff = time.Now().Add(-window)
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "cost", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: subcmdCost, dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	rows, err := aggregateCost(ctx, db, *workflowFlag, cutoff)
+	rows, err := aggregateCost(ctx, db.reader, *workflowFlag, cutoff)
 	if err != nil {
 		a.printErrf("cost: %v\n", err)
 
@@ -81,7 +82,7 @@ func (a *App) cmdCost(ctx context.Context, args []string) int {
 // usage query yet, the run list is already bounded by the filter, and one
 // indexed lookup per run keeps this read path simple until a reporting
 // query earns its place in the interface.
-func aggregateCost(ctx context.Context, db store.Store, workflowName string, cutoff time.Time) (map[string]*costRow, error) {
+func aggregateCost(ctx context.Context, db store.RunReader, workflowName string, cutoff time.Time) (map[string]*costRow, error) {
 	runs, err := db.ListRuns(ctx, store.ListFilter{WorkflowName: workflowName})
 	if err != nil {
 		return nil, fmt.Errorf("list runs: %w", err)
@@ -129,7 +130,7 @@ func (a *App) writeCostTable(rows map[string]*costRow) {
 		return
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "WORKFLOW\tRUNS\tACTIONS\tINPUT TOK\tOUTPUT TOK\tCACHED TOK\tRETRIES\tCOST\n")
 

@@ -97,39 +97,44 @@ func keyWorkspace(key *Key) string {
 	return key.Workspace
 }
 
-// NewKey mints an access key in the given workspace: a ULID id, a 32-byte
+// KeySpec is what an admin chooses for a new access key. Label and Workspace
+// are both strings, so naming them keeps a swapped pair from minting a key in a
+// workspace named after its label.
+type KeySpec struct {
+	Label     string
+	Workspace string
+	Scopes    []string
+}
+
+// NewKey mints an access key in the spec's workspace: a ULID id, a 32-byte
 // random secret, and the argon2id hash that is all the store ever sees. An
 // empty workspace becomes the default, and a zero cost the production one. It
 // returns the key record and the plaintext to print exactly once.
-func NewKey(label string, scopes []string, workspace string, now time.Time, cost HashCost) (*Key, string, error) {
+func NewKey(spec KeySpec, now time.Time, cost HashCost) (*Key, string) {
 	secretRaw := make([]byte, keySecretBytes)
-	if _, err := rand.Read(secretRaw); err != nil {
-		return nil, "", fmt.Errorf("generate key secret: %w", err)
-	}
+	rand.Read(secretRaw)
 
 	id := ulid.Make().String()
 	secret := base64.RawURLEncoding.EncodeToString(secretRaw)
 
-	hash, err := hashSecret(secret, cost.withDefault())
-	if err != nil {
-		return nil, "", err
-	}
+	hash := hashSecret(secret, cost.withDefault())
 
+	workspace := spec.Workspace
 	if workspace == "" {
 		workspace = defaultWorkspace
 	}
 
 	key := &Key{
 		ID:        id,
-		Label:     label,
-		Scopes:    scopes,
+		Label:     spec.Label,
+		Scopes:    spec.Scopes,
 		Workspace: workspace,
 		Hash:      hash,
 		Enabled:   true,
 		CreatedAt: now,
 	}
 
-	return key, strings.Join([]string{keyPrefix, id, secret}, keySeparator), nil
+	return key, strings.Join([]string{keyPrefix, id, secret}, keySeparator)
 }
 
 // SplitKey parses a plaintext access key into its id and secret parts.
@@ -164,18 +169,16 @@ func VerifyKey(secret, encoded string) error {
 
 // hashSecret derives the argon2id digest of one key secret and renders it
 // as a PHC string: $argon2id$v=19$m=...,t=...,p=...$<salt>$<hash>.
-func hashSecret(secret string, cost HashCost) (string, error) {
+func hashSecret(secret string, cost HashCost) string {
 	salt := make([]byte, argonSaltLen)
-	if _, err := rand.Read(salt); err != nil {
-		return "", fmt.Errorf("generate salt: %w", err)
-	}
+	rand.Read(salt)
 
 	digest := argon2.IDKey([]byte(secret), salt, cost.Time, cost.MemoryKiB, cost.Threads, argonKeyLen)
 
 	return fmt.Sprintf("%sv=%d$m=%d,t=%d,p=%d$%s$%s",
 		phcPrefix, argon2.Version, cost.MemoryKiB, cost.Time, cost.Threads,
 		base64.RawStdEncoding.EncodeToString(salt),
-		base64.RawStdEncoding.EncodeToString(digest)), nil
+		base64.RawStdEncoding.EncodeToString(digest))
 }
 
 // parsePHC splits a stored hash back into salt, digest, and parameters.

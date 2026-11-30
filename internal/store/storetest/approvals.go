@@ -18,9 +18,30 @@ const (
 	approvalMessage    = "approve sending 3 emails?"
 )
 
+// approvalSuite is what the approval cases call: the gates, the runs they
+// hang off, and the reconcile a held run must survive.
+type approvalSuite interface {
+	store.ApprovalStore
+	store.RunWriter
+	store.RunReader
+	store.Maintainer
+}
+
+// ApprovalSuite binds the approval-gate cases to openFn.
+func ApprovalSuite[S approvalSuite](openFn OpenFunc[S]) Suite {
+	return bind(suiteApprovals, openFn, []conformanceCase[S]{
+		{name: "ApprovalRoundTrip", run: testApprovalRoundTrip},
+		{name: "ApprovalNotFound", run: testApprovalNotFound},
+		{name: "ApprovalDecideOnce", run: testApprovalDecideOnce},
+		{name: "ApprovalListPending", run: testApprovalListPending},
+		{name: "ApprovalIsolatesByWorkspace", run: testApprovalIsolatesByWorkspace},
+		{name: "ApprovalHeldSurvivesReconcile", run: testApprovalHeldSurvivesReconcile},
+	})
+}
+
 // testApprovalRoundTrip proves a pending gate persists with its message, reads
 // back, and moves once to a decided state carrying the actor and comment.
-func testApprovalRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testApprovalRoundTrip[S approvalSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -28,7 +49,7 @@ func testApprovalRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 	created := time.Date(2026, 6, 20, 9, 0, 0, microFixtureNS, time.UTC)
 
 	runID := store.NewID()
-	createRun(t, db, runID, workflowAlpha, store.RunHeld, created)
+	createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunHeld, CreatedAt: created})
 
 	err := db.CreateApproval(ctx, &store.Approval{
 		RunID:      runID,
@@ -65,7 +86,7 @@ func testApprovalRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 		t.Errorf("pending approval has decided_at %v", got.DecidedAt)
 	}
 
-	if decideApprovalErr := db.DecideApproval(ctx, runID, actionFetch, store.ApprovalApproved, approvalActor, approvalComment); decideApprovalErr != nil {
+	if decideApprovalErr := db.DecideApproval(ctx, runID, actionFetch, store.Decision{Status: store.ApprovalApproved, Actor: approvalActor, Comment: approvalComment}); decideApprovalErr != nil {
 		t.Fatalf("decide approval: %v", decideApprovalErr)
 	}
 
@@ -91,7 +112,7 @@ func testApprovalRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 // testApprovalNotFound proves GetApproval and DecideApproval report the
 // not-found sentinel for a gate that has no pending row, so callers classify
 // it instead of seeing a silent no-op.
-func testApprovalNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testApprovalNotFound[S approvalSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -101,7 +122,7 @@ func testApprovalNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 		t.Errorf("GetApproval error = %v, want ErrApprovalNotFound", err)
 	}
 
-	err := db.DecideApproval(ctx, absentID, actionFetch, store.ApprovalApproved, approvalActor, "")
+	err := db.DecideApproval(ctx, absentID, actionFetch, store.Decision{Status: store.ApprovalApproved, Actor: approvalActor})
 	if !errors.Is(err, store.ErrApprovalNotFound) {
 		t.Errorf("DecideApproval error = %v, want ErrApprovalNotFound", err)
 	}
@@ -110,21 +131,21 @@ func testApprovalNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 // testApprovalDecideOnce proves a gate moves exactly once: a second decision
 // on an already-decided gate reads as not-found, so a late denial cannot
 // overturn an approval.
-func testApprovalDecideOnce[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testApprovalDecideOnce[S approvalSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	ctx := t.Context()
 
 	runID := store.NewID()
-	createRun(t, db, runID, workflowAlpha, store.RunHeld, time.Now())
-	seedApproval(t, db, ctx, runID, actionFetch)
+	createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunHeld, CreatedAt: time.Now()})
+	seedApproval(ctx, t, db, runID, actionFetch)
 
-	if err := db.DecideApproval(ctx, runID, actionFetch, store.ApprovalApproved, approvalActor, ""); err != nil {
+	if err := db.DecideApproval(ctx, runID, actionFetch, store.Decision{Status: store.ApprovalApproved, Actor: approvalActor}); err != nil {
 		t.Fatalf("first decide: %v", err)
 	}
 
-	err := db.DecideApproval(ctx, runID, actionFetch, store.ApprovalDenied, approvalOtherActor, "")
+	err := db.DecideApproval(ctx, runID, actionFetch, store.Decision{Status: store.ApprovalDenied, Actor: approvalOtherActor})
 	if !errors.Is(err, store.ErrApprovalNotFound) {
 		t.Fatalf("second decide error = %v, want ErrApprovalNotFound", err)
 	}
@@ -143,18 +164,18 @@ func testApprovalDecideOnce[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 // testApprovalListPending proves ListPendingApprovals returns a run's pending
 // gates ordered by action name and drops a gate once it is decided, the
 // listing the name-omitted decision path relies on.
-func testApprovalListPending[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testApprovalListPending[S approvalSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
 	ctx := t.Context()
 
 	runID := store.NewID()
-	createRun(t, db, runID, workflowAlpha, store.RunHeld, time.Now())
+	createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunHeld, CreatedAt: time.Now()})
 
 	// actionBrain sorts before actionFetch, so the listing proves the order.
-	seedApproval(t, db, ctx, runID, actionFetch)
-	seedApproval(t, db, ctx, runID, actionBrain)
+	seedApproval(ctx, t, db, runID, actionFetch)
+	seedApproval(ctx, t, db, runID, actionBrain)
 
 	pending, err := db.ListPendingApprovals(ctx, runID)
 	if err != nil {
@@ -170,7 +191,7 @@ func testApprovalListPending[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 			pending[0].ActionName, pending[1].ActionName, actionBrain, actionFetch)
 	}
 
-	if decideApprovalErr := db.DecideApproval(ctx, runID, actionBrain, store.ApprovalApproved, approvalActor, ""); decideApprovalErr != nil {
+	if decideApprovalErr := db.DecideApproval(ctx, runID, actionBrain, store.Decision{Status: store.ApprovalApproved, Actor: approvalActor}); decideApprovalErr != nil {
 		t.Fatalf("decide brain: %v", decideApprovalErr)
 	}
 
@@ -187,7 +208,7 @@ func testApprovalListPending[S store.Store](t *testing.T, openFn OpenFunc[S]) {
 // testApprovalIsolatesByWorkspace proves a gate created in one workspace is
 // invisible to another: a cross-tenant read, decision, or listing never touches
 // it.
-func testApprovalIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testApprovalIsolatesByWorkspace[S approvalSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -197,14 +218,14 @@ func testApprovalIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFun
 	globexCtx := store.ContextWithWorkspace(t.Context(), workspaceGlobex)
 
 	acmeRun := store.NewID()
-	createRunIn(t, db, acmeCtx, acmeRun, base)
-	seedApproval(t, db, acmeCtx, acmeRun, actionFetch)
+	createRunIn(acmeCtx, t, db, acmeRun, base)
+	seedApproval(acmeCtx, t, db, acmeRun, actionFetch)
 
 	if _, err := db.GetApproval(globexCtx, acmeRun, actionFetch); !errors.Is(err, store.ErrApprovalNotFound) {
 		t.Fatalf("globex GetApproval(acme gate) error = %v, want ErrApprovalNotFound", err)
 	}
 
-	decideErr := db.DecideApproval(globexCtx, acmeRun, actionFetch, store.ApprovalApproved, approvalOtherActor, "")
+	decideErr := db.DecideApproval(globexCtx, acmeRun, actionFetch, store.Decision{Status: store.ApprovalApproved, Actor: approvalOtherActor})
 	if !errors.Is(decideErr, store.ErrApprovalNotFound) {
 		t.Fatalf("globex DecideApproval(acme gate) error = %v, want ErrApprovalNotFound", decideErr)
 	}
@@ -231,7 +252,7 @@ func testApprovalIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFun
 // testApprovalHeldSurvivesReconcile proves a parked run is untouched by
 // ReconcileInterrupted: its held status, its waiting action row, and its pending
 // gate all survive a restart sweep, because a held run never looks running.
-func testApprovalHeldSurvivesReconcile[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testApprovalHeldSurvivesReconcile[S approvalSuite](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -239,7 +260,7 @@ func testApprovalHeldSurvivesReconcile[S store.Store](t *testing.T, openFn OpenF
 	now := time.Date(2026, 6, 20, 9, 0, 0, 0, time.UTC)
 
 	runID := store.NewID()
-	createRun(t, db, runID, workflowAlpha, store.RunHeld, now)
+	createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunHeld, CreatedAt: now})
 
 	waiting := &store.ActionResult{
 		RunID:      runID,
@@ -251,7 +272,7 @@ func testApprovalHeldSurvivesReconcile[S store.Store](t *testing.T, openFn OpenF
 		t.Fatalf("stage waiting action: %v", err)
 	}
 
-	seedApproval(t, db, ctx, runID, actionFetch)
+	seedApproval(ctx, t, db, runID, actionFetch)
 
 	if _, err := db.ReconcileInterrupted(ctx); err != nil {
 		t.Fatalf("reconcile: %v", err)
@@ -287,9 +308,7 @@ func testApprovalHeldSurvivesReconcile[S store.Store](t *testing.T, openFn OpenF
 
 // seedApproval stages one pending gate on a run in the workspace ctx carries,
 // so the isolation and listing cases have a gate to find in the right tenant.
-//
-//nolint:revive // t leads every helper here for the t.Fatalf calls; ctx follows to carry the workspace
-func seedApproval(t *testing.T, db store.Store, ctx context.Context, runID, action string) {
+func seedApproval(ctx context.Context, t *testing.T, db store.ApprovalStore, runID, action string) {
 	t.Helper()
 
 	err := db.CreateApproval(ctx, &store.Approval{

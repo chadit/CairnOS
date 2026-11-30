@@ -34,7 +34,7 @@ func (s *Store) UpsertActionResult(ctx context.Context, result *store.ActionResu
 		return err
 	}
 
-	actionErr, err := marshalError(result.Error)
+	actionErr, err := marshalJSON(result.Error, result.Error == nil)
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func scanActionResult(row rowScanner) (*store.ActionResult, error) {
 	err := row.Scan(&result.RunID, &result.ActionName, &result.Runner, &status, &result.Attempt,
 		&output, &usage, &meta, &actionErr, &startedAt, &finishedAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and run id
+		return nil, fmt.Errorf("scan action result: %w", err)
 	}
 
 	result.Status = store.ActionStatus(status)

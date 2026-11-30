@@ -241,7 +241,7 @@ func (a *App) newAutoUpdate(opts *updateOptions, drain *api.Drain, steps UpdateS
 	steps.Restart = loop.restart
 	loop.steps = steps.named()
 
-	attempted, err := readAttempt(loop.attemptPath())
+	attempted, err := readAttempt(filepath.Join(opts.home, autoUpdateAttemptName))
 	if err != nil {
 		logger.Warn("auto-update: could not read the last attempt, so its revision may be tried again", "error", err)
 	}
@@ -402,11 +402,6 @@ func (u *AutoUpdate) due(target *updateTarget) bool {
 	}
 }
 
-// attemptPath is where the last attempted revision is kept.
-func (u *AutoUpdate) attemptPath() string {
-	return filepath.Join(u.opts.home, autoUpdateAttemptName)
-}
-
 // recordAttempt notes the revision an install is starting for, on disk before
 // the install begins, and success clears it again. A serve killed mid-build,
 // which is how running the host out of memory can end, then skips that
@@ -415,9 +410,10 @@ func (u *AutoUpdate) attemptPath() string {
 func (u *AutoUpdate) recordAttempt(wanted string) {
 	u.attempted = wanted
 
-	if err := os.WriteFile(u.attemptPath(), []byte(wanted+"\n"), attemptFilePerm); err != nil {
+	path := filepath.Join(u.opts.home, autoUpdateAttemptName)
+	if err := os.WriteFile(path, []byte(wanted+"\n"), attemptFilePerm); err != nil {
 		u.logger.Warn("auto-update: could not record the attempt, so a restart would try it again",
-			"path", u.attemptPath(), "error", err)
+			"path", path, "error", err)
 	}
 }
 
@@ -426,8 +422,9 @@ func (u *AutoUpdate) recordAttempt(wanted string) {
 func (u *AutoUpdate) forgetAttempt() {
 	u.attempted = ""
 
-	if err := os.Remove(u.attemptPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		u.logger.Warn("auto-update: could not clear the interrupted attempt", "path", u.attemptPath(), "error", err)
+	path := filepath.Join(u.opts.home, autoUpdateAttemptName)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		u.logger.Warn("auto-update: could not clear the interrupted attempt", "path", path, "error", err)
 	}
 }
 

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/procgroup"
-	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -41,8 +40,9 @@ const paramStdin = "stdin"
 
 // Classified error codes this runner returns. The param codes (missing_command,
 // bad_command, bad_workdir, bad_stdin) come from requireStringParam and
-// optionalStringParam with the ExecName prefix. exec.timeout and exec.canceled,
-// for a run its deadline or a cancel ended, come from stopcause.Wrap.
+// optionalStringParam with the ExecName prefix. exec.timeout is a run past the
+// config timeout. A run that the caller's Task.Deadline or context ended comes
+// back unclassified, because that caller already knows why.
 const (
 	codeExecDenied   = ExecName + ".denied"
 	codeExecBadArgs  = ExecName + ".bad_" + paramArgs
@@ -50,6 +50,7 @@ const (
 	codeExecStart    = ExecName + ".start"
 	codeExecNotFound = ExecName + ".not_found"
 	codeExecOutput   = ExecName + ".output"
+	codeExecTimeout  = ExecName + ".timeout"
 )
 
 // Exec runs one host command per task with the inherited environment and no
@@ -80,29 +81,20 @@ type Exec struct {
 func NewExec(cfg map[string]any) (*Exec, error) {
 	allowList, err := configStrings(cfg, cfgKeyAllowActions)
 	if err != nil {
-		return nil, &configError{runner: ExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, ExecName, err)
 	}
 
 	timeout, err := decodeExecTimeout(cfg)
 	if err != nil {
-		return nil, &configError{runner: ExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, ExecName, err)
 	}
 
 	env, err := decodeExecEnv(cfg)
 	if err != nil {
-		return nil, &configError{runner: ExecName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, ExecName, err)
 	}
 
 	return &Exec{allowActions: toSet(allowList), timeout: timeout, env: env}, nil
-}
-
-// ExecFactory adapts the runner to the registry contract with no host table,
-// which is the shape the runner's own tests want. Production wiring must not use
-// it: every entry point goes through newRegistry, and registering this one there
-// would drop the host table for that path without any signal. Use
-// ExecFactoryWithHostEnv, passing nil for the no-hosts case.
-func ExecFactory() runner.Factory {
-	return asFactory(NewExec)
 }
 
 // ExecFactoryWithHostEnv adapts the runner to the registry contract and hands
@@ -220,17 +212,21 @@ func (e *Exec) gate(ctx context.Context, task *runner.Task) error {
 	// A failed git read says nothing about the file, and the next attempt may
 	// get an answer, so it is the one denial a retry can clear.
 	if err != nil {
-		return taskError(runner.ClassTransient, codeExecDenied,
-			"action %s is not in %s allow_actions, and the trusted-source check failed: %v",
-			task.ActionName, ExecName, err)
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: codeExecDenied,
+			Message: fmt.Sprintf("action %s is not in %s allow_actions, and the trusted-source check failed: %v",
+				task.ActionName, ExecName, err),
+			Cause: err,
+		}
 	}
 
-	return taskError(runner.ClassPermanent, codeExecDenied,
+	return permanentError(codeExecDenied,
 		"action %s is not in %s allow_actions", task.ActionName, ExecName)
 }
 
 // runContext derives the effective deadline: the config timeout as the
-// backstop, Task.Deadline when the engine set an earlier one. The timeout is
+// backstop, Task.Deadline when the engine set an earlier one. Only the config
+// timeout ends the context with errConfigTimeout as its cause. The timeout is
 // always positive: a written block must set one, and a host with no block,
 // whose only way through the gate is a trusted source, gets
 // unconfiguredExecTimeout.
@@ -238,10 +234,10 @@ func (e *Exec) runContext(ctx context.Context, task *runner.Task) (context.Conte
 	deadline := time.Now().Add(e.timeout)
 
 	if !task.Deadline.IsZero() && task.Deadline.Before(deadline) {
-		deadline = task.Deadline
+		return context.WithDeadline(ctx, task.Deadline)
 	}
 
-	return context.WithDeadline(ctx, deadline)
+	return context.WithDeadlineCause(ctx, deadline, errConfigTimeout)
 }
 
 // launchExec runs the command, drains stdout under the shared 1 MiB cap, and
@@ -253,7 +249,7 @@ func launchExec(runCtx context.Context, build func() *exec.Cmd) (runner.Result, 
 	piped, err := startPiped(runCtx, build)
 	if err != nil {
 		if errors.Is(err, errStdoutPipe) {
-			return runner.Result{}, runner.Wrapf(err, runner.ClassPermanent, codeExecStart, "%v", err)
+			return runner.Result{}, &runner.Error{Class: runner.ClassPermanent, Code: codeExecStart, Message: err.Error(), Cause: err}
 		}
 
 		return runner.Result{}, classifyExecStart(runCtx, piped.path, err)
@@ -271,8 +267,10 @@ func launchExec(runCtx context.Context, build func() *exec.Cmd) (runner.Result, 
 	}
 
 	if scanErr != nil {
-		return runner.Result{}, runner.Wrapf(scanErr, runner.ClassPermanent, codeExecOutput,
-			"read stdout: %v", scanErr)
+		return runner.Result{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeExecOutput,
+			Message: fmt.Sprintf("read stdout: %v", scanErr), Cause: scanErr,
+		}
 	}
 
 	return runner.Result{
@@ -286,31 +284,50 @@ func launchExec(runCtx context.Context, build func() *exec.Cmd) (runner.Result, 
 }
 
 // classifyExecStart maps a launch failure. A missing command is permanent, since
-// no retry installs it. A context already ended at launch gets the same stop
-// error classifyExecWait reports mid-run. A spent deadline stays transient
-// there, because calling it permanent would deny the retry a fresh deadline
-// could clear.
+// no retry installs it. The config timeout spent at launch is the same
+// transient exec.timeout classifyExecWait reports mid-run, because calling it
+// permanent would deny the retry a fresh limit could clear. A run the caller's
+// deadline or cancel ended comes back unclassified.
 func classifyExecStart(runCtx context.Context, command string, err error) error {
+	if errors.Is(context.Cause(runCtx), errConfigTimeout) {
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: codeExecTimeout,
+			Message: command + " timed out", Cause: runCtx.Err(),
+		}
+	}
+
 	if runCtx.Err() != nil {
-		return stopcause.Wrap(runCtx, runCtx.Err(), ExecName, command)
+		return fmt.Errorf("%s: %w", command, runCtx.Err())
 	}
 
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-		return runner.Wrapf(err, runner.ClassPermanent, codeExecNotFound,
-			"command %q not found: %v", command, err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeExecNotFound,
+			Message: fmt.Sprintf("command %q not found: %v", command, err), Cause: err,
+		}
 	}
 
-	return runner.Wrapf(err, runner.ClassPermanent, codeExecStart,
-		"start %s: %v", command, err)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: codeExecStart,
+		Message: fmt.Sprintf("start %s: %v", command, err), Cause: err,
+	}
 }
 
 // classifyExecWait maps a finished-but-failed process. A dead run context wins
 // over the exit status because CommandContext kills the child on cancellation,
 // so the non-zero exit is an effect of the cancel or the timeout, not the
-// command's verdict.
+// command's verdict. The config timeout is a transient exec.timeout, and a run
+// the caller's deadline or cancel ended comes back unclassified.
 func classifyExecWait(runCtx context.Context, waitErr error, stderrTail string) error {
+	if errors.Is(context.Cause(runCtx), errConfigTimeout) {
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: codeExecTimeout,
+			Message: "command timed out", Cause: runCtx.Err(),
+		}
+	}
+
 	if runCtx.Err() != nil {
-		return stopcause.Wrap(runCtx, runCtx.Err(), ExecName, "command")
+		return fmt.Errorf("command: %w", runCtx.Err())
 	}
 
 	if exitErr, isExit := errors.AsType[*exec.ExitError](waitErr); isExit {
@@ -319,11 +336,13 @@ func classifyExecWait(runCtx context.Context, waitErr error, stderrTail string) 
 			message += ": " + stderrTail
 		}
 
-		return runner.Wrapf(exitErr, runner.ClassPermanent, codeExecExit, "%s", message)
+		return &runner.Error{Class: runner.ClassPermanent, Code: codeExecExit, Message: message, Cause: exitErr}
 	}
 
-	return runner.Wrapf(waitErr, runner.ClassPermanent, codeExecStart,
-		"wait for command: %v", waitErr)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: codeExecStart,
+		Message: fmt.Sprintf("wait for command: %v", waitErr), Cause: waitErr,
+	}
 }
 
 // validateExecArgs checks the optional argv list. A whole-value reference is
@@ -335,7 +354,7 @@ func validateExecArgs(task *runner.Task) error {
 		return nil
 	}
 
-	if deferred, isText := raw.(string); isText && !task.Resolved && containsRefDelimiter(deferred) {
+	if deferred, isText := raw.(string); isText && !task.Resolved && strings.Contains(deferred, refOpen) {
 		return nil
 	}
 
@@ -352,7 +371,7 @@ func validateExecArgs(task *runner.Task) error {
 func checkArgvStrings(items []any) error {
 	for index, item := range items {
 		if _, isString := item.(string); !isString {
-			return taskError(runner.ClassPermanent, codeExecBadArgs,
+			return permanentError(codeExecBadArgs,
 				"%s[%d] must be a string, got %T", paramArgs, index, item)
 		}
 	}

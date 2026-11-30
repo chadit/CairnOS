@@ -223,7 +223,7 @@ func startFixture(t *testing.T, opts fixtureOptions) *fixture {
 	logger := slog.New(slog.DiscardHandler)
 	manager := api.NewManager(logger)
 
-	manager.Bind(engine.New(testEngineConfig(manager), testRegistry(t), db))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	cardPub, cardPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -263,7 +263,13 @@ func startFixture(t *testing.T, opts fixtureOptions) *fixture {
 		GRPCAddr:     loopbackEphemeral,
 		HTTPAddr:     loopbackEphemeral,
 		WorkflowsDir: workflowsDir,
-		Store:        db,
+		Runs:         db,
+		Approvals:    db,
+		Versions:     db,
+		Suggestions:  db,
+		Pauses:       db,
+		Spend:        db,
+		Audit:        db,
 		Memory:       mem,
 		Registry:     testRegistry(t),
 		Manager:      manager,
@@ -363,13 +369,10 @@ func (f *fixture) token(t *testing.T, scopes ...string) string {
 func (f *fixture) tokenInWorkspace(t *testing.T, workspace string, scopes ...string) string {
 	t.Helper()
 
-	key, plaintext, err := auth.NewKey("fixture", scopes, workspace, time.Now(), authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: "fixture", Workspace: workspace, Scopes: scopes}, time.Now(), authtest.FloorHashCost())
 
-	if createKeyErr := f.authStore.CreateKey(t.Context(), key); createKeyErr != nil {
-		t.Fatalf("CreateKey: %v", createKeyErr)
+	if err := f.authStore.CreateKey(t.Context(), key); err != nil {
+		t.Fatalf("CreateKey: %v", err)
 	}
 
 	resp, err := f.login.Login(t.Context(), &cairnosv1.LoginRequest{Key: plaintext})

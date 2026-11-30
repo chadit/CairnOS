@@ -35,7 +35,7 @@ func (c *Core) process(ctx context.Context, inbound *Inbound) {
 		return
 	}
 
-	c.metrics.Update(inbound.Addr.Transport, inbound.Addr.Identity, OutcomeHandled)
+	c.metrics.Update(ctx, inbound.Addr.Transport, inbound.Addr.Identity, OutcomeHandled)
 
 	ctx = store.ContextWithWorkspace(ctx, inbound.Grant.Workspace)
 
@@ -66,7 +66,7 @@ func (c *Core) handleMessage(ctx context.Context, inbound *Inbound) {
 func (c *Core) runOrDecide(ctx context.Context, inbound *Inbound) {
 	sessionID, err := c.ensureSession(ctx, inbound)
 	if err != nil {
-		c.metrics.Turn(inbound.Addr.Transport, inbound.Addr.Identity, false)
+		c.metrics.Turn(ctx, inbound.Addr.Transport, inbound.Addr.Identity, false)
 		c.log.ErrorContext(ctx, "bridge session ensure failed", "error", err)
 
 		return
@@ -185,7 +185,7 @@ func (c *Core) runTurn(ctx context.Context, inbound *Inbound, sessionID string) 
 
 	turnErr := <-result
 
-	c.metrics.Turn(inbound.Addr.Transport, inbound.Addr.Identity, turnErr == nil)
+	c.metrics.Turn(ctx, inbound.Addr.Transport, inbound.Addr.Identity, turnErr == nil)
 
 	if turnErr != nil {
 		c.log.ErrorContext(ctx, "bridge chat turn failed", "error", turnErr)
@@ -236,13 +236,12 @@ func (c *Core) deliver(ctx context.Context, out Outbound, addr *Address, text st
 }
 
 // send posts one message, counting and logging a delivery failure without
-// retrying: the turn already ran and its reply is in session history. The failure
-// is stamped CodeSendFailed over the adapter's already-redacted cause, so the log
-// carries no token.
+// retrying: the turn already ran and its reply is in session history. The adapter
+// has already redacted its cause, so the log carries no token.
 func (c *Core) send(ctx context.Context, out Outbound, addr *Address, text string) {
 	if _, err := out.Send(ctx, addr, text); err != nil {
-		c.metrics.SendFailure(addr.Transport, addr.Identity)
+		c.metrics.SendFailure(ctx, addr.Transport, addr.Identity)
 		c.log.ErrorContext(ctx, "bridge send failed",
-			"error", errf(CodeSendFailed, "deliver to %s %s: %v", addr.Transport, addr.ChatKey, err))
+			"error", fmt.Errorf("deliver to %s %s: %w", addr.Transport, addr.ChatKey, err))
 	}
 }

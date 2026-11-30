@@ -238,11 +238,10 @@ func dmEvent(postID, text string) *mattermost.Event {
 	}
 }
 
-// channelEvent builds a public-channel event. mentioned decides whether the
-// server's own mention list names the bot, which is the first half of the
-// addressed check.
-func channelEvent(postID, rootID, text string, mentioned bool) *mattermost.Event {
-	event := &mattermost.Event{
+// channelEvent builds a public-channel event whose mention list does not name
+// the bot.
+func channelEvent(postID, rootID, text string) *mattermost.Event {
+	return &mattermost.Event{
 		Name:        mattermost.EventPosted,
 		ChannelType: mattermost.ChannelOpen,
 		SenderName:  humanName,
@@ -250,10 +249,13 @@ func channelEvent(postID, rootID, text string, mentioned bool) *mattermost.Event
 			ID: postID, UserID: humanUserID, ChannelID: channelID, RootID: rootID, Message: text,
 		},
 	}
+}
 
-	if mentioned {
-		event.Mentions = []string{botUserID}
-	}
+// mentionEvent is channelEvent with the server's own mention list naming the
+// bot, which is the first half of the addressed check.
+func mentionEvent(postID, rootID, text string) *mattermost.Event {
+	event := channelEvent(postID, rootID, text)
+	event.Mentions = []string{botUserID}
 
 	return event
 }
@@ -280,18 +282,13 @@ func newSuite(t *testing.T) *suite {
 			Chat:       agent,
 			Store:      binder,
 			Metrics:    counters,
-			Logger:     quietLogger(),
+			Logger:     slog.New(slog.DiscardHandler),
 			ConfirmTTL: time.Minute,
 		}),
 		chat:    agent,
 		store:   binder,
 		metrics: counters,
 	}
-}
-
-// quietLogger keeps the adapter's warn lines out of the test output.
-func quietLogger() *slog.Logger {
-	return slog.New(slog.DiscardHandler)
 }
 
 // opsIdentity builds the standard single identity over conn.
@@ -314,30 +311,21 @@ func opsIdentity(conn mattermost.Conn, allowBotsIn ...string) mattermost.Identit
 func startBridge(t *testing.T, unit *suite, loop config.BotLoop, identities ...mattermost.Identity) {
 	t.Helper()
 
-	startBridgeWithBackoff(t, unit, loop, time.Millisecond, identities...)
+	cfg := bridgeConfig(unit, identities)
+	cfg.Server.BotLoop = loop
+
+	runBridge(t, unit, cfg)
 }
 
-// startBridgeWithBackoff is startBridge with the reconnect delay spelled out,
-// for the case that asserts on how the delay escalates.
-func startBridgeWithBackoff(
-	t *testing.T,
-	unit *suite,
-	loop config.BotLoop,
-	backoff time.Duration,
-	identities ...mattermost.Identity,
-) {
+// startBridgeWithBackoff is startBridge with the reconnect delay spelled out and
+// no bot-loop settings, for the case that asserts on how the delay escalates.
+func startBridgeWithBackoff(t *testing.T, unit *suite, backoff time.Duration, identities ...mattermost.Identity) {
 	t.Helper()
 
-	runBridge(t, unit, &mattermost.Config{
-		Core:       unit.core,
-		Metrics:    unit.metrics,
-		Logger:     quietLogger(),
-		Identities: identities,
-		Server: config.Mattermost{
-			URL: serverURL, Team: teamName, ConfirmTTL: 10 * time.Minute, BotLoop: loop,
-		},
-		BackoffBase: backoff,
-	})
+	cfg := bridgeConfig(unit, identities)
+	cfg.BackoffBase = backoff
+
+	runBridge(t, unit, cfg)
 }
 
 // startAckingBridge is startBridge with the acknowledgement reaction set, which
@@ -345,16 +333,25 @@ func startBridgeWithBackoff(
 func startAckingBridge(t *testing.T, unit *suite, emoji string, identities ...mattermost.Identity) {
 	t.Helper()
 
-	runBridge(t, unit, &mattermost.Config{
+	cfg := bridgeConfig(unit, identities)
+	cfg.Server.AckReaction = emoji
+
+	runBridge(t, unit, cfg)
+}
+
+// bridgeConfig is the adapter config every start helper begins from, with a
+// reconnect delay short enough that no case waits on it.
+func bridgeConfig(unit *suite, identities []mattermost.Identity) *mattermost.Config {
+	return &mattermost.Config{
 		Core:       unit.core,
 		Metrics:    unit.metrics,
-		Logger:     quietLogger(),
+		Logger:     slog.New(slog.DiscardHandler),
 		Identities: identities,
 		Server: config.Mattermost{
-			URL: serverURL, Team: teamName, ConfirmTTL: 10 * time.Minute, AckReaction: emoji,
+			URL: serverURL, Team: teamName, ConfirmTTL: 10 * time.Minute,
 		},
 		BackoffBase: time.Millisecond,
-	})
+	}
 }
 
 // runBridge runs a built adapter until the case ends, draining the core on the
@@ -433,7 +430,7 @@ func TestChannelMentionRepliesInThread(t *testing.T) {
 	conn := newFakeConn(botUserID, botUsername)
 
 	startBridge(t, unit, config.BotLoop{}, opsIdentity(conn))
-	conn.push(channelEvent(rootPostID, "", "@cairn deploy please", true))
+	conn.push(mentionEvent(rootPostID, "", "@cairn deploy please"))
 
 	posts := waitForPosts(t, conn, 1)
 
@@ -456,9 +453,9 @@ func TestThreadContinuationKeepsSession(t *testing.T) {
 	conn := newFakeConn(botUserID, botUsername)
 
 	startBridge(t, unit, config.BotLoop{}, opsIdentity(conn))
-	conn.push(channelEvent(rootPostID, "", "@cairn first", true))
+	conn.push(mentionEvent(rootPostID, "", "@cairn first"))
 	waitForPosts(t, conn, 1)
-	conn.push(channelEvent(followUpPostID, rootPostID, "@cairn second", true))
+	conn.push(mentionEvent(followUpPostID, rootPostID, "@cairn second"))
 	waitForPosts(t, conn, 2)
 
 	turns := unit.chat.Turns()
@@ -481,7 +478,7 @@ func TestUnmentionedChannelPostIgnored(t *testing.T) {
 	conn := newFakeConn(botUserID, botUsername)
 
 	startBridge(t, unit, config.BotLoop{}, opsIdentity(conn))
-	conn.push(channelEvent("p1", "", "just talking among ourselves", false))
+	conn.push(channelEvent("p1", "", "just talking among ourselves"))
 	conn.push(dmEvent(followUpPostID, "now answer me"))
 
 	// The DM is pushed second and answered, so a reply proves the channel post
@@ -502,7 +499,7 @@ func TestMentionInsideCodeFenceIgnored(t *testing.T) {
 	conn := newFakeConn(botUserID, botUsername)
 
 	startBridge(t, unit, config.BotLoop{}, opsIdentity(conn))
-	conn.push(channelEvent("p1", "", "see ```@cairn help``` in the docs", true))
+	conn.push(mentionEvent("p1", "", "see ```@cairn help``` in the docs"))
 	conn.push(dmEvent(followUpPostID, "now answer me"))
 
 	waitForPosts(t, conn, 1)
@@ -515,7 +512,7 @@ func TestMentionInsideCodeFenceIgnored(t *testing.T) {
 // botEvent builds a channel mention authored by something automated, with the
 // props the server stamps.
 func botEvent(postID string, props map[string]string) *mattermost.Event {
-	event := channelEvent(postID, "", "@cairn ping", true)
+	event := mentionEvent(postID, "", "@cairn ping")
 	event.Post.UserID = "bot-other"
 	event.Post.Props = props
 	event.SenderName = "otherbot"
@@ -693,7 +690,7 @@ func TestEachIdentityAnswersOnlyItsOwnMention(t *testing.T) {
 
 	// Both identities see the same channel post; only alpha is in its mention
 	// list, so only alpha may answer.
-	forAlpha := channelEvent(rootPostID, "", "@alpha status please", false)
+	forAlpha := channelEvent(rootPostID, "", "@alpha status please")
 	forAlpha.Mentions = []string{"bot-alpha"}
 
 	alphaConn.push(forAlpha)
@@ -777,7 +774,7 @@ func TestBackoffEscalatesWhenTheUpgradeIsRefused(t *testing.T) {
 
 	started := time.Now()
 
-	startBridgeWithBackoff(t, unit, config.BotLoop{}, base, opsIdentity(conn))
+	startBridgeWithBackoff(t, unit, base, opsIdentity(conn))
 
 	bridgetest.WaitFor(t, func() bool { return conn.connects.Load() >= 4 })
 
@@ -799,7 +796,7 @@ func TestBareMentionRunsNoTurn(t *testing.T) {
 	conn := newFakeConn(botUserID, botUsername)
 
 	startBridge(t, unit, config.BotLoop{}, opsIdentity(conn))
-	conn.push(channelEvent(rootPostID, "", "@cairn", true))
+	conn.push(mentionEvent(rootPostID, "", "@cairn"))
 	conn.push(dmEvent(followUpPostID, "now answer me"))
 
 	waitForPosts(t, conn, 1)
@@ -820,7 +817,7 @@ func TestNewSubstitutesMissingMetrics(t *testing.T) {
 
 	built := mattermost.New(&mattermost.Config{
 		Core:       unit.core,
-		Logger:     quietLogger(),
+		Logger:     slog.New(slog.DiscardHandler),
 		Identities: []mattermost.Identity{opsIdentity(conn)},
 		Server:     config.Mattermost{URL: serverURL, Team: teamName, ConfirmTTL: time.Minute},
 	})
@@ -851,7 +848,7 @@ func TestAcceptedPostGetsAckReaction(t *testing.T) {
 		postID string
 	}{
 		{
-			name: "channel mention", event: channelEvent(rootPostID, "", "@cairn deploy please", true),
+			name: "channel mention", event: mentionEvent(rootPostID, "", "@cairn deploy please"),
 			text: "deploy please", postID: rootPostID,
 		},
 		{name: "direct message", event: dmEvent("dm-1", "hello there"), text: "hello there", postID: "dm-1"},
@@ -908,12 +905,12 @@ func TestUnprocessedPostGetsNoAckReaction(t *testing.T) {
 		},
 		{
 			name:  "bare mention with nothing to answer",
-			first: channelEvent("p1", "", "@cairn", true),
+			first: mentionEvent("p1", "", "@cairn"),
 			emoji: ackEmoji, want: []recordedReaction{answered}, wantReplies: 1,
 		},
 		{
 			name:  "reaction turned off",
-			first: channelEvent("p1", "", "@cairn deploy please", true),
+			first: mentionEvent("p1", "", "@cairn deploy please"),
 			emoji: "", want: nil, wantReplies: 2,
 		},
 	}
@@ -946,7 +943,7 @@ func TestAckReactionFailureStillRunsTurn(t *testing.T) {
 
 	unit := newSuite(t)
 	conn := newFakeConn(botUserID, botUsername)
-	conn.reactErr = &mattermost.APIError{Class: mattermost.ClassPermanent, Method: "AddReaction", Status: 403}
+	conn.reactErr = &mattermost.APIError{Class: mattermost.ClassPermanent, Method: "AddReaction"}
 
 	startAckingBridge(t, unit, ackEmoji, opsIdentity(conn))
 	conn.push(dmEvent("p1", "hello there"))
@@ -966,7 +963,7 @@ func TestTypingFailureStillRunsTurn(t *testing.T) {
 
 	unit := newSuite(t)
 	conn := newFakeConn(botUserID, botUsername)
-	conn.typingErr = &mattermost.APIError{Class: mattermost.ClassTransient, Method: "Typing", Status: 503}
+	conn.typingErr = &mattermost.APIError{Class: mattermost.ClassTransient, Method: "Typing"}
 
 	startBridge(t, unit, config.BotLoop{}, opsIdentity(conn))
 	conn.push(dmEvent("p1", "hello there"))

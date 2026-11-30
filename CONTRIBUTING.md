@@ -13,9 +13,8 @@ what a pull request needs before it can merge. Report security problems through
   as tool directives, so `go tool buf` runs the pinned version.
 - **Node and npm** for the web UI in `web/`. `web/package.json` accepts Node
   `^22.22.2`, `^24.15.0`, or `>=26.0.0`, and CI uses the newest LTS.
-- **Docker or Podman** for the integration suite. `scripts/integration.sh` finds
-  a rootless Podman socket on Linux or a Podman machine on macOS when the Docker
-  socket is absent.
+- **Docker or Podman** for the integration suite. `scripts/integration.sh` uses
+  Docker when its daemon answers and Podman otherwise.
 - **jq** for the shell script tests.
 
 ## Make targets
@@ -29,8 +28,8 @@ what a pull request needs before it can merge. Report security problems through
 | `deploy` | Runs `build`, then `scripts/deploy.sh`, which lets `cairnos update --no-fetch` pull secrets and restart the service when the build changed. It is for a host that runs CairnOS. Contributors do not need it. |
 | `test` | Runs `proto`, `test-unit`, `test-integration`, and `test-scripts` in that order. |
 | `test-unit` | Runs `proto`, then `go test -race -count=1 ./...`. No container. |
-| `test-integration` | Runs `proto`, then `scripts/integration.sh ./tests/integration/...`, which runs `go test -tags integration -race` against a Postgres container that testcontainers starts. |
-| `test-scripts` | Runs `scripts/update-deps_test.sh` and `scripts/model-update-issues_test.sh` against stub tools. Needs jq, touches no network. |
+| `test-integration` | Runs `proto`, then `scripts/integration.sh ./tests/integration/...`, which starts one Postgres container, runs `go test -tags integration -race` with its address in `INTEGRATION_PG_DSN`, and removes the container afterwards. A `go test -tags integration` run without that variable fails. |
+| `test-scripts` | Runs `scripts/update-deps_test.sh`, `scripts/model-update-issues_test.sh`, `scripts/third-party-notices_test.sh`, and `scripts/integration_test.sh` against stub tools and fixture modules. Needs jq and go, touches no network. |
 | `lint` | Runs `gosec` and `golangci-lint`, then `golangci-lint run` with `.golangci.yml`. |
 | `gosec` | Installs `gosec` at the version the Makefile pins into `bin/tools` and runs it over the tree, skipping the generated code in `internal/api/gen`. |
 | `golangci-lint` | Installs `golangci-lint` at the version the Makefile pins into `bin/tools`. It does not run it; `lint` does. |

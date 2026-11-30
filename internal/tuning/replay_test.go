@@ -89,7 +89,7 @@ func replayEngine(target runner.Runner) *tuning.Engine {
 	cfg := tuning.DefaultConfig()
 	cfg.Runners = soleRunner(target)
 
-	return tuning.New(nil, cfg)
+	return tuning.New(nil, &cfg)
 }
 
 func TestReplayIdenticalOutputStands(t *testing.T) {
@@ -264,7 +264,7 @@ func TestReplayRefusals(t *testing.T) {
 		},
 		{
 			name:       "an engine without a runner source refuses replay",
-			engine:     tuning.New(nil, tuning.DefaultConfig()),
+			engine:     tuning.New(nil, new(tuning.DefaultConfig())),
 			suggestion: paramSuggestionFixture(store.ConfidenceLow),
 			wantErr:    tuning.ErrReplayNoRunnerSource,
 		},

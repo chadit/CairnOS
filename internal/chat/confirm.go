@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/store"
 )
 
@@ -31,8 +32,10 @@ func (a *Agent) ConfirmAction(ctx context.Context, sessionID string, approve boo
 
 	pending, waiting := a.pendingFor(sessionID)
 	if !waiting {
-		return errf(CodeNoPendingAction,
-			"chat session %s has no action awaiting confirmation", sessionID)
+		return &cairnerr.Error{
+			Code:    CodeNoPendingAction,
+			Message: fmt.Sprintf("chat session %s has no action awaiting confirmation", sessionID),
+		}
 	}
 
 	a.clearPending(sessionID)
@@ -67,8 +70,10 @@ func (a *Agent) recordDenial(ctx context.Context, sessionID string, out chan<- E
 // no-recursion rule, so nothing it does starts a third loop.
 func (a *Agent) fireProposal(ctx context.Context, sessionID string, proposal *Proposal, out chan<- Event) error {
 	if a.cfg.Trigger == nil {
-		return errf(CodeTriggerUnavailable,
-			"this node cannot trigger workflows from chat; no workflow trigger is configured")
+		return &cairnerr.Error{
+			Code:    CodeTriggerUnavailable,
+			Message: "this node cannot trigger workflows from chat; no workflow trigger is configured",
+		}
 	}
 
 	runID, done, err := a.cfg.Trigger.Run(ctx, proposal.WorkflowName, proposal.Inputs)
@@ -82,26 +87,34 @@ func (a *Agent) fireProposal(ctx context.Context, sessionID string, proposal *Pr
 		return err
 	}
 
-	return a.awaitRun(ctx, sessionID, runID, done, out)
+	return a.awaitRun(ctx, sessionID, startedRun{id: runID, done: done}, out)
+}
+
+// startedRun holds two of the three values WorkflowTrigger.Run returned for one
+// fired workflow, once its error is handled: the run id and the channel that
+// delivers the run's terminal status once.
+type startedRun struct {
+	done <-chan RunResult
+	id   string
 }
 
 // awaitRun waits for the fired run's terminal status, streams run-finished and
 // turn-done, and records the outcome as an assistant message so the next turn
 // sees what happened.
-func (a *Agent) awaitRun(ctx context.Context, sessionID, runID string, done <-chan RunResult, out chan<- Event) error {
+func (a *Agent) awaitRun(ctx context.Context, sessionID string, run startedRun, out chan<- Event) error {
 	select {
 	case <-ctx.Done():
 		return fmt.Errorf("chat confirm canceled: %w", ctx.Err())
-	case result := <-done:
+	case result := <-run.done:
 		status := result.Status
 		if result.Err != nil {
 			status = string(store.RunFailed)
 		}
 
-		summary := fmt.Sprintf("Workflow run %s finished as %s.", runID, status)
+		summary := fmt.Sprintf("Workflow run %s finished as %s.", run.id, status)
 		a.recordAssistant(ctx, sessionID, summary)
 
-		if err := emit(ctx, out, &Event{Type: EventRunFinished, RunID: runID, RunStatus: status}); err != nil {
+		if err := emit(ctx, out, &Event{Type: EventRunFinished, RunID: run.id, RunStatus: status}); err != nil {
 			return err
 		}
 

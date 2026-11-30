@@ -54,6 +54,16 @@ const (
 	denyKindSub = "sub"
 )
 
+// denial is one denylist row: the token id or key it denies, when the row may
+// be pruned, and for a key the revoked-at instant its tokens are judged
+// against. A jti row leaves revokedAt zero.
+type denial struct {
+	until     time.Time
+	revokedAt time.Time
+	kind      string
+	value     string
+}
+
 // keyColumns is the SELECT list every key query shares, in scanKey order.
 const keyColumns = "id, label, scopes_json, workspace_id, hash, enabled, created_at"
 
@@ -246,7 +256,7 @@ func (s *SQLite) MaxIssuedExp(ctx context.Context, sub string) (time.Time, bool,
 // DenyToken denylists one token id until the given time. Re-denying
 // extends the window rather than failing, so revoking twice is harmless.
 func (s *SQLite) DenyToken(ctx context.Context, jti string, until time.Time) error {
-	return s.deny(ctx, denyKindJTI, jti, until, time.Time{})
+	return s.deny(ctx, &denial{kind: denyKindJTI, value: jti, until: until})
 }
 
 // DenyKeySince records the revoked-at instant for one key's deny-by-sub
@@ -254,7 +264,7 @@ func (s *SQLite) DenyToken(ctx context.Context, jti string, until time.Time) err
 // until bounds when the row may be pruned. A re-revocation keeps
 // the later expiry and the later revoked-at, so it never narrows the deny.
 func (s *SQLite) DenyKeySince(ctx context.Context, keyID string, revokedAt, until time.Time) error {
-	return s.deny(ctx, denyKindSub, keyID, until, revokedAt)
+	return s.deny(ctx, &denial{kind: denyKindSub, value: keyID, until: until, revokedAt: revokedAt})
 }
 
 // RemoveKeyDenials deletes one key's deny-by-sub rows. Re-enabling a key
@@ -275,7 +285,7 @@ func (s *SQLite) RemoveKeyDenials(ctx context.Context, keyID string) error {
 // minted at or before its revoked-at instant, so fresh tokens of a
 // key-revoked subject still pass. Both lookups hit the primary
 // key index.
-func (s *SQLite) IsDenied(ctx context.Context, jti, sub string, iat, now time.Time) (bool, error) {
+func (s *SQLite) IsDenied(ctx context.Context, query DenyQuery, now time.Time) (bool, error) {
 	var count int
 
 	err := s.db.QueryRowContext(ctx,
@@ -284,8 +294,8 @@ func (s *SQLite) IsDenied(ctx context.Context, jti, sub string, iat, now time.Ti
 		   AND ( (kind = ? AND value = ?)
 		      OR (kind = ? AND value = ? AND revoked_at >= ?) )`,
 		authStoredTime(now),
-		denyKindJTI, jti,
-		denyKindSub, sub, authStoredTime(iat)).Scan(&count)
+		denyKindJTI, query.JTI,
+		denyKindSub, query.Subject, authStoredTime(query.IssuedAt)).Scan(&count)
 	if err != nil {
 		return false, fmt.Errorf("check denylist: %w", err)
 	}
@@ -322,16 +332,16 @@ func (s *SQLite) PruneDenylist(ctx context.Context, now time.Time) (int, error) 
 // the window. MAX over the stored text values is correct because the
 // fixed-width layout orders lexicographically with time. created_at records
 // when the revocation landed, for audit only; no logic reads it.
-func (s *SQLite) deny(ctx context.Context, kind, value string, until, revokedAt time.Time) error {
+func (s *SQLite) deny(ctx context.Context, row *denial) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO auth_denylist (kind, value, expires_at, revoked_at, created_at)
 		 VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT (kind, value) DO UPDATE SET
 		   expires_at = MAX(expires_at, excluded.expires_at),
 		   revoked_at = MAX(revoked_at, excluded.revoked_at)`,
-		kind, value, authStoredTime(until), authStoredTime(revokedAt), authStoredTime(time.Now()))
+		row.kind, row.value, authStoredTime(row.until), authStoredTime(row.revokedAt), authStoredTime(time.Now()))
 	if err != nil {
-		return fmt.Errorf("deny %s %s: %w", kind, value, err)
+		return fmt.Errorf("deny %s %s: %w", row.kind, row.value, err)
 	}
 
 	return nil
@@ -357,7 +367,7 @@ func scanKey(row scanner) (*Key, error) {
 
 	err := row.Scan(&key.ID, &key.Label, &scopes, &key.Workspace, &key.Hash, &key.Enabled, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with the query's identity, including the sql.ErrNoRows translation
+		return nil, fmt.Errorf("scan key: %w", err)
 	}
 
 	if err := json.Unmarshal([]byte(scopes), &key.Scopes); err != nil {

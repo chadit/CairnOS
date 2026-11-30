@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"flag"
+	"fmt"
 	"net/http"
+	"text/tabwriter"
 
 	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/hive"
@@ -52,13 +54,13 @@ func (a *App) cmdHiveSubscribe(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("hive subscribe", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "hive subscribe", *dirFlag, runStoreBackends())
+	db, cfg, code, proceed := openAt(ctx, a, storeCommand{label: "hive subscribe", dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
@@ -99,7 +101,7 @@ func (a *App) cmdHiveSubscribe(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	ingester, err := hive.NewIngester(db, store.NewID)
+	ingester, err := hive.NewIngester(db.suggestions, store.NewID)
 	if err != nil {
 		a.printErrf("hive subscribe: %v\n", err)
 
@@ -127,7 +129,7 @@ func (a *App) cmdHivePublish(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	obsFlag := flags.Int("observations", 0, "how many independent times this node saw the pattern (checked against min_observations)")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	id, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -140,7 +142,7 @@ func (a *App) cmdHivePublish(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "hive publish", *dirFlag, runStoreBackends())
+	db, cfg, code, proceed := openAt(ctx, a, storeCommand{label: "hive publish", dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
@@ -153,19 +155,28 @@ func (a *App) cmdHivePublish(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	return a.publishSuggestion(ctx, dir, db, &cfg, id, *obsFlag)
+	return a.publishSuggestion(ctx, db.suggestions, &cfg, hivePublishRequest{home: dir, suggestionID: id, observations: *obsFlag})
+}
+
+// hivePublishRequest is one hive publish invocation: the CairnOS home the
+// secrets resolve against, the suggestion to publish, and the observation
+// count the tip reports.
+type hivePublishRequest struct {
+	home         string
+	suggestionID string
+	observations int
 }
 
 // publishSuggestion loads the suggestion, transforms it to a content-free tip,
 // and publishes it through the gated client.
-func (a *App) publishSuggestion(ctx context.Context, dir string, db store.Store, cfg *config.Config, id string, observations int) int {
+func (a *App) publishSuggestion(ctx context.Context, db store.SuggestionStore, cfg *config.Config, req hivePublishRequest) int {
 	if !cfg.Hive.Enabled {
 		a.printErrf("hive publish: hive is disabled; set [hive] enabled = true\n")
 
 		return ExitFailure
 	}
 
-	suggestion, err := db.GetSuggestion(ctx, id)
+	suggestion, err := db.GetSuggestion(ctx, req.suggestionID)
 	if err != nil {
 		a.printErrf("hive publish: %v\n", err)
 
@@ -181,14 +192,14 @@ func (a *App) publishSuggestion(ctx context.Context, dir string, db store.Store,
 		return ExitFailure
 	}
 
-	tip, ok := transformer.Transform(*suggestion)
+	tip, ok := transformer.Transform(suggestion)
 	if !ok {
-		a.printErrf("hive publish: %v: suggestion %s is %s\n", hive.ErrUnshareable, id, suggestion.Kind)
+		a.printErrf("hive publish: %v: suggestion %s is %s\n", hive.ErrUnshareable, req.suggestionID, suggestion.Kind)
 
 		return ExitFailure
 	}
 
-	source, closeSource, err := a.buildSecretSource(ctx, dir, cfg)
+	source, closeSource, err := a.buildSecretSource(ctx, req.home, cfg)
 	if err != nil {
 		a.printErrf("hive publish: %v\n", err)
 
@@ -203,13 +214,13 @@ func (a *App) publishSuggestion(ctx context.Context, dir string, db store.Store,
 		return ExitFailure
 	}
 
-	if err := client.Publish(ctx, tip, observations); err != nil {
+	if err := client.Publish(ctx, &tip, req.observations); err != nil {
 		a.printErrf("hive publish: %v\n", err)
 
 		return ExitFailure
 	}
 
-	a.printOutf("published a content-free tip for suggestion %s\n", id)
+	a.printOutf("published a content-free tip for suggestion %s\n", req.suggestionID)
 
 	return ExitOK
 }
@@ -220,7 +231,7 @@ func (a *App) cmdHiveStatus(args []string) int {
 	flags := flag.NewFlagSet("hive status", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -231,7 +242,7 @@ func (a *App) cmdHiveStatus(args []string) int {
 		return code
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "FIELD\tVALUE\n")
 	a.tabWritef(tab, "enabled\t%t\n", cfg.Hive.Enabled)
@@ -253,12 +264,7 @@ func (a *App) cmdHiveStatus(args []string) int {
 func (a *App) buildHiveClient(ctx context.Context, source secrets.Source, cfg *config.Config) (*hive.HTTPHiveClient, error) {
 	pseudonym := cfg.Hive.NodePseudonym
 	if pseudonym == "" {
-		minted, err := hive.NewPseudonym()
-		if err != nil {
-			return nil, err //nolint:wrapcheck // the caller prefixes the command label
-		}
-
-		pseudonym = minted
+		pseudonym = hive.NewPseudonym()
 	}
 
 	opts, err := hiveSealerOption(ctx, source, cfg)
@@ -270,7 +276,7 @@ func (a *App) buildHiveClient(ctx context.Context, source secrets.Source, cfg *c
 	// client the hive package would have built on its own.
 	doer := &http.Client{Timeout: hive.DefaultRequestTimeout, Transport: a.hiveTransport}
 
-	client, err := hive.NewHTTPClient(hive.Config{
+	client, err := hive.NewHTTPClient(&hive.Config{
 		Enabled:         cfg.Hive.Enabled,
 		Endpoint:        cfg.Hive.Endpoint,
 		NodePseudonym:   pseudonym,
@@ -280,7 +286,7 @@ func (a *App) buildHiveClient(ctx context.Context, source secrets.Source, cfg *c
 		MinObservations: cfg.Hive.MinObservations,
 	}, doer, opts...)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller prefixes the command label
+		return nil, fmt.Errorf("build hive client: %w", err)
 	}
 
 	return client, nil
@@ -297,7 +303,7 @@ func hiveSealerOption(ctx context.Context, source secrets.Source, cfg *config.Co
 
 	sealer, err := hive.RotatingSealerFromSecret(ctx, source, cfg.Hive.KeyRef, cfg.Hive.PrevKeyRef)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller prefixes the command label
+		return nil, fmt.Errorf("load hive key: %w", err)
 	}
 
 	return []hive.Option{hive.WithSealer(sealer)}, nil

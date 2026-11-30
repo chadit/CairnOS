@@ -188,8 +188,8 @@ func TestSchedulerCoordinatorContendForLeadership(t *testing.T) {
 	poolB := openSchedulerPool(t)
 	ctx := t.Context()
 
-	coordA := scheduler.NewPostgresCoordinator(poolA)
-	coordB := scheduler.NewPostgresCoordinator(poolB)
+	coordA := scheduler.NewPostgresCoordinatorWithKey(poolA, scheduler.AdvisoryLockKey)
+	coordB := scheduler.NewPostgresCoordinatorWithKey(poolB, scheduler.AdvisoryLockKey)
 
 	leaderA, err := coordA.Leader(ctx)
 	if err != nil {
@@ -300,7 +300,7 @@ func TestSchedulerCoordinatorCloseWithoutLeadershipIsSafe(t *testing.T) {
 
 	pool := openSchedulerPool(t)
 
-	coord := scheduler.NewPostgresCoordinator(pool)
+	coord := scheduler.NewPostgresCoordinatorWithKey(pool, scheduler.AdvisoryLockKey)
 
 	if err := coord.Close(t.Context()); err != nil {
 		t.Fatalf("close without leadership = %v, want nil", err)

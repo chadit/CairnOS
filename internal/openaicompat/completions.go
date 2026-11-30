@@ -125,7 +125,7 @@ func (s *Service) handleCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Model != "" && !s.personalities.Known(req.Model) {
-		s.writeError(w, errModelNotFound("unknown model: "+req.Model))
+		s.writeError(w, &httpError{Status: http.StatusNotFound, Type: typeInvalidRequest, Code: codeModelNotFound, Message: "unknown model: " + req.Model})
 
 		return
 	}
@@ -182,10 +182,20 @@ func (s *Service) decodeRequest(w http.ResponseWriter, r *http.Request) (*comple
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return nil, errRequestTooLarge(fmt.Sprintf("request body exceeds the %d-byte size limit", tooLarge.Limit))
+			return nil, &httpError{
+				Status:  http.StatusRequestEntityTooLarge,
+				Type:    typeInvalidRequest,
+				Code:    codeRequestTooLarge,
+				Message: fmt.Sprintf("request body exceeds the %d-byte size limit", tooLarge.Limit),
+			}
 		}
 
-		return nil, errInvalidBody("request body is not valid JSON")
+		return nil, &httpError{
+			Status:  http.StatusBadRequest,
+			Type:    typeInvalidRequest,
+			Code:    codeInvalidBody,
+			Message: "request body is not valid JSON",
+		}
 	}
 
 	return &req, nil
@@ -197,12 +207,22 @@ func (s *Service) decodeRequest(w http.ResponseWriter, r *http.Request) (*comple
 // text parts, any other part type a 400.
 func splitMessages(messages []requestMessage) (string, []seededMessage, error) {
 	if len(messages) == 0 {
-		return "", nil, errMissingMessages("messages must contain at least one message")
+		return "", nil, &httpError{
+			Status:  http.StatusBadRequest,
+			Type:    typeInvalidRequest,
+			Code:    codeMissingMessages,
+			Message: "messages must contain at least one message",
+		}
 	}
 
 	last := len(messages) - 1
 	if messages[last].Role != roleUser {
-		return "", nil, errTrailingNotUser("the trailing message must have role user")
+		return "", nil, &httpError{
+			Status:  http.StatusBadRequest,
+			Type:    typeInvalidRequest,
+			Code:    codeTrailingNotUser,
+			Message: "the trailing message must have role user",
+		}
 	}
 
 	prompt, err := parseContent(messages[last].Content)
@@ -241,14 +261,24 @@ func parseContent(raw json.RawMessage) (string, error) {
 
 	var parts []contentPart
 	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", errInvalidBody("message content must be a string or an array of content parts")
+		return "", &httpError{
+			Status:  http.StatusBadRequest,
+			Type:    typeInvalidRequest,
+			Code:    codeInvalidBody,
+			Message: "message content must be a string or an array of content parts",
+		}
 	}
 
 	texts := make([]string, 0, len(parts))
 
 	for idx := range parts {
 		if parts[idx].Type != contentPartText {
-			return "", errUnsupportedPart("unsupported content part type: " + parts[idx].Type)
+			return "", &httpError{
+				Status:  http.StatusBadRequest,
+				Type:    typeInvalidRequest,
+				Code:    codeUnsupportedPart,
+				Message: "unsupported content part type: " + parts[idx].Type,
+			}
 		}
 
 		texts = append(texts, parts[idx].Text)
@@ -348,7 +378,12 @@ func (s *Service) runTurn(ctx context.Context, sessionID, prompt string) (string
 // error rendered by writeError.
 func createSessionError(err error) error {
 	if errors.Is(err, chat.ErrUnknownPersonality) {
-		return errModelNotFound("unknown model")
+		return &httpError{
+			Status:  http.StatusNotFound,
+			Type:    typeInvalidRequest,
+			Code:    codeModelNotFound,
+			Message: "unknown model",
+		}
 	}
 
 	return err

@@ -377,13 +377,13 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.cmdMCP(ctx, rest)
 	case "hive":
 		return a.cmdHive(ctx, rest)
-	case "cost":
+	case subcmdCost:
 		return a.cmdCost(ctx, rest)
 	case "suggestions":
 		return a.cmdSuggestions(ctx, rest)
-	case "prune":
+	case subcmdPrune:
 		return a.cmdPrune(ctx, rest)
-	case "health":
+	case subcmdHealth:
 		return a.cmdHealth(ctx, rest)
 	case "usage":
 		return a.cmdUsage(ctx, rest)
@@ -428,13 +428,13 @@ func (a *App) dispatchGovernance(ctx context.Context, name string, rest []string
 		return a.cmdRules(ctx, rest)
 	case "secrets":
 		return a.cmdSecrets(ctx, rest)
-	case "pause":
+	case subcmdPause:
 		return a.cmdPause(ctx, rest)
-	case "resume":
+	case subcmdResume:
 		return a.cmdResume(ctx, rest)
-	case "budget":
+	case subcmdBudget:
 		return a.cmdBudget(ctx, rest)
-	case "audit":
+	case subcmdAudit:
 		return a.cmdAudit(ctx, rest)
 	case helpWord, helpShortFlag, helpLongFlag:
 		a.printOutf("%s", usageText)

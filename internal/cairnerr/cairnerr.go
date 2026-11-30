@@ -14,10 +14,10 @@ import (
 type Error struct {
 	Details map[string]any `json:"details,omitempty"`
 
-	// cause is the underlying failure, kept unexported and out of the wire form:
-	// callers across the API and gRPC boundary get the code and the message,
-	// while an in-process caller can still reach the original with errors.Is.
-	cause error
+	// Cause is the underlying failure, kept out of the wire form: callers
+	// across the API and gRPC boundary get the code and the message, while an
+	// in-process caller can still reach the original with errors.Is.
+	Cause error `json:"-"`
 
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -33,19 +33,12 @@ func Newf(code, format string, args ...any) *Error {
 	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-// Wrapf builds an Error that keeps its cause reachable, so a caller can still
-// match an underlying error such as a context deadline or fs.ErrNotExist.
-// The code stays the discriminator, and the chain is not lost at the package
-// boundary.
-func Wrapf(cause error, code, format string, args ...any) *Error {
-	return &Error{Code: code, Message: fmt.Sprintf(format, args...), cause: cause}
-}
-
-// Unwrap exposes the wrapped cause to errors.Is and errors.As. It is nil for an
-// Error built by New or Newf, which is the shape for a failure this process
-// decided on its own.
+// Unwrap exposes Cause to errors.Is and errors.As, so a caller can still match
+// an underlying error such as a context deadline or fs.ErrNotExist. It is nil
+// for an Error built by New or Newf, which is the shape for a failure this
+// process decided on its own.
 func (e *Error) Unwrap() error {
-	return e.cause
+	return e.Cause
 }
 
 func (e *Error) Error() string {
@@ -53,7 +46,7 @@ func (e *Error) Error() string {
 }
 
 // Equal reports whether two errors carry the same wire form: the code, the
-// message, and the structured details. The cause is left out because it is
+// message, and the structured details. Cause is left out because it is
 // process-local and never serialized, so two errors describing one failure can
 // hold different chains. reflect.DeepEqual would compare those chains too.
 func Equal(first, second *Error) bool {
@@ -96,6 +89,9 @@ func (e *Error) WithDetail(key string, value any) *Error {
 // with a file in one pass instead of stopping at the first problem.
 type Errors []*Error
 
+// Readers match Errors by value, never as *Errors.
+var _ error = Errors(nil)
+
 func (l Errors) Error() string {
 	if len(l) == 0 {
 		return "no errors"
@@ -107,14 +103,4 @@ func (l Errors) Error() string {
 	}
 
 	return fmt.Sprintf("%d error(s): %s", len(l), strings.Join(parts, "; "))
-}
-
-// OrNil returns the list as an error, or nil when it is empty, so callers can
-// end validation with a single expression instead of a length check.
-func (l Errors) OrNil() error {
-	if len(l) == 0 {
-		return nil
-	}
-
-	return l
 }

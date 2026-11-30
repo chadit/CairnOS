@@ -216,7 +216,7 @@ func TestCallActionReadsLikeAnyOtherAction(t *testing.T) {
 				t.Fatalf("RunWorkflow: %v", err)
 			}
 
-			call := wantActionStatus(t, db, caller.ID, "call", store.ActionFailed)
+			call := db.wantActionStatus(t, caller.ID, "call", store.ActionFailed)
 
 			if tt.wantCode == "" {
 				mid := childRunOf(t, db, midName)

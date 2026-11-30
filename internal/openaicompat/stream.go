@@ -112,7 +112,7 @@ func (s *Service) streamCompletion(ctx context.Context, w http.ResponseWriter, s
 			return
 		}
 
-		s.writeSSE(w, flusher, errorEnvelopeFrom(err))
+		s.writeSSE(w, flusher, asHTTPError(err).envelope())
 		s.writeDone(w, flusher)
 
 		return
@@ -156,17 +156,4 @@ func (s *Service) writeDone(w http.ResponseWriter, flusher http.Flusher) {
 	if flusher != nil {
 		flusher.Flush()
 	}
-}
-
-// errorEnvelopeFrom renders any turn error onto the OpenAI error object, the
-// same shape writeError renders, so a mid-stream failure carries the canonical
-// code a client would have seen as an HTTP body.
-func errorEnvelopeFrom(err error) errorEnvelope {
-	rendered := asHTTPError(err)
-
-	return errorEnvelope{Error: errorBody{
-		Message: rendered.Message,
-		Type:    rendered.Type,
-		Code:    rendered.Code,
-	}}
 }

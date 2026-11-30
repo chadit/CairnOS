@@ -81,7 +81,7 @@ func TestEnsureRejectsForeignOrigin(t *testing.T) {
 
 	spec.Repo = filepath.Join(t.TempDir(), "somewhere-else.git")
 
-	err := source.Ensure(t.Context(), source.GitCommand, spec, nil)
+	err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), spec, nil)
 	wantCode(t, err, source.CodeMismatch)
 	wantClass(t, err, runner.ClassPermanent)
 }
@@ -107,7 +107,7 @@ func TestEnsureAcceptsOriginBehindAnInsteadOfRewrite(t *testing.T) {
 		t.Fatalf("the fixture rewrite did not take: get-url = %s, want %s", rewritten, repo.bare)
 	}
 
-	if err := source.Ensure(t.Context(), source.GitCommand, spec, nil); err != nil {
+	if err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), spec, nil); err != nil {
 		t.Fatalf("ensure through an insteadOf rewrite: %v", err)
 	}
 }
@@ -122,7 +122,7 @@ func TestEnsureRejectsNonWorkTree(t *testing.T) {
 		t.Fatalf("create dest: %v", err)
 	}
 
-	err := source.Ensure(t.Context(), source.GitCommand, spec, nil)
+	err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), spec, nil)
 	wantCode(t, err, source.CodeNotWorktree)
 }
 
@@ -133,7 +133,7 @@ func TestEnsureReportsUnreachableRepoAsRetryable(t *testing.T) {
 
 	spec := brokenSpec(t)
 
-	err := source.Ensure(t.Context(), source.GitCommand, spec, nil)
+	err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), spec, nil)
 	wantCode(t, err, source.CodeClone)
 	wantClass(t, err, runner.ClassTransient)
 }
@@ -149,7 +149,7 @@ func TestSyncFastForwardsBranch(t *testing.T) {
 	repo.commit(t, secondContent, "second")
 	repo.push(t)
 
-	result, err := source.Sync(t.Context(), source.GitCommand, spec)
+	result, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	if err != nil {
 		t.Fatalf("sync: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestSyncReportsNoMovementWhenCurrent(t *testing.T) {
 
 	mustEnsure(t, spec)
 
-	result, err := source.Sync(t.Context(), source.GitCommand, spec)
+	result, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	if err != nil {
 		t.Fatalf("sync: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestSyncResetsBlockedTreeOntoBranch(t *testing.T) {
 			spec := specFor(t, repo, branchMain)
 			scratch := blockTree(t, repo, spec, testCase.setUp)
 
-			result, err := source.Sync(t.Context(), source.GitCommand, spec)
+			result, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 			if err != nil {
 				t.Fatalf("sync: %v", err)
 			}
@@ -327,7 +327,7 @@ func TestSyncSkipsBlockedTreeWhenResetIsOff(t *testing.T) {
 			scratch := blockTree(t, repo, spec, testCase.setUp)
 			before := git(t, spec.Dest, "rev-parse", "HEAD")
 
-			result, err := source.Sync(t.Context(), source.GitCommand, spec)
+			result, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 			if err != nil {
 				t.Fatalf("sync with dirty_reset off = %v, want nil", err)
 			}
@@ -387,6 +387,33 @@ func TestSyncReportsAProbeFailureRatherThanForcing(t *testing.T) {
 	}
 }
 
+// TestSyncReportsABranchReadFailureRatherThanForcing covers the branch probe the
+// same way. symbolic-ref -q exits 1 only for a detached HEAD, so any other
+// status is git failing, and reading it as detached would force the tree onto
+// the ref under dirty_reset.
+func TestSyncReportsABranchReadFailureRatherThanForcing(t *testing.T) {
+	t.Parallel()
+
+	repo := newOrigin(t)
+	spec := specFor(t, repo, branchMain)
+
+	mustEnsure(t, spec)
+
+	before := git(t, spec.Dest, "rev-parse", "HEAD")
+
+	repo.commit(t, secondContent, "second")
+	repo.push(t)
+
+	probe := failingGit{verb: "symbolic-ref", code: 128}
+
+	_, err := source.Sync(t.Context(), probe.git, spec)
+	wantCode(t, err, source.CodeGit)
+
+	if after := git(t, spec.Dest, "rev-parse", "HEAD"); after != before {
+		t.Fatalf("HEAD moved from %s to %s after a failed branch read", before, after)
+	}
+}
+
 // TestSyncResetsDirtyTreeOntoTag is the tag half of the reset. A pinned source has no
 // branch to recreate, so the forced checkout is detached and leaves the tree in
 // the shape an ordinary tag sync does.
@@ -410,7 +437,7 @@ func TestSyncResetsDirtyTreeOntoTag(t *testing.T) {
 	scratch := filepath.Join(spec.Dest, untrackedFile)
 	writeFixtureFile(t, scratch, untrackedBody)
 
-	result, err := source.Sync(t.Context(), source.GitCommand, spec)
+	result, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	if err != nil {
 		t.Fatalf("sync: %v", err)
 	}
@@ -457,7 +484,7 @@ func TestSyncSkipsDirtyTagWhenResetIsOff(t *testing.T) {
 	local := filepath.Join(spec.Dest, trackedFile)
 	writeFixtureFile(t, local, handEdit)
 
-	result, err := source.Sync(t.Context(), source.GitCommand, spec)
+	result, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	if err != nil {
 		t.Fatalf("sync with dirty_reset off = %v, want nil", err)
 	}
@@ -488,7 +515,7 @@ func TestSyncMovesToExactTagWhenHeadDiffers(t *testing.T) {
 
 	detach(t, spec.Dest, "refs/tags/v1.0.0")
 
-	result, err := source.Sync(t.Context(), source.GitCommand, spec)
+	result, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	if err != nil {
 		t.Fatalf("sync: %v", err)
 	}
@@ -516,7 +543,7 @@ func TestSyncFollowsNewestGlobMatch(t *testing.T) {
 	repo.commit(t, secondContent, "second")
 	repo.tag(t, "v1.10.0")
 
-	result, err := source.Sync(t.Context(), source.GitCommand, spec)
+	result, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	if err != nil {
 		t.Fatalf("sync: %v", err)
 	}
@@ -541,7 +568,7 @@ func TestSyncRefusesAmbiguousRef(t *testing.T) {
 
 	repo.tag(t, branchMain)
 
-	_, err := source.Sync(t.Context(), source.GitCommand, spec)
+	_, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	wantCode(t, err, source.CodeAmbiguous)
 }
 
@@ -555,7 +582,7 @@ func TestSyncRefusesUnknownRef(t *testing.T) {
 
 	spec.Ref = "release-that-was-never-cut"
 
-	_, err := source.Sync(t.Context(), source.GitCommand, spec)
+	_, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	wantCode(t, err, source.CodeNoRef)
 }
 
@@ -571,7 +598,7 @@ func TestEnsureAllStopsAtTheFirstFailure(t *testing.T) {
 	broken := brokenSpec(t)
 	broken.Name = "zz_broken"
 
-	err := source.EnsureAll(t.Context(), source.GitCommand, []source.Spec{broken, good}, nil)
+	err := source.EnsureAll(t.Context(), source.GitCommandWith(os.Environ()), []source.Spec{broken, good}, nil)
 	if err == nil {
 		t.Fatal("EnsureAll returned nil for a source that cannot clone")
 	}
@@ -656,7 +683,7 @@ func TestEnsureLeavesADirtyTreeAlone(t *testing.T) {
 	local := filepath.Join(spec.Dest, trackedFile)
 	writeFixtureFile(t, local, handEdit)
 
-	if err := source.Ensure(t.Context(), source.GitCommand, spec, nil); err != nil {
+	if err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), spec, nil); err != nil {
 		t.Fatalf("ensure over a dirty tree = %v, want nil", err)
 	}
 
@@ -685,7 +712,7 @@ func TestEnsureAllowsRefNotYetOnDisk(t *testing.T) {
 
 	spec.Ref = "v9.9.9"
 
-	if err := source.Ensure(t.Context(), source.GitCommand, spec, nil); err != nil {
+	if err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), spec, nil); err != nil {
 		t.Fatalf("ensure with a ref not yet on disk = %v, want nil", err)
 	}
 
@@ -713,7 +740,7 @@ func TestEnsureStartsWithAnUnreachableRemote(t *testing.T) {
 		t.Fatalf("remove the origin: %v", err)
 	}
 
-	if err := source.Ensure(t.Context(), source.GitCommand, spec, nil); err != nil {
+	if err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), spec, nil); err != nil {
 		t.Fatalf("ensure over an existing tree with no reachable origin: %v", err)
 	}
 
@@ -744,7 +771,7 @@ func TestEnsureRejectsSubdirectoryOfAnotherTree(t *testing.T) {
 		t.Fatalf("create nested dir: %v", err)
 	}
 
-	err := source.Ensure(t.Context(), source.GitCommand, nested, nil)
+	err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), nested, nil)
 	wantCode(t, err, source.CodeNotWorktree)
 }
 
@@ -760,6 +787,6 @@ func TestSyncRefusesGlobWithNoMatchingTag(t *testing.T) {
 
 	spec.Ref = "v*"
 
-	_, err := source.Sync(t.Context(), source.GitCommand, spec)
+	_, err := source.Sync(t.Context(), source.GitCommandWith(os.Environ()), spec)
 	wantCode(t, err, source.CodeNoRef)
 }

@@ -49,7 +49,7 @@ readonly REPO_ROOT
 WORKFLOWS_DIR="$REPO_ROOT/.github/workflows"
 readonly WORKFLOWS_DIR
 
-PG_IMAGE_FILE="$REPO_ROOT/tests/integration/support.go"
+PG_IMAGE_FILE="$REPO_ROOT/scripts/integration.sh"
 readonly PG_IMAGE_FILE
 
 # SELF is this script, which pins the npm-check-updates release it runs.
@@ -114,6 +114,15 @@ readonly NCU_VERSION="23.1.1"
 # typescript ">=4.8.4 <6.1.0", and 6.0.3 is the newest release under it. Lift
 # it once a typescript-eslint that admits typescript 7 is past the cutoff.
 readonly -a NPM_HOLDS=(typescript)
+
+# CURL_LIMITS bound every request this script sends: 15 seconds to connect,
+# the TLS handshake included, and two minutes for the whole answer. The largest
+# answer is a page of a hundred GitHub releases, a few megabytes, and a server
+# that stops answering has to stop the run instead of holding it silent.
+readonly -a CURL_LIMITS=(--connect-timeout 15 --max-time 120)
+
+# CURL_TIMED_OUT is the status curl exits with when a limit runs out.
+readonly CURL_TIMED_OUT=28
 
 # TOO_YOUNG_EXIT is the status `releaseage check` exits with when the graph
 # holds a version the rule refuses, as against any other failure.
@@ -217,6 +226,7 @@ prepare() {
 	PENDING="$SCRATCH/pending.txt"
 	: >"$PENDING"
 
+	info "building tools/releaseage from this tree"
 	go build -o "$RELEASEAGE" ./tools/releaseage
 	CUTOFF="$(cutoff_time)"
 	[[ "$CUTOFF" =~ $RELEASE_TIME ]] || die "date gave no cutoff in the form ${RELEASE_TIME}: ${CUTOFF}"
@@ -360,16 +370,22 @@ go_line_after() {
 # builder_hold_reason prints why the Dockerfile's builder could not follow go
 # line $1, and nothing when golang:$1-alpine is allowed. The official golang
 # images set GOTOOLCHAIN=local, so a builder older than the go line fails the
-# build, and the go line moves only where the builder can follow. Returns 0.
+# build, and the go line moves only where the builder can follow. Returns 0,
+# or non-zero when Docker Hub can't be read.
 builder_hold_reason() {
-	local status
-	read -r status _ <<<"$(builder_verdict "$1")"
+	local verdict status
+	# A caller reads this through $(...), where bash drops errexit, so a failed
+	# read has to be returned rather than taken as a reason to hold.
+	verdict="$(builder_verdict "$1")" || return
+	read -r status _ <<<"$verdict"
 	case "$status" in
 	allowed) ;;
 	young) printf '%s\n' "was last pushed after the cutoff" ;;
 	missing) printf '%s\n' "is not on Docker Hub" ;;
 	malformed) printf '%s\n' "has a malformed digest or push time on Docker Hub" ;;
-	*) printf '%s\n' "could not be read from Docker Hub" ;;
+	# A read that failed has already returned above, so the only way here is
+	# an empty answer, on which jq prints nothing.
+	*) printf '%s\n' "could not be judged, because Docker Hub's answer was empty" ;;
 	esac
 }
 
@@ -468,6 +484,11 @@ update_go_modules() {
 	check_tidied_go_line "$planned"
 
 	go list -mod=readonly -m -json all >"$after"
+	info "checking the release dates of the module versions that resolution produced"
+	# check reads the module index again from the cutoff rather than reusing
+	# the plan's read. A version an index read does not see passes as old, so
+	# an entry that reached the feed after the plan's read would be accepted,
+	# and the feed is not documented to only append.
 	check_status=0
 	"$RELEASEAGE" check -cutoff "$CUTOFF" "$before" "$after" || check_status=$?
 	case "$check_status" in
@@ -478,8 +499,8 @@ update_go_modules() {
 }
 
 # bsr_history prints the label history of BSR_DEP, newest first: each commit the
-# label has pointed at, with the time the registry created it. Returns curl's
-# status.
+# label has pointed at, with the time the registry created it. Returns 0 or
+# dies.
 bsr_history() {
 	local path="${BSR_DEP#buf.build/}" request
 
@@ -487,7 +508,7 @@ bsr_history() {
 		--argjson size "$BSR_PAGE_SIZE" \
 		'{pageSize: $size, labelRef: {name: {owner: $owner, module: $module, label: $label}}}')"
 
-	curl -fsSL -X POST -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1' \
+	fetch -fsSL -X POST -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1' \
 		-d "$request" "https://buf.build/buf.registry.module.v1.LabelService/ListLabelHistory"
 }
 
@@ -649,9 +670,26 @@ update_ncu() {
 	info "${name} ${current} -> ${next}, published ${released}"
 }
 
+# fetch runs curl under CURL_LIMITS with the arguments it is given, the last
+# of them the URL. curl -s prints nothing of its own, so a failed request, one
+# that ran out of time included, stops the run with an error naming the host.
+# Returns 0 or dies.
+fetch() {
+	local url="${*: -1}" host status=0
+	host="${url#*://}"
+	host="${host%%/*}"
+
+	curl "${CURL_LIMITS[@]}" "$@" || status=$?
+	case "$status" in
+	0) ;;
+	"$CURL_TIMED_OUT") die "${host} did not answer within the time limit, curl exit ${status}" ;;
+	*) die "the request to ${host} failed, curl exit ${status}" ;;
+	esac
+}
+
 # github_api prints one GitHub API response, as $2 or JSON. The token goes to
 # curl as config on stdin rather than as an argument, where any user on the
-# host could read it in the process list. Returns curl's status.
+# host could read it in the process list. Returns 0 or dies.
 github_api() {
 	local path="$1" accept="${2:-application/vnd.github+json}"
 
@@ -659,7 +697,7 @@ github_api() {
 		if [[ -n "$API_TOKEN" ]]; then
 			printf 'header = "Authorization: Bearer %s"\n' "$API_TOKEN"
 		fi
-	} | curl -fsSL -K - -H "Accept: ${accept}" "https://api.github.com/${path}"
+	} | fetch -fsSL -K - -H "Accept: ${accept}" "https://api.github.com/${path}"
 }
 
 # rewrite_file applies one sed expression to a file. The scratch file starts as
@@ -831,7 +869,7 @@ update_node() {
 	[[ "$pinned" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
 		die "${CI_WORKFLOW##*/} has to pin one exact Node version, not: $(paste -sd ' ' - <<<"$pinned")"
 
-	curl -fsSL -o "$SCRATCH/node-index.json" "$NODE_INDEX"
+	fetch -fsSL -o "$SCRATCH/node-index.json" "$NODE_INDEX"
 	github_api "repos/${NODE_REPO}/releases?per_page=100" >"$SCRATCH/node-releases.json"
 	verdicts="$(jq -nr --slurpfile index "$SCRATCH/node-index.json" --slurpfile releases "$SCRATCH/node-releases.json" \
 		--arg current "$pinned" --arg cutoff "$CUTOFF" --arg form "$RELEASE_TIME" "$NODE_FILTER")"
@@ -924,16 +962,16 @@ readonly PG_FILTER='
 # that tag before the cutoff. A tag is rebuilt in place, so its push time dates
 # its current digest. It never moves to a lower major. Returns 0 or dies.
 update_postgres() {
-	info "checking the postgres image the integration tests start"
+	info "checking the postgres image the integration script starts"
 	local pin major digest tags verdicts status tag pushed next
 
-	pin="$(sed -n 's/^.*pgImage *= *"postgres:\([0-9]*-alpine@sha256:[0-9a-f]*\)".*$/\1/p' "$PG_IMAGE_FILE")"
+	pin="$(sed -n 's/^readonly PG_IMAGE="postgres:\([0-9]*-alpine@sha256:[0-9a-f]*\)"$/\1/p' "$PG_IMAGE_FILE")"
 	[[ "$pin" =~ ^([0-9]+)-alpine@(sha256:[0-9a-f]{64})$ ]] ||
-		die "pgImage in $PG_IMAGE_FILE is not a postgres:<major>-alpine@sha256:<digest> pin"
+		die "PG_IMAGE in $PG_IMAGE_FILE is not a postgres:<major>-alpine@sha256:<digest> pin"
 	major="${BASH_REMATCH[1]}"
 	digest="${BASH_REMATCH[2]}"
 
-	tags="$(curl -fsSL 'https://hub.docker.com/v2/repositories/library/postgres/tags?page_size=100&name=-alpine')"
+	tags="$(fetch -fsSL 'https://hub.docker.com/v2/repositories/library/postgres/tags?page_size=100&name=-alpine')"
 	verdicts="$(jq -r --argjson major "$major" --arg digest "$digest" --arg cutoff "$CUTOFF" --arg form "$RELEASE_TIME" \
 		"${HUB_TAG_DEFS} ${PG_FILTER}" <<<"$tags")"
 
@@ -942,7 +980,7 @@ update_postgres() {
 	read -r status tag digest pushed <<<"$(awk '$1 == "allowed"' <<<"$verdicts")"
 	next="${tag}-alpine@${digest}"
 	if [[ "$status" != allowed || "$next" == "$pin" ]]; then
-		info "pgImage stays at postgres:${pin}"
+		info "PG_IMAGE stays at postgres:${pin}"
 		return
 	fi
 
@@ -1001,7 +1039,7 @@ readonly BUILDER_FILTER='
 # builder_verdict prints BUILDER_FILTER's verdict on golang:$1-alpine. Returns
 # non-zero when Docker Hub can't be read or answers with something not JSON.
 builder_verdict() {
-	curl -fsSL "https://hub.docker.com/v2/repositories/library/golang/tags?page_size=100&name=$1-alpine" |
+	fetch -fsSL "https://hub.docker.com/v2/repositories/library/golang/tags?page_size=100&name=$1-alpine" |
 		jq -r --arg tag "$1-alpine" --arg cutoff "$CUTOFF" --arg form "$RELEASE_TIME" "${HUB_TAG_DEFS} ${BUILDER_FILTER}"
 }
 
@@ -1071,7 +1109,7 @@ update_runtime_image() {
 	current="${BASH_REMATCH[1]}"
 	digest="${BASH_REMATCH[2]}"
 
-	tags="$(curl -fsSL "$ALPINE_TAGS")"
+	tags="$(fetch -fsSL "$ALPINE_TAGS")"
 	verdicts="$(jq -r --arg current "$current" --arg digest "$digest" --arg cutoff "$CUTOFF" --arg form "$RELEASE_TIME" \
 		"${HUB_TAG_DEFS} ${ALPINE_FILTER}" <<<"$tags")"
 	log_image_verdicts alpine "$verdicts"

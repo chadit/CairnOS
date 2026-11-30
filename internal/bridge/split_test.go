@@ -62,7 +62,7 @@ func TestSplitMessageCountsRunes(t *testing.T) {
 			rig := newFixture(t, grantChat())
 			rig.chat.SetReply(tt.reply)
 
-			rig.handle(t, rig.message(msgGo))
+			rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
 			bridgetest.WaitFor(t, func() bool { return len(rig.out.Sent()) == len(tt.want) })
 

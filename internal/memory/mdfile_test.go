@@ -31,7 +31,9 @@ const traversalID = "../../evil"
 
 // stamp is a second-precision UTC time so encode (RFC 3339, second precision)
 // round-trips it exactly.
-var stamp = time.Date(2026, 7, 3, 10, 15, 4, 0, time.UTC) //nolint:gochecknoglobals // shared read-only fixture
+func stamp() time.Time {
+	return time.Date(2026, 7, 3, 10, 15, 4, 0, time.UTC)
+}
 
 // assertEntryEqual compares the fields the markdown format carries. Timestamps
 // use Equal so a UTC parse matches a UTC fixture without reflect's clock quirks;
@@ -80,8 +82,8 @@ func TestEncodeParseRoundTrip(t *testing.T) {
 				Content:    tt.content,
 				Importance: 50,
 				Tags:       tt.tags,
-				CreatedAt:  stamp,
-				UpdatedAt:  stamp,
+				CreatedAt:  stamp(),
+				UpdatedAt:  stamp(),
 			}
 
 			got, err := memory.ParseMarkdown(memory.EncodeMarkdown(&want))
@@ -215,7 +217,7 @@ func TestImportDirAbortsBeforeAnyWrite(t *testing.T) {
 	dir := t.TempDir()
 
 	goodID := ulid.Make().String()
-	good := memory.Entry{ID: goodID, Scope: scopeGlobal, Content: "keep me", Importance: 50, CreatedAt: stamp, UpdatedAt: stamp}
+	good := memory.Entry{ID: goodID, Scope: scopeGlobal, Content: "keep me", Importance: 50, CreatedAt: stamp(), UpdatedAt: stamp()}
 
 	writeFile(t, dir, goodID+".md", string(memory.EncodeMarkdown(&good)))
 	// A second file with malformed front matter must abort the whole import in
@@ -274,7 +276,7 @@ func TestImportDirCountsAddedUpdatedUnchanged(t *testing.T) {
 
 	// A brand-new file adds one; the edited seed now imports unchanged.
 	newID := ulid.Make().String()
-	fresh := memory.Entry{ID: newID, Scope: scopeGlobal, Content: "brand new", Importance: 50, CreatedAt: stamp, UpdatedAt: stamp}
+	fresh := memory.Entry{ID: newID, Scope: scopeGlobal, Content: "brand new", Importance: 50, CreatedAt: stamp(), UpdatedAt: stamp()}
 	writeFile(t, dir, newID+".md", string(memory.EncodeMarkdown(&fresh)))
 
 	if summary, importErr := memory.ImportDir(ctx, store, dir); importErr != nil ||
@@ -297,7 +299,7 @@ func writeFile(t *testing.T, dir, name, content string) {
 func editFileContent(t *testing.T, path, old, updated string) {
 	t.Helper()
 
-	data, err := os.ReadFile(path) //nolint:gosec // test-owned temp path
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}

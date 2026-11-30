@@ -1,12 +1,6 @@
 package chat
 
-import (
-	"errors"
-	"fmt"
-
-	"github.com/chadit/CairnOS/internal/cairnerr"
-	"github.com/chadit/CairnOS/pkg/runner"
-)
+import "errors"
 
 // Canonical chat.* error codes the agent owns. They classify onto gRPC status
 // the same family way the engine and agent codes do.
@@ -45,20 +39,8 @@ var (
 	// ErrSkillNotFound is what a SkillSource returns for an unknown name; the
 	// CLI adapter maps skills.ErrNotFound onto it.
 	ErrSkillNotFound = errors.New("skill not found")
+
+	// errNotTheAllowedFile refuses a read whose name is no longer the regular
+	// file an allowlist entry named, such as one swapped for a link.
+	errNotTheAllowedFile = errors.New("not the allowed file")
 )
-
-// errf builds a canonical chat error. A local constructor mirrors the agent
-// loop's: these codes are the chat surface's own, returned unwrapped so
-// wrapcheck stays satisfied where the handlers map them onto the wire.
-func errf(code, format string, args ...any) *cairnerr.Error {
-	return &cairnerr.Error{Code: code, Message: fmt.Sprintf(format, args...)}
-}
-
-// refusal builds the permanent runner error a tool returns when a call cannot
-// proceed as made, the one class every such refusal here carries. It returns
-// the concrete type on purpose: a constructor never returns nil, so the
-// typed-nil interface trap cannot apply, and a caller holding the result keeps
-// Code and Class without a type assertion.
-func refusal(code, message string) *runner.Error {
-	return runner.NewError(runner.ClassPermanent, code, message)
-}

@@ -135,6 +135,20 @@ func TestLanguageRulesMissingOverlayFallsBack(t *testing.T) {
 	}
 }
 
+// TestLanguageRulesCancelBeforeLookupIsUnclassified covers a lookup whose
+// caller already ended it. It comes back unclassified with the context's error
+// kept, so the caller names the ending and no retry repeats the lookup.
+func TestLanguageRulesCancelBeforeLookupIsUnclassified(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := newRulesRunner(t, t.TempDir()).Execute(ctx, rulesTask(langGo, ""))
+
+	requireCallerStop(t, err, context.Canceled)
+}
+
 func TestLanguageRulesUnknownLanguage(t *testing.T) {
 	t.Parallel()
 

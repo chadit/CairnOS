@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/mod/module"
@@ -189,7 +190,7 @@ func TestPlanHoldsAVersionWithNoReleaseDate(t *testing.T) {
 		name   string
 	}{
 		{name: "no .info at all"},
-		{name: "an .info the proxy answers 410 for", answer: status(http.StatusGone)},
+		{name: "an .info the proxy answers 410 for", answer: answerBody(http.StatusGone, "")},
 		{name: "an .info that carries no time", answer: answerBody(http.StatusOK, `{"Version":"v1.1.0"}`)},
 	} {
 		t.Run(undated.name, func(t *testing.T) {
@@ -467,6 +468,45 @@ func TestPlanWaitsForTheIndexToCatchUp(t *testing.T) {
 	}
 }
 
+// TestPlanWaitsAfterAFirstReadSlowerThanTheWait covers a first index read that
+// outlasts IndexWait, as a long backlog does. The wait bounds re-reads, so the
+// plan still reads again and goes on. The bubble's clock lets the read take
+// longer than the wait without the suite waiting for it.
+func TestPlanWaitsAfterAFirstReadSlowerThanTheWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		source := newSource()
+		source.behind.Store(1)
+
+		cfg := source.config(t)
+		cfg.IndexWait = indexWait
+		// The fake stamps its live index entry with the bubble's clock, which
+		// starts in 2000, so the cutoff and commit time follow that clock.
+		cfg.Cutoff = time.Now().Add(-24 * time.Hour)
+		source.info(tagged, tagV110, cfg.Cutoff.Add(-10*24*time.Hour))
+
+		feed := cfg.Client.Transport
+		intercept(cfg, toIndex, func(request *http.Request) (*http.Response, error) {
+			time.Sleep(2 * indexWait)
+
+			return feed.RoundTrip(request)
+		})
+
+		updates, err := releaseage.Plan(t.Context(), cfg, strings.NewReader(stream(t, listed{
+			Path: tagged, Version: tagV100,
+			Versions: []string{tagV100, tagV110}, Update: &upgrade{Version: tagV110},
+		})), goLine)
+		if err != nil {
+			t.Fatalf("plan: %v", err)
+		}
+
+		if len(updates) != 1 || updates[0].Next != tagV110 {
+			t.Fatalf("plan = %v, want one move to %s once the index caught up", updates, tagV110)
+		}
+	})
+}
+
 // TestPlanReadsNoFurtherThanTheResponseCap covers a hostile or broken proxy
 // that keeps sending. The toolchain list names an old release only past the
 // response cap, so the plan never reads that far and offers no move. The list
@@ -530,28 +570,28 @@ func TestPlanFailsRatherThanReportNoMove(t *testing.T) {
 		{name: "a listing that does not parse", listing: notJSON, goLine: goLine, failsWith: syntaxError},
 		{
 			name: "a toolchain list the proxy answers 404 for", goLine: goLine,
-			picked: to(proxyHost, toolchainList), answer: status(http.StatusNotFound), failsWith: failed,
+			picked: to(proxyHost, toolchainList), answer: answerBody(http.StatusNotFound, ""), failsWith: failed,
 		},
 		{
 			name: "a toolchain list the proxy answers 503 for", goLine: goLine,
-			picked: to(proxyHost, toolchainList), answer: status(http.StatusServiceUnavailable),
+			picked: to(proxyHost, toolchainList), answer: answerBody(http.StatusServiceUnavailable, ""),
 			failsWith: is(releaseage.ErrBadStatus),
 		},
 		{
 			name: "an .info the proxy answers 503 for", listing: records, goLine: goLine,
-			picked: taggedInfo, answer: status(http.StatusServiceUnavailable), failsWith: is(releaseage.ErrBadStatus),
+			picked: taggedInfo, answer: answerBody(http.StatusServiceUnavailable, ""), failsWith: is(releaseage.ErrBadStatus),
 		},
 		{
 			name: "an .info the proxy answers 500 for", listing: records, goLine: goLine,
-			picked: taggedInfo, answer: status(http.StatusInternalServerError), failsWith: is(releaseage.ErrBadStatus),
+			picked: taggedInfo, answer: answerBody(http.StatusInternalServerError, ""), failsWith: is(releaseage.ErrBadStatus),
 		},
 		{
 			name: "an .info the proxy answers 403 for", listing: records, goLine: goLine,
-			picked: taggedInfo, answer: status(http.StatusForbidden), failsWith: is(releaseage.ErrBadStatus),
+			picked: taggedInfo, answer: answerBody(http.StatusForbidden, ""), failsWith: is(releaseage.ErrBadStatus),
 		},
 		{
 			name: "an .info the proxy answers 429 for", listing: records, goLine: goLine,
-			picked: taggedInfo, answer: status(http.StatusTooManyRequests), failsWith: is(releaseage.ErrBadStatus),
+			picked: taggedInfo, answer: answerBody(http.StatusTooManyRequests, ""), failsWith: is(releaseage.ErrBadStatus),
 		},
 		{
 			name: "an .info that does not parse", listing: records, goLine: goLine,
@@ -754,11 +794,11 @@ func TestCheckFailsApartFromATooYoungVersion(t *testing.T) {
 		{name: "an after graph that does not parse", before: before, after: notJSON, failsWith: syntaxError},
 		{
 			name: "a changed version whose .info answers 503", before: before, after: after,
-			answer: status(http.StatusServiceUnavailable), failsWith: is(releaseage.ErrBadStatus),
+			answer: answerBody(http.StatusServiceUnavailable, ""), failsWith: is(releaseage.ErrBadStatus),
 		},
 		{
 			name: "a changed version whose .info answers 403", before: before, after: after,
-			answer: status(http.StatusForbidden), failsWith: is(releaseage.ErrBadStatus),
+			answer: answerBody(http.StatusForbidden, ""), failsWith: is(releaseage.ErrBadStatus),
 		},
 		{
 			name: "a changed version whose .info request never arrives", before: before, after: after,
@@ -914,9 +954,9 @@ func TestNPMFailsRatherThanReportNoMove(t *testing.T) {
 		{name: "a devDependency pinned to a range", manifest: `{"devDependencies": {"left": "~1.0.0"}}`, failsWith: is(releaseage.ErrNotRelease)},
 		{
 			name: "a registry that answers 503", manifest: pinned,
-			answer: status(http.StatusServiceUnavailable), failsWith: is(releaseage.ErrBadStatus),
+			answer: answerBody(http.StatusServiceUnavailable, ""), failsWith: is(releaseage.ErrBadStatus),
 		},
-		{name: "a registry that does not have the package", manifest: pinned, answer: status(http.StatusNotFound), failsWith: failed},
+		{name: "a registry that does not have the package", manifest: pinned, answer: answerBody(http.StatusNotFound, ""), failsWith: failed},
 	} {
 		t.Run(failing.name, func(t *testing.T) {
 			t.Parallel()

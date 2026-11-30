@@ -7,7 +7,6 @@ import (
 	"github.com/chadit/CairnOS/internal/api"
 	a2av1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/a2a/v1"
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
-	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/store"
 )
 
@@ -31,24 +30,33 @@ type Service struct {
 
 	manager  *api.Manager
 	resolver *api.WorkflowResolver
-	store    store.Store
+	store    store.RunReader
 
 	// bridge runs the conversational half (chat.go). Nil means chat is off on
 	// this node and SendMessage answers FailedPrecondition.
 	bridge BridgeHandler
 }
 
-// NewService wires the adapter over the shared run manager, a workflow
-// resolver for the node's workflows directory, the run store, and the chat
-// bridge SendMessage runs turns through. A nil bridge leaves the task surface
-// working and the conversational one refusing.
-func NewService(
-	manager *api.Manager,
-	resolver *api.WorkflowResolver,
-	runStore store.Store,
-	chatBridge BridgeHandler,
-) *Service {
-	return &Service{manager: manager, resolver: resolver, store: runStore, bridge: chatBridge}
+// ServiceConfig carries the collaborators the A2A service handlers run on.
+type ServiceConfig struct {
+	// Manager is the shared run manager the task handlers start runs through.
+	Manager *api.Manager
+
+	// Resolver resolves workflow references against the node's workflows
+	// directory.
+	Resolver *api.WorkflowResolver
+
+	// Store is the run store the task handlers read back from.
+	Store store.RunReader
+
+	// Bridge is the chat core SendMessage runs turns through. Nil leaves the
+	// task surface working and the conversational one refusing.
+	Bridge BridgeHandler
+}
+
+// NewService wires the adapter over its collaborators.
+func NewService(cfg *ServiceConfig) *Service {
+	return &Service{manager: cfg.Manager, resolver: cfg.Resolver, store: cfg.Store, bridge: cfg.Bridge}
 }
 
 // CreateTask starts a run and returns without waiting; TaskUpdates streams
@@ -61,12 +69,12 @@ func NewService(
 func (s *Service) CreateTask(ctx context.Context, req *a2av1.CreateTaskRequest) (*a2av1.CreateTaskResponse, error) {
 	flow, err := s.resolver.Resolve(req.GetSkill())
 	if err != nil {
-		return nil, wirePassthrough(err)
+		return nil, fmt.Errorf("create task: %w", err)
 	}
 
 	runID, err := s.manager.StartWatched(ctx, flow, req.GetParams().AsMap(), triggerA2A)
 	if err != nil {
-		return nil, wireStatus(err)
+		return nil, fmt.Errorf("create task: %w", api.CanonicalStatus(err))
 	}
 
 	task := &a2av1.Task{
@@ -87,12 +95,12 @@ func (s *Service) CreateTask(ctx context.Context, req *a2av1.CreateTaskRequest) 
 func (s *Service) GetTask(ctx context.Context, req *a2av1.GetTaskRequest) (*a2av1.GetTaskResponse, error) {
 	run, err := s.store.GetRun(ctx, req.GetTaskId())
 	if err != nil {
-		return nil, wireRunLookup(req.GetTaskId(), err)
+		return nil, fmt.Errorf("get task: %w", api.RunLookupStatus(req.GetTaskId(), err))
 	}
 
 	results, err := s.store.ListActionResults(ctx, run.ID)
 	if err != nil {
-		return nil, wireStatus(err)
+		return nil, fmt.Errorf("get task: %w", api.CanonicalStatus(err))
 	}
 
 	actions := make([]*cairnosv1.ActionResult, 0, len(results))
@@ -118,7 +126,7 @@ func (s *Service) ListTasks(ctx context.Context, req *a2av1.ListTasksRequest) (*
 		Limit:        limit,
 	})
 	if err != nil {
-		return nil, wireStatus(err)
+		return nil, fmt.Errorf("list tasks: %w", api.CanonicalStatus(err))
 	}
 
 	tasks := make([]*a2av1.Task, 0, len(runs))
@@ -141,14 +149,14 @@ func (s *Service) CancelTask(ctx context.Context, req *a2av1.CancelTaskRequest) 
 
 	run, err := s.store.GetRun(ctx, taskID)
 	if err != nil {
-		return nil, wireRunLookup(taskID, err)
+		return nil, fmt.Errorf("cancel task: %w", api.RunLookupStatus(taskID, err))
 	}
 
 	if isTerminal(run.Status) {
-		return nil, wireRunFinished(taskID, string(run.Status))
+		return nil, fmt.Errorf("cancel task: %w", api.WireRunFinished(taskID, string(run.Status)))
 	}
 
-	return nil, wireRunNotManaged(taskID)
+	return nil, fmt.Errorf("cancel task: %w", api.WireRunNotManaged(taskID))
 }
 
 // TaskUpdates streams one task's run and action events until it finalizes,
@@ -162,8 +170,8 @@ func (s *Service) TaskUpdates(req *a2av1.TaskUpdatesRequest, stream a2av1.A2ASer
 		return s.sendTerminalSnapshot(stream.Context(), req.GetTaskId(), stream)
 	}
 
-	if err := forwardUpdates(handle, stream); err != nil {
-		return err
+	if err := api.ForwardEvents(handle, stream, taskUpdateFromEvent, "task update"); err != nil {
+		return fmt.Errorf("stream task updates: %w", err)
 	}
 
 	return sendFinished(handle, stream)
@@ -176,7 +184,7 @@ func (s *Service) TaskUpdates(req *a2av1.TaskUpdatesRequest, stream a2av1.A2ASer
 func (s *Service) sendTerminalSnapshot(ctx context.Context, taskID string, stream a2av1.A2AService_TaskUpdatesServer) error {
 	run, err := s.store.GetRun(ctx, taskID)
 	if err != nil {
-		return wireRunLookup(taskID, err)
+		return fmt.Errorf("load finished task: %w", api.RunLookupStatus(taskID, err))
 	}
 
 	final := &a2av1.TaskUpdate{
@@ -199,7 +207,7 @@ func (s *Service) sendTerminalSnapshot(ctx context.Context, taskID string, strea
 func sendFinished(handle *api.RunHandle, stream a2av1.A2AService_TaskUpdatesServer) error {
 	out := <-handle.Outcome
 	if out.Err != nil {
-		return wireStatus(out.Err)
+		return fmt.Errorf("finish task: %w", api.CanonicalStatus(out.Err))
 	}
 
 	final := &a2av1.TaskUpdate{
@@ -211,23 +219,6 @@ func sendFinished(handle *api.RunHandle, stream a2av1.A2AService_TaskUpdatesServ
 
 	if err := stream.Send(final); err != nil {
 		return fmt.Errorf("send task finished update: %w", err)
-	}
-
-	return nil
-}
-
-// forwardUpdates relays started and action updates until the manager closes
-// the channel. The terminal update is composed by sendFinished from the run
-// record instead, so a dropped finished event cannot truncate the stream.
-func forwardUpdates(handle *api.RunHandle, stream a2av1.A2AService_TaskUpdatesServer) error {
-	for evt := range handle.Events {
-		if evt.Type == engine.EventRunFinished {
-			continue
-		}
-
-		if err := stream.Send(taskUpdateFromEvent(&evt)); err != nil {
-			return fmt.Errorf("send task update: %w", err)
-		}
 	}
 
 	return nil

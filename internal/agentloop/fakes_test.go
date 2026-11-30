@@ -364,16 +364,15 @@ func (f *fakeMemory) searchScopes() []string {
 	return scopes
 }
 
-// capturingStore is a minimal store.Store for the engine-level test: runs,
-// the latest action rows, and agent steps in append order.
+// capturingStore is a minimal store for the engine-level test: the engine's
+// run and approval roles, the latest action rows, and agent steps in append
+// order.
 type capturingStore struct {
 	runs    map[string]*store.Run
 	actions map[string]*store.ActionResult
 	steps   []store.AgentStep
 	mu      sync.Mutex
 }
-
-var _ store.Store = (*capturingStore)(nil)
 
 func newCapturingStore() *capturingStore {
 	return &capturingStore{
@@ -382,7 +381,7 @@ func newCapturingStore() *capturingStore {
 	}
 }
 
-// CreateRun implements store.Store.
+// CreateRun implements store.RunWriter.
 func (c *capturingStore) CreateRun(_ context.Context, run *store.Run) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -393,7 +392,7 @@ func (c *capturingStore) CreateRun(_ context.Context, run *store.Run) error {
 	return nil
 }
 
-// UpdateRunStatus implements store.Store.
+// UpdateRunStatus implements store.RunWriter.
 func (c *capturingStore) UpdateRunStatus(_ context.Context, id string, status store.RunStatus, runErr *cairnerr.Error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -409,7 +408,7 @@ func (c *capturingStore) UpdateRunStatus(_ context.Context, id string, status st
 	return nil
 }
 
-// GetRun implements store.Store.
+// GetRun implements store.RunReader.
 func (c *capturingStore) GetRun(_ context.Context, id string) (*store.Run, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -424,12 +423,12 @@ func (c *capturingStore) GetRun(_ context.Context, id string) (*store.Run, error
 	return &copied, nil
 }
 
-// ListRuns implements store.Store.
+// ListRuns implements store.RunReader.
 func (*capturingStore) ListRuns(_ context.Context, _ store.ListFilter) ([]*store.Run, error) {
 	return nil, nil
 }
 
-// UpsertActionResult implements store.Store, keeping the latest row.
+// UpsertActionResult implements store.RunWriter, keeping the latest row.
 func (c *capturingStore) UpsertActionResult(_ context.Context, result *store.ActionResult) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -440,13 +439,13 @@ func (c *capturingStore) UpsertActionResult(_ context.Context, result *store.Act
 	return nil
 }
 
-// ListActionResults implements store.Store; the engine-level test reads
+// ListActionResults implements store.RunReader; the engine-level test reads
 // rows through actionRow instead.
 func (*capturingStore) ListActionResults(_ context.Context, _ string) ([]*store.ActionResult, error) {
 	return nil, nil
 }
 
-// AppendAgentStep implements store.Store.
+// AppendAgentStep implements agentloop.StepWriter.
 func (c *capturingStore) AppendAgentStep(_ context.Context, step *store.AgentStep) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -456,7 +455,7 @@ func (c *capturingStore) AppendAgentStep(_ context.Context, step *store.AgentSte
 	return nil
 }
 
-// ListAgentSteps implements store.Store.
+// ListAgentSteps reads one action's steps back the way the store does.
 func (c *capturingStore) ListAgentSteps(_ context.Context, runID, actionName string) ([]*store.AgentStep, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -473,161 +472,25 @@ func (c *capturingStore) ListAgentSteps(_ context.Context, runID, actionName str
 	return steps, nil
 }
 
-// SaveSuggestion implements store.Store; the agent loop never touches the
-// suggestion queue.
-func (*capturingStore) SaveSuggestion(_ context.Context, _ *store.Suggestion) error {
-	return nil
-}
-
-// GetSuggestion implements store.Store.
-func (*capturingStore) GetSuggestion(_ context.Context, id string) (*store.Suggestion, error) {
-	return nil, fmt.Errorf("%w: %s", store.ErrSuggestionNotFound, id)
-}
-
-// ListSuggestions implements store.Store.
-func (*capturingStore) ListSuggestions(_ context.Context, _ store.SuggestionFilter) ([]*store.Suggestion, error) {
-	return nil, nil
-}
-
-// UpdateSuggestionStatus implements store.Store.
-func (*capturingStore) UpdateSuggestionStatus(_ context.Context, id string, _ store.SuggestionStatus) error {
-	return fmt.Errorf("%w: %s", store.ErrSuggestionNotFound, id)
-}
-
-// SaveWorkflowVersion implements store.Store.
-func (*capturingStore) SaveWorkflowVersion(_ context.Context, _ *store.WorkflowVersion) error {
-	return nil
-}
-
-// GetWorkflowVersion implements store.Store.
-func (*capturingStore) GetWorkflowVersion(_ context.Context, hash string) (*store.WorkflowVersion, error) {
-	return nil, fmt.Errorf("%w: %s", store.ErrWorkflowVersionNotFound, hash)
-}
-
-// ListWorkflowVersions implements store.Store.
-func (*capturingStore) ListWorkflowVersions(_ context.Context, _ string) ([]*store.WorkflowVersion, error) {
-	return nil, nil
-}
-
-// AppendAudit implements store.Store.
-func (*capturingStore) AppendAudit(_ context.Context, _ *store.AuditEntry) error {
-	return nil
-}
-
-// ListAudit implements store.Store.
-func (*capturingStore) ListAudit(_ context.Context, _ store.AuditFilter) ([]*store.AuditEntry, error) {
-	return nil, nil
-}
-
-// SetWorkflowPause implements store.Store.
-func (*capturingStore) SetWorkflowPause(_ context.Context, _ *store.WorkflowPause) error {
-	return nil
-}
-
-// ClearWorkflowPause implements store.Store.
-func (*capturingStore) ClearWorkflowPause(_ context.Context, _ string) (bool, error) {
-	return false, nil
-}
-
-// GetWorkflowPause implements store.Store.
-func (*capturingStore) GetWorkflowPause(_ context.Context, _ string) (*store.WorkflowPause, bool, error) {
-	return nil, false, nil
-}
-
-// ListWorkflowPauses implements store.Store.
-func (*capturingStore) ListWorkflowPauses(_ context.Context) ([]*store.WorkflowPause, error) {
-	return nil, nil
-}
-
-// SpendSince implements store.Store.
-func (*capturingStore) SpendSince(_ context.Context, _ string, _ time.Time) (float64, error) {
-	return 0, nil
-}
-
-// CreateSession implements store.Store; the agent loop never touches chat.
-func (*capturingStore) CreateSession(_ context.Context, _ *store.ChatSession) error {
-	return nil
-}
-
-// GetSession implements store.Store.
-func (*capturingStore) GetSession(_ context.Context, id string) (*store.ChatSession, error) {
-	return nil, fmt.Errorf("%w: %s", store.ErrChatSessionNotFound, id)
-}
-
-// ListSessions implements store.Store.
-func (*capturingStore) ListSessions(_ context.Context, _ store.ChatSessionFilter) ([]*store.ChatSession, error) {
-	return nil, nil
-}
-
-// AppendMessage implements store.Store.
-func (*capturingStore) AppendMessage(_ context.Context, _ *store.ChatMessage) error {
-	return nil
-}
-
-// ListMessages implements store.Store.
-func (*capturingStore) ListMessages(_ context.Context, _ string) ([]*store.ChatMessage, error) {
-	return nil, nil
-}
-
-// SearchMessages implements store.Store.
-func (*capturingStore) SearchMessages(_ context.Context, _ store.ChatSearchQuery) ([]*store.ChatMessage, error) {
-	return nil, nil
-}
-
-// CreateApproval implements store.Store; the agent loop never parks approvals.
+// CreateApproval implements store.ApprovalStore; the agent loop never parks
+// approvals.
 func (*capturingStore) CreateApproval(_ context.Context, _ *store.Approval) error {
 	return nil
 }
 
-// GetApproval implements store.Store.
+// GetApproval implements store.ApprovalStore.
 func (*capturingStore) GetApproval(_ context.Context, runID, actionName string) (*store.Approval, error) {
 	return nil, fmt.Errorf("%w: %s/%s", store.ErrApprovalNotFound, runID, actionName)
 }
 
-// ListPendingApprovals implements store.Store.
+// ListPendingApprovals implements store.ApprovalStore.
 func (*capturingStore) ListPendingApprovals(_ context.Context, _ string) ([]*store.Approval, error) {
 	return nil, nil
 }
 
-// DecideApproval implements store.Store.
-func (*capturingStore) DecideApproval(_ context.Context, runID, actionName string, _ store.ApprovalStatus, _, _ string) error {
+// DecideApproval implements store.ApprovalStore.
+func (*capturingStore) DecideApproval(_ context.Context, runID, actionName string, _ store.Decision) error {
 	return fmt.Errorf("%w: %s/%s", store.ErrApprovalNotFound, runID, actionName)
-}
-
-// BindBridgeSession implements store.Store; the agent loop never touches the
-// messaging bridge.
-func (*capturingStore) BindBridgeSession(_ context.Context, _, _, _ string) error {
-	return nil
-}
-
-// LookupBridgeSession implements store.Store.
-func (*capturingStore) LookupBridgeSession(_ context.Context, transport, chatKey string) (string, error) {
-	return "", fmt.Errorf("%w: %s/%s", store.ErrBridgeSessionNotFound, transport, chatKey)
-}
-
-// BindMessageThread implements store.Store.
-func (*capturingStore) BindMessageThread(_ context.Context, _, _, _, _ string) error {
-	return nil
-}
-
-// LookupMessageThread implements store.Store.
-func (*capturingStore) LookupMessageThread(_ context.Context, _, _, key string) (string, error) {
-	return "", fmt.Errorf("%w: %s", store.ErrMessageThreadNotFound, key)
-}
-
-// ReconcileInterrupted implements store.Store.
-func (*capturingStore) ReconcileInterrupted(_ context.Context) (int, error) {
-	return 0, nil
-}
-
-// Prune implements store.Store.
-func (*capturingStore) Prune(_ context.Context, _ store.PruneOptions) (store.PruneStats, error) {
-	return store.PruneStats{}, nil
-}
-
-// Close implements store.Store.
-func (*capturingStore) Close() error {
-	return nil
 }
 
 // actionRow returns the latest persisted row for one action.

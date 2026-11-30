@@ -2,9 +2,12 @@ package a2a
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc/status"
 
 	"github.com/chadit/CairnOS/internal/api"
 	a2av1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/a2a/v1"
@@ -144,12 +147,12 @@ func (c *capture) Reply() (string, *chat.Proposal) {
 // answers input-required for the peer to resolve with a later approve or deny.
 func (s *Service) SendMessage(ctx context.Context, req *a2av1.SendMessageRequest) (*a2av1.SendMessageResponse, error) {
 	if s.bridge == nil {
-		return nil, wireChatDisabled()
+		return nil, fmt.Errorf("send message: %w", api.WireChatDisabled())
 	}
 
 	text := strings.TrimSpace(req.GetText())
 	if text == "" {
-		return nil, wireInvalidArgument("text is required")
+		return nil, fmt.Errorf("send message: %w", api.WireInvalidArgument("text is required"))
 	}
 
 	contextID := strings.TrimSpace(req.GetContextId())
@@ -173,7 +176,7 @@ func (s *Service) SendMessage(ctx context.Context, req *a2av1.SendMessageRequest
 	select {
 	case <-out.done:
 	case <-ctx.Done():
-		return nil, wireContext(ctx.Err())
+		return nil, fmt.Errorf("send message: %w", status.FromContextError(ctx.Err()).Err())
 	}
 
 	reply, proposal := out.Reply()
@@ -210,7 +213,7 @@ func inboundFor(ctx context.Context, contextID, text string, out *capture) *brid
 		Sender: bridge.Sender{ID: peer, Name: peerName},
 		Grant: bridge.Grant{
 			Workspace:    store.WorkspaceFromContext(ctx),
-			AllowConfirm: api.ContextHasScope(ctx, auth.ScopeWriteWorkflow),
+			AllowConfirm: api.HasScope(ctx, auth.ScopeWriteWorkflow),
 		},
 		Kind: bridge.KindMessage,
 	}
@@ -229,7 +232,7 @@ func chatKey(peer, contextID string) string {
 // off no subject is stamped and every caller in a workspace reads as one peer,
 // which is the right answer for a node that is not identifying anyone.
 func peerID(ctx context.Context) string {
-	if subject, ok := api.ContextSubject(ctx); ok && subject != "" {
+	if subject, ok := api.SubjectFromContext(ctx); ok && subject != "" {
 		return subject
 	}
 

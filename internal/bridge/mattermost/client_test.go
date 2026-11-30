@@ -37,12 +37,6 @@ const (
 	createPostMethod = "CreatePost"
 )
 
-// quietLog keeps the client's warnings out of the test output; the assertions
-// read returned values, not log lines.
-func quietLog() *slog.Logger {
-	return slog.New(slog.DiscardHandler)
-}
-
 // serveConnect answers the two calls Connect makes. maxPostSize is written
 // through verbatim so a caller can hand back something unreadable.
 func serveConnect(t *testing.T, mux *http.ServeMux, maxPostSize string) {
@@ -105,10 +99,10 @@ func newTestClient(t *testing.T, server *nettest.Server, limiter *mattermost.Buc
 	t.Helper()
 
 	client, err := mattermost.NewClientOver(mattermost.ClientConfig{
-		URL: server.URL, Token: testToken, InsecureHTTP: true, Log: quietLog(), Limiter: limiter,
+		URL: server.URL, Token: testToken, InsecureHTTP: true, Log: slog.New(slog.DiscardHandler), Limiter: limiter,
 	}, server.Transport())
 	if err != nil {
-		t.Fatalf("NewClient: %v", err)
+		t.Fatalf("NewClientOver: %v", err)
 	}
 
 	return client
@@ -130,7 +124,7 @@ func newConnectedClient(t *testing.T, mux *http.ServeMux) *mattermost.Client {
 	return client
 }
 
-func TestNewClientValidatesTheServerURL(t *testing.T) {
+func TestNewClientOverValidatesTheServerURL(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -162,22 +156,22 @@ func TestNewClientValidatesTheServerURL(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := mattermost.NewClient(mattermost.ClientConfig{
+			_, err := mattermost.NewClientOver(mattermost.ClientConfig{
 				URL: testCase.url, Token: testCase.token, InsecureHTTP: testCase.insecure,
-			})
+			}, nil)
 
 			if !errors.Is(err, testCase.wantErr) {
-				t.Fatalf("NewClient(%q) error = %v, want %v", testCase.url, err, testCase.wantErr)
+				t.Fatalf("NewClientOver(%q) error = %v, want %v", testCase.url, err, testCase.wantErr)
 			}
 		})
 	}
 }
 
-func TestNewClientReportsAnUnparseableURL(t *testing.T) {
+func TestNewClientOverReportsAnUnparseableURL(t *testing.T) {
 	t.Parallel()
 
-	if _, err := mattermost.NewClient(mattermost.ClientConfig{URL: "://mm.example.test", Token: testToken}); err == nil {
-		t.Fatal("NewClient accepted a url that does not parse")
+	if _, err := mattermost.NewClientOver(mattermost.ClientConfig{URL: "://mm.example.test", Token: testToken}, nil); err == nil {
+		t.Fatal("NewClientOver accepted a url that does not parse")
 	}
 }
 
@@ -614,10 +608,6 @@ func TestErrorClassification(t *testing.T) {
 				t.Fatalf("status %d gave class %v, want %v", testCase.status, failure.Class, testCase.wantClass)
 			}
 
-			if failure.Status != testCase.status {
-				t.Fatalf("error carried status %d, want %d", failure.Status, testCase.status)
-			}
-
 			if failure.RetryAfter != testCase.wantRetry {
 				t.Fatalf("error carried RetryAfter %v, want %v", failure.RetryAfter, testCase.wantRetry)
 			}
@@ -734,8 +724,8 @@ func TestCreatePostRefusesARedirect(t *testing.T) {
 	}
 
 	failure, ok := errors.AsType[*mattermost.APIError](err)
-	if !ok || failure.Status != http.StatusMovedPermanently {
-		t.Fatalf("CreatePost error = %v, want the 301 classified as a failure", err)
+	if !ok || failure.Class != mattermost.ClassPermanent {
+		t.Fatalf("CreatePost error = %v, want the 301 classified as a permanent failure", err)
 	}
 }
 

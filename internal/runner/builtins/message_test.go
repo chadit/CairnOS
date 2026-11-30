@@ -29,33 +29,25 @@ const (
 // send fail for an unnamed reason.
 var errMessageTransport = errors.New("connection reset")
 
-// sentMessage is one send the recorder accepted.
-type sentMessage struct {
-	Identity string
-	To       string
-	Text     string
-	Thread   string
-}
-
 // recordingSender keeps every send and fails with the configured error. A reply
 // on goneRoot fails the way serve reports a root the chat server deleted.
 type recordingSender struct {
 	fail     error
 	postID   string
 	goneRoot string
-	sent     []sentMessage
+	sent     []builtins.OutgoingMessage
 }
 
 // Send records the call and answers with the configured failure or post id.
-func (s *recordingSender) Send(_ context.Context, identity, to, text, thread string) (string, error) {
-	s.sent = append(s.sent, sentMessage{Identity: identity, To: to, Text: text, Thread: thread})
+func (s *recordingSender) Send(_ context.Context, msg builtins.OutgoingMessage) (string, error) {
+	s.sent = append(s.sent, msg)
 
 	if s.fail != nil {
 		return "", s.fail
 	}
 
-	if thread != "" && thread == s.goneRoot {
-		return "", fmt.Errorf("reply on %s: %w", thread, builtins.ErrMessageThreadMissing)
+	if msg.Thread != "" && msg.Thread == s.goneRoot {
+		return "", fmt.Errorf("reply on %s: %w", msg.Thread, builtins.ErrMessageThreadMissing)
 	}
 
 	return s.postID, nil
@@ -93,7 +85,7 @@ func TestMessageSendsThroughSeam(t *testing.T) {
 		t.Fatalf("output = %v, want the created message id", result.Output)
 	}
 
-	want := sentMessage{Identity: testIdentity, To: testChannel, Text: testBody, Thread: testRootID}
+	want := builtins.OutgoingMessage{Identity: testIdentity, To: testChannel, Text: testBody, Thread: testRootID}
 	if len(sender.sent) != 1 || sender.sent[0] != want {
 		t.Fatalf("sends = %+v, want exactly %+v", sender.sent, want)
 	}
@@ -312,8 +304,8 @@ func threadRow(identity, target, key string) string {
 }
 
 // LookupMessageThread reads one remembered root.
-func (s *threadStore) LookupMessageThread(_ context.Context, identity, target, key string) (string, error) {
-	rootID, known := s.roots[threadRow(identity, target, key)]
+func (s *threadStore) LookupMessageThread(_ context.Context, thread store.MessageThread) (string, error) {
+	rootID, known := s.roots[threadRow(thread.Identity, thread.Target, thread.Key)]
 	if !known {
 		return "", store.ErrMessageThreadNotFound
 	}
@@ -322,8 +314,8 @@ func (s *threadStore) LookupMessageThread(_ context.Context, identity, target, k
 }
 
 // BindMessageThread remembers one root, replacing any earlier one.
-func (s *threadStore) BindMessageThread(_ context.Context, identity, target, key, rootID string) error {
-	s.roots[threadRow(identity, target, key)] = rootID
+func (s *threadStore) BindMessageThread(_ context.Context, thread store.MessageThread, rootID string) error {
+	s.roots[threadRow(thread.Identity, thread.Target, thread.Key)] = rootID
 
 	return nil
 }
@@ -386,6 +378,36 @@ func TestMessageThreadKeyReplacesAMissingRoot(t *testing.T) {
 
 	if got := threads.roots[threadRow(testIdentity, testChannel, testThreadKey)]; got != testMessagePID {
 		t.Fatalf("remembered root = %q, want the fresh %q", got, testMessagePID)
+	}
+}
+
+// TestMessageKeepsTheWrapAroundASeamClassification covers a classified seam
+// failure under the runner's own "post to" wrap. The error comes back as
+// received, so a reader still finds the seam's class and the text still names
+// the target.
+func TestMessageKeepsTheWrapAroundASeamClassification(t *testing.T) {
+	t.Parallel()
+
+	seam := runner.NewError(runner.ClassPermanent, "message.identity_not_found", "no such identity")
+
+	built, err := builtins.MessageFactory(&recordingSender{fail: seam}, nil)(nil)
+	if err != nil {
+		t.Fatalf("build message runner: %v", err)
+	}
+
+	_, err = built.Execute(t.Context(), messageTask(map[string]any{
+		identityKey: testIdentity, toKey: testChannel, textKey: testBody,
+	}))
+
+	if classified, ok := errors.AsType[*runner.Error](err); !ok || classified != seam {
+		t.Fatalf("Execute error = %v, want the seam's own classified error in the chain", err)
+	}
+
+	// The wrap's words are what the operator reads, which errors.Is cannot answer.
+	text := err.Error()
+
+	if want := "post to " + testChannel + ": no such identity"; text != want {
+		t.Fatalf("Execute error = %q, want %q", text, want)
 	}
 }
 

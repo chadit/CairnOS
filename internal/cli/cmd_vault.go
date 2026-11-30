@@ -4,7 +4,9 @@ import (
 	"context"
 	"flag"
 	"strings"
+	"text/tabwriter"
 
+	"github.com/chadit/CairnOS/internal/commalist"
 	"github.com/chadit/CairnOS/internal/vault"
 )
 
@@ -45,7 +47,7 @@ func (a *App) cmdVaultPut(ctx context.Context, args []string) int {
 	bodyFlag := flags.String("body", "", "markdown body")
 	tagsFlag := flags.String("tags", "", "comma-separated tags")
 	linksFlag := flags.String("links", "", "comma-separated outbound document ids")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
@@ -57,7 +59,7 @@ func (a *App) cmdVaultPut(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	store, _, code, proceed := openAt(ctx, a, "vault put", *dirFlag, vaultBackends())
+	store, _, code, proceed := openAt(ctx, a, storeCommand{label: "vault put", dir: *dirFlag}, vaultBackends())
 	if !proceed {
 		return code
 	}
@@ -67,8 +69,8 @@ func (a *App) cmdVaultPut(ctx context.Context, args []string) int {
 		ID:    *idFlag,
 		Title: *titleFlag,
 		Body:  *bodyFlag,
-		Tags:  splitTags(*tagsFlag),
-		Links: splitTags(*linksFlag),
+		Tags:  commalist.Split(*tagsFlag),
+		Links: commalist.Split(*linksFlag),
 	})
 	if err != nil {
 		a.printErrf("vault put: %v\n", err)
@@ -85,7 +87,7 @@ func (a *App) cmdVaultGet(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("vault get", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	id, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -98,7 +100,7 @@ func (a *App) cmdVaultGet(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	store, _, code, proceed := openAt(ctx, a, "vault get", *dirFlag, vaultBackends())
+	store, _, code, proceed := openAt(ctx, a, storeCommand{label: "vault get", dir: *dirFlag}, vaultBackends())
 	if !proceed {
 		return code
 	}
@@ -125,20 +127,20 @@ func (a *App) cmdVaultQuery(ctx context.Context, args []string) int {
 	linkedFromFlag := flags.String("linked-from", "", "traverse links out from this document id")
 	hopsFlag := flags.Int("hops", 1, "link traversal depth from --linked-from")
 	textFlag := flags.String("text", "", "keyword match over title and body")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	store, _, code, proceed := openAt(ctx, a, "vault query", *dirFlag, vaultBackends())
+	store, _, code, proceed := openAt(ctx, a, storeCommand{label: "vault query", dir: *dirFlag}, vaultBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(store)
 
-	result, err := store.Query(ctx, vault.Query{
-		Tags:       splitTags(*tagsFlag),
+	result, err := store.Query(ctx, &vault.Query{
+		Tags:       commalist.Split(*tagsFlag),
 		Project:    *projectFlag,
 		LinkedFrom: *linkedFromFlag,
 		Hops:       *hopsFlag,
@@ -151,7 +153,7 @@ func (a *App) cmdVaultQuery(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ID\tTITLE\tTAGS\n")
 

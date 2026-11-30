@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"testing/synctest"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -69,7 +70,7 @@ func newMCPClient(t *testing.T, server *nettest.Server, tool string) *builtins.M
 
 	cfg := map[string]any{serverURLKey: server.URL, toolKey: tool}
 
-	client, err := builtins.NewMCPClientOver(cfg, nil, server.Transport())
+	client, err := builtins.NewMCPClient(cfg, nil, server.Transport())
 	if err != nil {
 		t.Fatalf("new mcp client: %v", err)
 	}
@@ -100,18 +101,20 @@ func TestMCPClientNameFollowsRegistration(t *testing.T) {
 		wantName string
 	}{
 		{
-			name:     "per-name factory reports its block name",
-			build:    func() (runner.Runner, error) { return builtins.MCPClientFactoryFor("github_search")(cfg) },
+			name: "per-name factory reports its block name",
+			build: func() (runner.Runner, error) {
+				return builtins.MCPClientFactoryForWithCredentials("github_search", nil, nil)(cfg)
+			},
 			wantName: "github_search",
 		},
 		{
 			name:     "built-in factory reports mcp_client",
-			build:    func() (runner.Runner, error) { return builtins.MCPClientFactory()(cfg) },
+			build:    func() (runner.Runner, error) { return builtins.MCPClientFactoryWithCredentials(nil, nil)(cfg) },
 			wantName: builtins.MCPClientName,
 		},
 		{
 			name:     "direct constructor reports mcp_client",
-			build:    func() (runner.Runner, error) { return builtins.NewMCPClient(cfg) },
+			build:    func() (runner.Runner, error) { return builtins.NewMCPClient(cfg, nil, nil) },
 			wantName: builtins.MCPClientName,
 		},
 	}
@@ -138,7 +141,7 @@ func TestMCPClientNameFollowsRegistration(t *testing.T) {
 func TestMCPClientFactoryForPropagatesConfigErrors(t *testing.T) {
 	t.Parallel()
 
-	_, err := builtins.MCPClientFactoryFor("github_search")(map[string]any{
+	_, err := builtins.MCPClientFactoryForWithCredentials("github_search", nil, nil)(map[string]any{
 		serverURLKey: exampleMCP,
 		commandKey:   []any{stubCommand},
 		toolKey:      echoTool,
@@ -237,7 +240,7 @@ func TestMCPClientUnreachableServerIsTransient(t *testing.T) {
 	// and it needs no port that has to stay closed.
 	cfg := map[string]any{serverURLKey: nettest.BaseURL, toolKey: echoTool}
 
-	client, err := builtins.NewMCPClientOver(cfg, nil, nettest.Unreachable(errNoRoute))
+	client, err := builtins.NewMCPClient(cfg, nil, nettest.Unreachable(errNoRoute))
 	if err != nil {
 		t.Fatalf("new mcp client: %v", err)
 	}
@@ -252,6 +255,49 @@ func TestMCPClientUnreachableServerIsTransient(t *testing.T) {
 	if classified.Class != runner.ClassTransient {
 		t.Fatalf("class = %v, want transient", classified.Class)
 	}
+}
+
+// TestMCPClientDescribePastItsOwnLimitIsATransientTimeout covers a server that
+// never answers the schema fetch. That fetch runs under the runner's own limit,
+// not a caller's, so the runner names the ending and the description says the
+// call timed out. The bubble's clock waits out the limit without real time.
+func TestMCPClientDescribePastItsOwnLimitIsATransientTimeout(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		cfg := map[string]any{serverURLKey: nettest.BaseURL, toolKey: echoTool}
+
+		client, err := builtins.NewMCPClient(cfg, nil, nettest.Transport(stallUntilStopped(nil)))
+		if err != nil {
+			t.Fatalf("new mcp client: %v", err)
+		}
+
+		want := "remote MCP tool (schema fetch failed: call mcp_client timed out)"
+		if got := client.Describe().Description; got != want {
+			t.Fatalf("description = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestMCPClientLeavesACallItsCallerEndedUnclassified covers a tool call whose
+// context the caller already ended. It shares the connect path the schema fetch
+// uses, and comes back unclassified with the context's error kept.
+func TestMCPClientLeavesACallItsCallerEndedUnclassified(t *testing.T) {
+	t.Parallel()
+
+	cfg := map[string]any{serverURLKey: nettest.BaseURL, toolKey: echoTool}
+
+	client, err := builtins.NewMCPClient(cfg, nil, nettest.Unreachable(errNoRoute))
+	if err != nil {
+		t.Fatalf("new mcp client: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = client.Execute(ctx, mcpTask(map[string]any{textKey: echoInput}))
+
+	requireCallerStop(t, err, context.Canceled)
 }
 
 func TestMCPClientValidate(t *testing.T) {
@@ -273,7 +319,7 @@ func TestMCPClientValidate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			client, err := builtins.NewMCPClient(tt.cfg)
+			client, err := builtins.NewMCPClient(tt.cfg, nil, nil)
 			if err != nil {
 				t.Fatalf("new mcp client: %v", err)
 			}
@@ -294,7 +340,7 @@ func TestMCPClientRejectsConflictingEndpoints(t *testing.T) {
 		serverURLKey: exampleMCP,
 		commandKey:   []any{stubCommand},
 		toolKey:      echoTool,
-	})
+	}, nil, nil)
 	if err == nil {
 		t.Fatal("config with both server_url and command built")
 	}
@@ -310,7 +356,7 @@ func TestMCPClientRejectsNonBoolAllowPrivateTargets(t *testing.T) {
 		serverURLKey:    exampleMCP,
 		toolKey:         echoTool,
 		allowPrivateKey: "yes",
-	})
+	}, nil, nil)
 	if !errors.Is(err, builtins.ErrConfigValue) {
 		t.Fatalf("error = %v, want ErrConfigValue", err)
 	}
@@ -343,7 +389,7 @@ func TestMCPClientCredentialSendsBearer(t *testing.T) {
 	server := newMCPServerCapturingAuth(t, bearerPrefix+credToken)
 	lookup := &fakeTokenLookup{tokens: map[string]string{credName: credToken}}
 
-	client, err := builtins.NewMCPClientOver(map[string]any{
+	client, err := builtins.NewMCPClient(map[string]any{
 		serverURLKey:  server.URL,
 		toolKey:       echoTool,
 		credentialKey: credName,
@@ -374,11 +420,11 @@ func TestMCPClientStdioWithCredentialRejected(t *testing.T) {
 
 	lookup := &fakeTokenLookup{tokens: map[string]string{credName: credToken}}
 
-	_, err := builtins.NewMCPClientWithCredentials(map[string]any{
+	_, err := builtins.NewMCPClient(map[string]any{
 		commandKey:    []any{stubCommand},
 		toolKey:       echoTool,
 		credentialKey: credName,
-	}, lookup)
+	}, lookup, nil)
 	if !errors.Is(err, builtins.ErrConfigValue) {
 		t.Fatalf("error = %v, want ErrConfigValue", err)
 	}

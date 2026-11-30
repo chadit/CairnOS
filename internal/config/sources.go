@@ -13,7 +13,7 @@ import (
 )
 
 // Source TOML keys. The parser matches against these and rejects anything else,
-// so a typo'd key fails Load rather than leaving a checkout pointing at a ref or
+// so a typo'd key fails LoadWith rather than leaving a checkout pointing at a ref or
 // a path the operator never wrote, the same trap [credential.<name>] blocks use.
 const (
 	sourceKeyRepo       = "repo"

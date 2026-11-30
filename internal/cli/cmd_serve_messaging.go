@@ -35,14 +35,6 @@ type MessageSenderAdapter struct {
 	logger   *slog.Logger
 }
 
-// sendRefusal builds the permanent error Send returns for a message that
-// cannot go out as addressed. It returns the concrete type on purpose: a
-// constructor never returns nil, so the typed-nil interface trap cannot apply,
-// and a caller holding the result keeps Code and Class without a type assertion.
-func sendRefusal(code, format string, args ...any) *runner.Error {
-	return runner.NewError(runner.ClassPermanent, code, fmt.Sprintf(format, args...))
-}
-
 // NewMessageSender builds serve's send adapter. It is exported so a test drives
 // the message runner through the same error translation serve applies.
 func NewMessageSender(registry *messaging.Registry, logger *slog.Logger) *MessageSenderAdapter {
@@ -53,27 +45,31 @@ func NewMessageSender(registry *messaging.Registry, logger *slog.Logger) *Messag
 // failures are permanent: a retry sends the same unknown identity to the same
 // unparseable target, so the engine should fail the action rather than queue it
 // again.
-func (s *MessageSenderAdapter) Send(ctx context.Context, identity, recipient, text, thread string) (string, error) {
-	sender, known := s.registry.Get(identity)
+func (s *MessageSenderAdapter) Send(ctx context.Context, msg builtins.OutgoingMessage) (string, error) {
+	sender, known := s.registry.Get(msg.Identity)
 	if !known {
-		return "", sendRefusal("message.identity_not_found", "no messaging identity named %q is configured", identity)
+		return "", &runner.Error{
+			Class:   runner.ClassPermanent,
+			Code:    "message.identity_not_found",
+			Message: fmt.Sprintf("no messaging identity named %q is configured", msg.Identity),
+		}
 	}
 
-	target, err := messaging.ParseTarget(recipient)
+	target, err := messaging.ParseTarget(msg.To)
 	if err != nil {
-		return "", runner.Wrapf(err, runner.ClassPermanent, "message.bad_target", "%v", err)
+		return "", &runner.Error{Class: runner.ClassPermanent, Code: "message.bad_target", Message: err.Error(), Cause: err}
 	}
 
-	ref, err := sender.Send(ctx, target, text, thread)
+	ref, err := sender.Send(ctx, target, msg.Text, msg.Thread)
 	if err != nil {
 		s.logger.WarnContext(ctx, "message runner send failed",
-			"identity", identity, "target", target.String(), "error", err)
+			"identity", msg.Identity, "target", target.String(), "error", err)
 
 		if errors.Is(err, messaging.ErrThreadNotFound) {
 			err = fmt.Errorf("%w: %w", builtins.ErrMessageThreadMissing, err)
 		}
 
-		return "", fmt.Errorf("send as %q to %s: %w", identity, target, err)
+		return "", fmt.Errorf("send as %q to %s: %w", msg.Identity, target, err)
 	}
 
 	return ref.PostID, nil

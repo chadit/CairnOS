@@ -21,6 +21,7 @@ const (
 	hashRepeat      = "hash-repeat"
 	hashBurst       = "hash-burst"
 	hashVerbose     = "hash-verbose"
+	burstRunID      = "burst-run"
 	actionFetch     = "fetch"
 	actionSummarize = "summarize"
 	runnerAnthropic = "anthropic"
@@ -56,40 +57,28 @@ func openStore(t *testing.T) *sqlite.Store {
 	return db
 }
 
-// seedRun stages one succeeded run row.
-func seedRun(t *testing.T, db *sqlite.Store, id, workflowName, hash string, inputs map[string]any, created time.Time) {
+// seedRun stages run as a succeeded CLI-triggered run row.
+func seedRun(t *testing.T, db *sqlite.Store, run *store.Run) {
 	t.Helper()
 
-	err := db.CreateRun(t.Context(), &store.Run{
-		ID:           id,
-		WorkflowName: workflowName,
-		WorkflowHash: hash,
-		Status:       store.RunSucceeded,
-		Inputs:       inputs,
-		Trigger:      triggerCLI,
-		CreatedAt:    created,
-	})
-	if err != nil {
-		t.Fatalf("create run %s: %v", id, err)
+	run.Status = store.RunSucceeded
+	run.Trigger = triggerCLI
+
+	if err := db.CreateRun(t.Context(), run); err != nil {
+		t.Fatalf("create run %s: %v", run.ID, err)
 	}
 }
 
-// seedAction stages one succeeded action row.
-func seedAction(t *testing.T, db *sqlite.Store, runID, action, runnerName string, output any, usage runner.Usage, startedAt time.Time) {
+// seedAction stages action as a succeeded action row that finished one usage
+// latency after it started.
+func seedAction(t *testing.T, db *sqlite.Store, action *store.ActionResult) {
 	t.Helper()
 
-	err := db.UpsertActionResult(t.Context(), &store.ActionResult{
-		RunID:      runID,
-		ActionName: action,
-		Runner:     runnerName,
-		Status:     store.ActionSucceeded,
-		Output:     output,
-		Usage:      usage,
-		StartedAt:  startedAt,
-		FinishedAt: startedAt.Add(usage.Latency),
-	})
-	if err != nil {
-		t.Fatalf("seed action %s/%s: %v", runID, action, err)
+	action.Status = store.ActionSucceeded
+	action.FinishedAt = action.StartedAt.Add(action.Usage.Latency)
+
+	if err := db.UpsertActionResult(t.Context(), action); err != nil {
+		t.Fatalf("seed action %s/%s: %v", action.RunID, action.ActionName, err)
 	}
 }
 
@@ -106,13 +95,33 @@ func seedCachingCorpus(t *testing.T, db *sqlite.Store, runCount int, costPerCall
 		runID := fmt.Sprintf("repeat-run-%d", idx)
 		created := base.Add(time.Duration(idx) * time.Hour)
 
-		seedRun(t, db, runID, repeatWorkflow, hashRepeat, inputs, created)
-		seedAction(t, db, runID, actionFetch, runnerAnthropic, sameOutput, runner.Usage{
-			InputTokens:  120,
-			OutputTokens: 40,
-			CostUSD:      costPerCall,
-			Latency:      time.Second,
-		}, created.Add(time.Second))
+		seedRun(t, db, &store.Run{
+			ID: runID, WorkflowName: repeatWorkflow, WorkflowHash: hashRepeat, Inputs: inputs, CreatedAt: created,
+		})
+		seedAction(t, db, &store.ActionResult{
+			RunID: runID, ActionName: actionFetch, Runner: runnerAnthropic, Output: sameOutput,
+			Usage: runner.Usage{
+				InputTokens:  120,
+				OutputTokens: 40,
+				CostUSD:      costPerCall,
+				Latency:      time.Second,
+			},
+			StartedAt: created.Add(time.Second),
+		})
+	}
+}
+
+// TestNewLeavesTheCallersConfigAlone proves the defaults land in the engine's
+// own copy: a zero config stays zero in the caller's struct.
+func TestNewLeavesTheCallersConfigAlone(t *testing.T) {
+	t.Parallel()
+
+	var cfg tuning.Config
+
+	tuning.New(nil, &cfg)
+
+	if cfg.MinSavingsUSD != 0 || cfg.Comparator != nil {
+		t.Errorf("caller's config after New = %+v, want it left zero", cfg)
 	}
 }
 
@@ -122,7 +131,7 @@ func TestCachingDetectorFires(t *testing.T) {
 	db := openStore(t)
 	seedCachingCorpus(t, db, 4, 0.10)
 
-	engine := tuning.New(db, tuning.DefaultConfig())
+	engine := tuning.New(db, new(tuning.DefaultConfig()))
 
 	suggestions, err := engine.Scan(t.Context())
 	if err != nil {
@@ -182,14 +191,20 @@ func TestCachingDetectorRequiresIdenticalOutputs(t *testing.T) {
 		runID := fmt.Sprintf("vary-run-%d", idx)
 		created := base.Add(time.Duration(idx) * time.Hour)
 
-		seedRun(t, db, runID, repeatWorkflow, hashRepeat, inputs, created)
-		seedAction(t, db, runID, actionFetch, runnerAnthropic, fmt.Sprintf("answer %d", idx), runner.Usage{
-			CostUSD: 0.10,
-			Latency: time.Second,
-		}, created.Add(time.Second))
+		seedRun(t, db, &store.Run{
+			ID: runID, WorkflowName: repeatWorkflow, WorkflowHash: hashRepeat, Inputs: inputs, CreatedAt: created,
+		})
+		seedAction(t, db, &store.ActionResult{
+			RunID: runID, ActionName: actionFetch, Runner: runnerAnthropic, Output: fmt.Sprintf("answer %d", idx),
+			Usage: runner.Usage{
+				CostUSD: 0.10,
+				Latency: time.Second,
+			},
+			StartedAt: created.Add(time.Second),
+		})
 	}
 
-	engine := tuning.New(db, tuning.DefaultConfig())
+	engine := tuning.New(db, new(tuning.DefaultConfig()))
 
 	suggestions, err := engine.Scan(t.Context())
 	if err != nil {
@@ -207,17 +222,21 @@ func TestBatchingDetectorFires(t *testing.T) {
 	db := openStore(t)
 
 	created := time.Date(2026, 6, 2, 8, 0, 0, 0, time.UTC)
-	seedRun(t, db, "burst-run", burstWorkflow, hashBurst, nil, created)
+	seedRun(t, db, &store.Run{ID: burstRunID, WorkflowName: burstWorkflow, WorkflowHash: hashBurst, CreatedAt: created})
 
 	for idx := range 6 {
-		seedAction(t, db, "burst-run", fmt.Sprintf("call-%d", idx), runnerOpenAI,
-			fmt.Sprintf("chunk %d", idx), runner.Usage{
+		seedAction(t, db, &store.ActionResult{
+			RunID: burstRunID, ActionName: fmt.Sprintf("call-%d", idx), Runner: runnerOpenAI,
+			Output: fmt.Sprintf("chunk %d", idx),
+			Usage: runner.Usage{
 				CostUSD: 0.02,
 				Latency: 200 * time.Millisecond,
-			}, created.Add(time.Duration(idx)*5*time.Second))
+			},
+			StartedAt: created.Add(time.Duration(idx) * 5 * time.Second),
+		})
 	}
 
-	engine := tuning.New(db, tuning.DefaultConfig())
+	engine := tuning.New(db, new(tuning.DefaultConfig()))
 
 	suggestions, err := engine.Scan(t.Context())
 	if err != nil {
@@ -274,14 +293,18 @@ func seedParamCorpus(t *testing.T, db *sqlite.Store, runCount int) {
 		runID := fmt.Sprintf("verbose-run-%d", idx)
 		created := base.Add(time.Duration(idx) * time.Hour)
 
-		seedRun(t, db, runID, verboseWorkflow, hashVerbose, nil, created)
-		seedAction(t, db, runID, actionSummarize, runnerAnthropic,
-			fmt.Sprintf("summary %d", idx), runner.Usage{
+		seedRun(t, db, &store.Run{ID: runID, WorkflowName: verboseWorkflow, WorkflowHash: hashVerbose, CreatedAt: created})
+		seedAction(t, db, &store.ActionResult{
+			RunID: runID, ActionName: actionSummarize, Runner: runnerAnthropic,
+			Output: fmt.Sprintf("summary %d", idx),
+			Usage: runner.Usage{
 				InputTokens:  200,
 				OutputTokens: 50,
 				CostUSD:      0.05,
 				Latency:      time.Second,
-			}, created.Add(time.Second))
+			},
+			StartedAt: created.Add(time.Second),
+		})
 	}
 }
 
@@ -296,7 +319,7 @@ func TestParamTuningDetectorFires(t *testing.T) {
 		runnerAnthropic: {keyMaxTokens: int64(4096)},
 	}
 
-	engine := tuning.New(db, cfg)
+	engine := tuning.New(db, &cfg)
 
 	suggestions, err := engine.Scan(t.Context())
 	if err != nil {
@@ -357,7 +380,7 @@ func TestParamTuningRespectsRatioGate(t *testing.T) {
 		runnerAnthropic: {keyMaxTokens: int64(150)},
 	}
 
-	engine := tuning.New(db, cfg)
+	engine := tuning.New(db, &cfg)
 
 	suggestions, err := engine.Scan(t.Context())
 	if err != nil {
@@ -416,7 +439,7 @@ func TestSavingsFloorSuppression(t *testing.T) {
 				cfg.MinSavingsUSD = tt.floor
 			}
 
-			engine := tuning.New(db, cfg)
+			engine := tuning.New(db, &cfg)
 
 			suggestions, err := engine.Scan(t.Context())
 			if err != nil {
@@ -440,7 +463,7 @@ func TestScanSinceWindow(t *testing.T) {
 	// Every seeded run was created in June 2026; a later cutoff hides them.
 	cfg.Since = time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
 
-	engine := tuning.New(db, cfg)
+	engine := tuning.New(db, &cfg)
 
 	suggestions, err := engine.Scan(t.Context())
 	if err != nil {

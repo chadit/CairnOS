@@ -174,11 +174,28 @@ func protoError(cerr *cairnerr.Error) *cairnosv1.Error {
 	return out
 }
 
+// grpcStatusError is a canonical failure in its gRPC shape. status.FromError
+// asks for GRPCStatus before anything else, so the code and details reach the
+// client as built. Error leaves out the "rpc error: code = ..." framing, so a
+// caller's fmt.Errorf prefix reaches the wire as "<operation>: <message>".
+type grpcStatusError struct {
+	status *status.Status
+}
+
+// Error returns the status message alone.
+func (e *grpcStatusError) Error() string {
+	return e.status.Message()
+}
+
+// GRPCStatus hands status.FromError, status.Code, and status.Convert the
+// status as built.
+func (e *grpcStatusError) GRPCStatus() *status.Status {
+	return e.status
+}
+
 // errorStatus builds the gRPC error for one canonical failure, carrying the
 // full structured error in the status details so gRPC and HTTP clients see the
 // same code.
-//
-//nolint:wrapcheck // status errors are the gRPC transport contract; wrapping them adds nothing for handlers that all funnel through here
 func errorStatus(grpcCode codes.Code, cerr *cairnerr.Error) error {
 	base := status.New(grpcCode, cerr.Message)
 
@@ -186,15 +203,17 @@ func errorStatus(grpcCode codes.Code, cerr *cairnerr.Error) error {
 	if err != nil {
 		// The detail failed to marshal; the bare status still carries the
 		// right gRPC code and message.
-		return base.Err()
+		return &grpcStatusError{status: base}
 	}
 
-	return detailed.Err()
+	return &grpcStatusError{status: detailed}
 }
 
-// canonicalStatus classifies any error into the canonical gRPC shape:
+// CanonicalStatus classifies any error into the canonical gRPC shape:
 // cairnerr values map through the code table, everything else is INTERNAL.
-func canonicalStatus(err error) error {
+// The A2A and messaging adapters funnel their errors through it so their
+// clients see the same codes a native API client does.
+func CanonicalStatus(err error) error {
 	if list, isList := errors.AsType[cairnerr.Errors](err); isList && len(list) > 0 {
 		return errorStatus(grpcCodeFor(list[0].Code), aggregateError(list))
 	}

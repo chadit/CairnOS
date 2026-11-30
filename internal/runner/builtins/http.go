@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -75,31 +76,25 @@ type HTTP struct {
 	credential string
 }
 
-// NewHTTP builds the runner over an injected HTTP client so tests can point it
-// at httptest servers. It is the no-credential path: a credential config key
-// has no lookup to resolve against and fails the build.
-func NewHTTP(cfg map[string]any, client *http.Client) (*HTTP, error) {
-	return NewHTTPWithCredentials(cfg, client, nil)
-}
-
-// NewHTTPWithCredentials builds the runner over an injected client and an
-// optional credential lookup. When the config sets a credential key, lookup
-// must know it (Has) or construction fails, so an unknown or unwired credential
-// surfaces at build time rather than on the first request.
+// NewHTTPWithCredentials builds the runner over an injected client, so tests can
+// point it at httptest servers, and an optional credential lookup. When the
+// config sets a credential key, lookup must know it (Has) or construction
+// fails, so an unknown or unwired credential, a nil lookup included, surfaces
+// at build time rather than on the first request.
 func NewHTTPWithCredentials(cfg map[string]any, client *http.Client, lookup TokenLookup) (*HTTP, error) {
 	baseURL, err := configValue(cfg, cfgKeyBaseURL, "")
 	if err != nil {
-		return nil, &configError{runner: HTTPName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, HTTPName, err)
 	}
 
 	headers, err := configStringMap(cfg, cfgKeyDefaultHeaders)
 	if err != nil {
-		return nil, &configError{runner: HTTPName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, HTTPName, err)
 	}
 
 	credential, err := requireCredential(cfg, lookup)
 	if err != nil {
-		return nil, &configError{runner: HTTPName, err: err}
+		return nil, fmt.Errorf(configFailureFormat, HTTPName, err)
 	}
 
 	return &HTTP{
@@ -111,28 +106,21 @@ func NewHTTPWithCredentials(cfg map[string]any, client *http.Client, lookup Toke
 	}, nil
 }
 
-// HTTPFactory adapts the runner to the registry contract with no credential
-// lookup, so a credential key fails the build. It is HTTPFactoryWithCredentials
-// with a nil lookup.
-func HTTPFactory() runner.Factory {
-	return HTTPFactoryWithCredentials(nil)
-}
-
 // HTTPFactoryWithCredentials returns a registry factory that wires lookup into
 // each built HTTP runner, so a [runner.<name>] block with a credential key
 // sends Authorization: Bearer. allow_private_targets opts out of the shared
 // egress IP guard for operators that call internal endpoints on purpose. A nil
-// lookup keeps the runner exactly as the bare factory.
+// lookup makes a credential key fail the build.
 func HTTPFactoryWithCredentials(lookup TokenLookup) runner.Factory {
 	return func(cfg map[string]any) (runner.Runner, error) {
 		timeout, has, err := configInt(cfg, cfgKeyTimeout)
 		if err != nil {
-			return nil, &configError{runner: HTTPName, err: err}
+			return nil, fmt.Errorf(configFailureFormat, HTTPName, err)
 		}
 
 		allowPrivate, err := configValue(cfg, cfgKeyAllowPrivateTargets, false)
 		if err != nil {
-			return nil, &configError{runner: HTTPName, err: err}
+			return nil, fmt.Errorf(configFailureFormat, HTTPName, err)
 		}
 
 		clientTimeout := defaultHTTPTimeout
@@ -180,7 +168,7 @@ func validateMethod(task *runner.Task) error {
 		return nil
 	}
 
-	if !task.Resolved && containsRefDelimiter(method) {
+	if !task.Resolved && strings.Contains(method, refOpen) {
 		return nil
 	}
 
@@ -218,17 +206,21 @@ func (h *HTTP) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxCapturedOutput))
 	if err != nil {
-		return runner.Result{}, &runner.Error{
-			Class: runner.ClassTransient, Code: HTTPName + codeSuffixRead,
-			Message: "read response: " + err.Error(), Cause: err,
-		}
+		return runner.Result{}, classifyBodyRead(ctx, HTTPName, err)
 	}
 
 	if err := classifyAPIStatusOnly(response); err != nil {
 		return runner.Result{}, err
 	}
 
-	return buildResult(task, response, body, start)
+	result, shapeErr := buildResult(task, response, body)
+	if shapeErr != nil {
+		return runner.Result{}, shapeErr
+	}
+
+	result.Usage = runner.Usage{Latency: time.Since(start)}
+
+	return result, nil
 }
 
 // validateTarget enforces that a request has somewhere to go: a url param, or
@@ -238,7 +230,7 @@ func (h *HTTP) validateTarget(task *runner.Task) error {
 	target, _ := task.Params[paramURL].(string)
 	path, _ := task.Params[paramPath].(string)
 
-	if !task.Resolved && (containsRefDelimiter(target) || containsRefDelimiter(path)) {
+	if !task.Resolved && (strings.Contains(target, refOpen) || strings.Contains(path, refOpen)) {
 		return nil
 	}
 
@@ -250,7 +242,7 @@ func (h *HTTP) validateTarget(task *runner.Task) error {
 		return nil
 	}
 
-	return taskError(runner.ClassPermanent, HTTPName+".missing_url",
+	return permanentError(HTTPName+".missing_url",
 		"set url in params, or path with base_url in config")
 }
 
@@ -351,7 +343,7 @@ func (h *HTTP) resolveURL(task *runner.Task) (string, error) {
 // buildResult shapes a 2xx response onto the documented Output map: status,
 // body (parsed when the json param is set or the response is JSON, a string
 // otherwise), and headers.
-func buildResult(task *runner.Task, response *http.Response, body []byte, start time.Time) (runner.Result, error) {
+func buildResult(task *runner.Task, response *http.Response, body []byte) (runner.Result, error) {
 	parsed, err := parseBody(task, response, body)
 	if err != nil {
 		return runner.Result{}, err
@@ -363,8 +355,7 @@ func buildResult(task *runner.Task, response *http.Response, body []byte, start 
 			outputBody:    parsed,
 			outputHeaders: flattenHeaders(response.Header),
 		},
-		Usage: runner.Usage{Latency: time.Since(start)},
-		Meta:  map[string]string{metaStatusCode: strconv.Itoa(response.StatusCode)},
+		Meta: map[string]string{metaStatusCode: strconv.Itoa(response.StatusCode)},
 	}, nil
 }
 
@@ -445,7 +436,7 @@ func applyHeaders(request *http.Request, value any) error {
 	for key, raw := range headers {
 		text, isString := raw.(string)
 		if !isString {
-			return taskError(runner.ClassPermanent, HTTPName+".bad_headers",
+			return permanentError(HTTPName+".bad_headers",
 				"header %s must be a string", key)
 		}
 
@@ -473,7 +464,7 @@ func queryValues(value any) (url.Values, error) {
 	for key, raw := range query {
 		text, isString := raw.(string)
 		if !isString {
-			return nil, taskError(runner.ClassPermanent, HTTPName+".bad_query",
+			return nil, permanentError(HTTPName+".bad_query",
 				"query %s must be a string", key)
 		}
 

@@ -80,7 +80,7 @@ func TestTransformLeaksNoRawContent(t *testing.T) {
 		t.Fatalf("new transformer: %v", err)
 	}
 
-	tip, ok := transformer.Transform(realisticSuggestion())
+	tip, ok := transformer.Transform(new(realisticSuggestion()))
 	if !ok {
 		t.Fatal("transform refused a shareable param-tuning suggestion")
 	}
@@ -124,7 +124,7 @@ func TestTransformEmitsOnlyAllowlistedFields(t *testing.T) {
 		t.Fatalf("new transformer: %v", err)
 	}
 
-	tip, ok := transformer.Transform(realisticSuggestion())
+	tip, ok := transformer.Transform(new(realisticSuggestion()))
 	if !ok {
 		t.Fatal("transform refused a shareable suggestion")
 	}
@@ -173,7 +173,7 @@ func TestTransformBucketsCoarsely(t *testing.T) {
 		},
 	}
 
-	tip, ok := transformer.Transform(suggestion)
+	tip, ok := transformer.Transform(&suggestion)
 	if !ok {
 		t.Fatal("transform refused a caching suggestion")
 	}
@@ -200,7 +200,7 @@ func TestTransformRefusesPromptRefactor(t *testing.T) {
 		Proposed: map[string]any{proposedPrompt: rawPromptText},
 	}
 
-	if _, ok := transformer.Transform(suggestion); ok {
+	if _, ok := transformer.Transform(&suggestion); ok {
 		t.Error("transform accepted a prompt_refactor suggestion; the allowlist must refuse it")
 	}
 }
@@ -222,7 +222,7 @@ func TestTransformRefusesMissingRunner(t *testing.T) {
 		EstSavings: store.Savings{CostUSDPerRun: 0.5},
 	}
 
-	if _, ok := transformer.Transform(suggestion); ok {
+	if _, ok := transformer.Transform(&suggestion); ok {
 		t.Error("transform accepted a suggestion with no runner name")
 	}
 }
@@ -243,7 +243,7 @@ func TestTransformMapsUnknownRunnerToOther(t *testing.T) {
 		EstSavings: store.Savings{CostUSDPerRun: 0.5},
 	}
 
-	tip, ok := transformer.Transform(suggestion)
+	tip, ok := transformer.Transform(&suggestion)
 	if !ok {
 		t.Fatal("transform refused a batching suggestion")
 	}

@@ -8,10 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/chadit/CairnOS/internal/api"
-	"github.com/chadit/CairnOS/internal/config"
-	"github.com/chadit/CairnOS/internal/memory"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
@@ -56,19 +55,19 @@ func (a *App) cmdRunsList(ctx context.Context, args []string) int {
 	workflowFlag := flags.String("workflow", "", "only runs of this workflow")
 	statusFlag := flags.String("status", "", "only runs in this status (pending|running|succeeded|failed|canceled|held)")
 	limitFlag := flags.Int("limit", defaultListLimit, "maximum rows")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "runs list", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: "runs list", dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	runs, err := db.ListRuns(ctx, store.ListFilter{
+	runs, err := db.reader.ListRuns(ctx, store.ListFilter{
 		WorkflowName: *workflowFlag,
 		Status:       store.RunStatus(*statusFlag),
 		Limit:        *limitFlag,
@@ -79,7 +78,7 @@ func (a *App) cmdRunsList(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ID\tWORKFLOW\tSTATUS\tTRIGGER\tCREATED\tFINISHED\n")
 
@@ -98,7 +97,7 @@ func (a *App) cmdRunsShow(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("runs show", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	runID, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -111,20 +110,20 @@ func (a *App) cmdRunsShow(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	db, _, code, proceed := openAt(ctx, a, "runs show", *dirFlag, runStoreBackends())
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: "runs show", dir: *dirFlag}, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	run, err := db.GetRun(ctx, runID)
+	run, err := db.reader.GetRun(ctx, runID)
 	if err != nil {
 		a.printErrf("runs show: %v\n", err)
 
 		return ExitFailure
 	}
 
-	results, err := db.ListActionResults(ctx, runID)
+	results, err := db.reader.ListActionResults(ctx, runID)
 	if err != nil {
 		a.printErrf("runs show: %v\n", err)
 
@@ -148,7 +147,7 @@ func (a *App) cmdRunsReplay(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	forceFlag := flags.Bool("force", false, "replay even when the workflow file changed since the run")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	runID, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -168,64 +167,82 @@ func (a *App) cmdRunsReplay(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, "runs replay", *dirFlag, runStoreBackends())
+	cmd := storeCommand{label: "runs replay", dir: *dirFlag}
+
+	db, cfg, code, proceed := openAt(ctx, a, cmd, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	prior, results, flow, ok := a.loadReplaySources(ctx, db, dir, runID, *forceFlag)
+	sources, ok := a.loadReplaySources(ctx, db.reader, dir, replayRequest{runID: runID, force: *forceFlag})
 	if !ok {
 		return ExitFailure
 	}
 
-	mem, _, code, proceed := openAt(ctx, a, "runs replay", *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, cmd, memoryBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(mem)
 
-	return a.executeReplay(ctx, &cfg, db, mem, prior, results, flow, filepath.Join(dir, workflowsDirName))
+	env := localEngine{cfg: &cfg, db: db, mem: mem, workflowsDir: filepath.Join(dir, workflowsDirName)}
+
+	return a.executeReplay(ctx, env, sources)
 }
 
-// loadReplaySources gathers everything a replay needs from the store and the
-// workflows directory: the prior run, its action results, and the current
-// workflow. It enforces the hash guard (unless force) and prints the retention
-// preflight warnings, returning ok=false with the failure already reported.
-func (a *App) loadReplaySources(ctx context.Context, db store.Store, dir, runID string, force bool) (*store.Run, []*store.ActionResult, *workflow.Workflow, bool) {
-	prior, err := db.GetRun(ctx, runID)
+// replayRequest is one replay invocation: the run to replay, and whether
+// --force lets it replay a workflow file that changed since the run.
+type replayRequest struct {
+	runID string
+	force bool
+}
+
+// replaySources is everything a replay needs from the store and the workflows
+// directory: the prior run, its action results, and the current workflow.
+type replaySources struct {
+	prior   *store.Run
+	flow    *workflow.Workflow
+	results []*store.ActionResult
+}
+
+// loadReplaySources gathers the replay's sources. It enforces the hash guard
+// (unless forced) and prints the retention preflight warnings, returning
+// ok=false with the failure already reported.
+func (a *App) loadReplaySources(ctx context.Context, db store.RunReader, dir string, req replayRequest) (*replaySources, bool) {
+	prior, err := db.GetRun(ctx, req.runID)
 	if err != nil {
 		a.printErrf("runs replay: %v\n", err)
 
-		return nil, nil, nil, false
+		return nil, false
 	}
 
-	results, err := db.ListActionResults(ctx, runID)
+	results, err := db.ListActionResults(ctx, req.runID)
 	if err != nil {
 		a.printErrf("runs replay: %v\n", err)
 
-		return nil, nil, nil, false
+		return nil, false
 	}
 
 	flow, err := api.NewWorkflowResolver(filepath.Join(dir, workflowsDirName), a.logger).Resolve(prior.WorkflowName)
 	if err != nil {
 		a.printErrf("runs replay: %v\n", err)
 
-		return nil, nil, nil, false
+		return nil, false
 	}
 
-	if !force && flow.Hash != prior.WorkflowHash {
+	if !req.force && flow.Hash != prior.WorkflowHash {
 		a.printErrf("runs replay: workflow %q changed since run %s (stored hash %s, current %s); rerun with --force to replay anyway\n",
-			prior.WorkflowName, runID, prior.WorkflowHash, flow.Hash)
+			prior.WorkflowName, req.runID, prior.WorkflowHash, flow.Hash)
 
-		return nil, nil, nil, false
+		return nil, false
 	}
 
 	for _, warning := range replayRetentionWarnings(flow, results) {
 		a.printErrf("runs replay: warning: %s\n", warning)
 	}
 
-	return prior, results, flow, true
+	return &replaySources{prior: prior, results: results, flow: flow}, true
 }
 
 // replayRetentionWarnings flags upstream outputs a replay will need but that
@@ -290,11 +307,10 @@ func outputTruncated(prior *store.ActionResult) bool {
 // approveRequest bundles one approve invocation's decision so executeApprove
 // keeps a small signature.
 type approveRequest struct {
-	runID        string
-	actionName   string // empty means resolve the single pending gate
-	comment      string
-	workflowsDir string
-	deny         bool
+	runID      string
+	actionName string // empty means resolve the single pending gate
+	comment    string
+	deny       bool
 }
 
 // cmdRunsApprove decides one human-approval gate and resumes the parked run.
@@ -307,7 +323,7 @@ func (a *App) cmdRunsApprove(ctx context.Context, args []string) int {
 
 	denyFlag := flags.Bool("deny", false, "deny the approval instead of approving it")
 	commentFlag := flags.String("comment", "", "optional decision note recorded on the gate")
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	positionals, code, proceed := parseThreePositionals(flags, args)
 	if !proceed {
@@ -325,13 +341,15 @@ func (a *App) cmdRunsApprove(ctx context.Context, args []string) int {
 		req.actionName = positionals[1]
 	}
 
-	db, cfg, code, proceed := openAt(ctx, a, approveLabel, *dirFlag, runStoreBackends())
+	cmd := storeCommand{label: approveLabel, dir: *dirFlag}
+
+	db, cfg, code, proceed := openAt(ctx, a, cmd, runStoreBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(db)
 
-	mem, _, code, proceed := openAt(ctx, a, approveLabel, *dirFlag, memoryBackends())
+	mem, _, code, proceed := openAt(ctx, a, cmd, memoryBackends())
 	if !proceed {
 		return code
 	}
@@ -344,9 +362,9 @@ func (a *App) cmdRunsApprove(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	req.workflowsDir = filepath.Join(dir, workflowsDirName)
+	env := localEngine{cfg: &cfg, db: db, mem: mem, workflowsDir: filepath.Join(dir, workflowsDirName)}
 
-	return a.executeApprove(ctx, &cfg, db, mem, req)
+	return a.executeApprove(ctx, env, req)
 }
 
 // executeApprove records the decision, then resumes the run so the loop drives
@@ -354,8 +372,10 @@ func (a *App) cmdRunsApprove(ctx context.Context, args []string) int {
 // with action.approval_denied under normal error handling. A run that is no
 // longer held (a failure or cancel orphaned its gate) is refused before any
 // decision is written, so the terminal run is never resurrected.
-func (a *App) executeApprove(ctx context.Context, cfg *config.Config, db store.Store, mem memory.Store, req approveRequest) int {
-	held, err := db.GetRun(ctx, req.runID)
+func (a *App) executeApprove(ctx context.Context, env localEngine, req approveRequest) int {
+	db := env.db
+
+	held, err := db.reader.GetRun(ctx, req.runID)
 	if err != nil {
 		a.printErrf("%s: %v\n", approveLabel, err)
 
@@ -373,7 +393,7 @@ func (a *App) executeApprove(ctx context.Context, cfg *config.Config, db store.S
 		return ExitFailure
 	}
 
-	actionName, ok := a.resolveApprovalAction(ctx, db, req.runID, req.actionName)
+	actionName, ok := a.resolveApprovalAction(ctx, db.approvals, req.runID, req.actionName)
 	if !ok {
 		return ExitFailure
 	}
@@ -383,7 +403,7 @@ func (a *App) executeApprove(ctx context.Context, cfg *config.Config, db store.S
 		status = store.ApprovalDenied
 	}
 
-	if err := db.DecideApproval(ctx, req.runID, actionName, status, actorCLI, req.comment); err != nil {
+	if err := db.approvals.DecideApproval(ctx, req.runID, actionName, store.Decision{Status: status, Actor: actorCLI, Comment: req.comment}); err != nil {
 		a.printErrf("%s: %v\n", approveLabel, err)
 
 		return ExitFailure
@@ -391,14 +411,14 @@ func (a *App) executeApprove(ctx context.Context, cfg *config.Config, db store.S
 
 	a.printOutf("%s %s on run %s\n", decisionVerb(req.deny), actionName, req.runID)
 
-	return a.resumeApprovedRun(ctx, cfg, db, mem, held, req.workflowsDir)
+	return a.resumeApprovedRun(ctx, env, held)
 }
 
 // resolveApprovalAction picks the gate to decide: the named one, or the single
 // pending gate when the name is omitted. Zero or several pending gates with no
 // name is an error that lists the pending action names, so the operator reruns
 // naming one.
-func (a *App) resolveApprovalAction(ctx context.Context, db store.Store, runID, actionName string) (string, bool) {
+func (a *App) resolveApprovalAction(ctx context.Context, db store.ApprovalStore, runID, actionName string) (string, bool) {
 	if actionName != "" {
 		return actionName, true
 	}
@@ -428,7 +448,9 @@ func (a *App) resolveApprovalAction(ctx context.Context, db store.Store, runID, 
 // resumeApprovedRun resolves the held run's workflow and drives it forward
 // through ResumeRun so the decided approval settles and downstream work runs.
 // The caller has already loaded the run and confirmed it is held.
-func (a *App) resumeApprovedRun(ctx context.Context, cfg *config.Config, db store.Store, mem memory.Store, held *store.Run, workflowsDir string) int {
+func (a *App) resumeApprovedRun(ctx context.Context, env localEngine, held *store.Run) int {
+	db := env.db.reader
+
 	results, err := db.ListActionResults(ctx, held.ID)
 	if err != nil {
 		a.printErrf("%s: %v\n", approveLabel, err)
@@ -436,14 +458,14 @@ func (a *App) resumeApprovedRun(ctx context.Context, cfg *config.Config, db stor
 		return ExitFailure
 	}
 
-	flow, err := api.NewWorkflowResolver(workflowsDir, a.logger).Resolve(held.WorkflowName)
+	flow, err := api.NewWorkflowResolver(env.workflowsDir, a.logger).Resolve(held.WorkflowName)
 	if err != nil {
 		a.printErrf("%s: %v\n", approveLabel, err)
 
 		return ExitFailure
 	}
 
-	eng, cleanup, code, proceed := a.buildEngine(ctx, approveLabel, workflowsDir, cfg, db, mem)
+	eng, _, cleanup, code, proceed := a.buildEngine(ctx, approveLabel, env)
 	if !proceed {
 		return code
 	}

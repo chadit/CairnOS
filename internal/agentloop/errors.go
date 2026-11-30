@@ -1,10 +1,16 @@
 package agentloop
 
-import (
-	"fmt"
+import "errors"
 
-	"github.com/chadit/CairnOS/internal/cairnerr"
-	"github.com/chadit/CairnOS/pkg/runner"
+// Reasons the loop refuses a delegate ask before any child spawns. Their text
+// is the transcript note and step output the driver reads.
+var (
+	// errDelegateNoGoal refuses an ask that names no goal.
+	errDelegateNoGoal = errors.New("delegate requires a non-empty goal")
+
+	// errDelegateNoBudget refuses an ask once the parent's spend has reached
+	// its budget, leaving nothing to hand the child.
+	errDelegateNoBudget = errors.New("no budget headroom remains")
 )
 
 // Canonical agent.* error codes the loop owns.
@@ -26,20 +32,3 @@ const (
 	// never spawn.
 	CodeDelegateBypassed = "agent.delegate_bypassed"
 )
-
-// errf builds a canonical loop error. A local constructor mirrors the
-// engine's: these codes are the loop's own surface, not a foreign failure
-// that needs wrapping context, which keeps wrapcheck satisfied where they
-// return unwrapped.
-func errf(code, format string, args ...any) *cairnerr.Error {
-	return &cairnerr.Error{Code: code, Message: fmt.Sprintf(format, args...)}
-}
-
-// refusal builds the permanent runner error a tool returns when a call cannot
-// proceed as made, the one class every such refusal here carries. It returns
-// the concrete type on purpose: a constructor never returns nil, so the
-// typed-nil interface trap cannot apply, and a caller holding the result keeps
-// Code and Class without a type assertion.
-func refusal(code, message string) *runner.Error {
-	return runner.NewError(runner.ClassPermanent, code, message)
-}

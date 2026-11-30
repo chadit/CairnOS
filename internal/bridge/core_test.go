@@ -17,7 +17,7 @@ func TestCoreNewRebindsAndSessionReplies(t *testing.T) {
 
 	rig := newFixture(t, grantChat())
 
-	rig.handle(t, rig.message(msgGo), rig.message("/new"), rig.message("/session"))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo), rig.messageFrom(testSenderID, "/new"), rig.messageFrom(testSenderID, "/session"))
 
 	bridgetest.WaitFor(t, func() bool { return len(rig.out.Sent()) == 3 })
 
@@ -46,7 +46,7 @@ func TestCoreTurnFoldsEventsIntoOneReply(t *testing.T) {
 
 	rig := newFixture(t, grantChat())
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
 	bridgetest.WaitFor(t, func() bool { return len(rig.out.Sent()) == 1 })
 
@@ -86,7 +86,7 @@ func TestCoreVerboseRelaysToolCall(t *testing.T) {
 			rig := newTunedFixture(t, grantChat(), time.Minute, tt.verbose)
 			rig.chat.ToolOn(msgTool)
 
-			rig.handle(t, rig.message(msgTool))
+			rig.handle(t, rig.messageFrom(testSenderID, msgTool))
 
 			bridgetest.WaitFor(t, func() bool { return len(rig.out.Sent()) == len(tt.want) })
 
@@ -107,13 +107,13 @@ func TestCoreSilentReplyPostsNothing(t *testing.T) {
 	rig := newFixture(t, grantChat())
 	rig.chat.SetReply("  [SILENT]\n")
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
 	bridgetest.WaitFor(t, func() bool { return len(rig.chat.Turns()) == 1 })
 
 	rig.chat.SetReply(bridgetest.ReplyText)
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
 	bridgetest.WaitFor(t, func() bool { return len(rig.out.Sent()) == 1 })
 
@@ -136,7 +136,7 @@ func TestCoreProposalRendersThroughOutbound(t *testing.T) {
 	rig := newFixture(t, grantConfirm())
 	rig.chat.ProposeOn(msgPropose)
 
-	rig.handle(t, rig.message(msgPropose))
+	rig.handle(t, rig.messageFrom(testSenderID, msgPropose))
 
 	bridgetest.WaitFor(t, func() bool { return len(rig.out.Sent()) == 1 })
 
@@ -178,9 +178,9 @@ func TestCoreTypedDecisionResolvesProposal(t *testing.T) {
 			rig := newFixture(t, grantConfirm())
 			rig.chat.ProposeOn(msgPropose)
 
-			rig.handle(t, rig.message(msgPropose), rig.message(tt.verb))
+			rig.handle(t, rig.messageFrom(testSenderID, msgPropose), rig.messageFrom(testSenderID, tt.verb))
 
-			bridgetest.WaitFor(t, func() bool { return rig.confirmCount(tt.outcome) == 1 })
+			bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(testTransport, testIdentity, tt.outcome) == 1 })
 
 			calls := rig.chat.Confirms()
 			if len(calls) != 1 || calls[0].SessionID != bridgetest.FirstSessionID || calls[0].Approve != tt.approve {
@@ -217,25 +217,25 @@ func TestCoreDecisionRefusalsLeaveProposalPending(t *testing.T) {
 			rig.chat.ProposeOn(msgPropose)
 
 			rig.handle(t,
-				rig.message(msgPropose),
+				rig.messageFrom(testSenderID, msgPropose),
 				rig.messageFrom(tt.sender, "approve"),
-				rig.message("deny"),
+				rig.messageFrom(testSenderID, "deny"),
 			)
 
 			// The opener's deny only resolves if the refusal left the proposal
 			// pending, so a single denied confirm is the observable proof it stayed.
-			bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmDenied) == 1 })
+			bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(testTransport, testIdentity, confirmDenied) == 1 })
 
 			calls := rig.chat.Confirms()
 			if len(calls) != 1 || calls[0].Approve {
 				t.Fatalf("confirm calls = %+v, want a single deny (the refusal never ran)", calls)
 			}
 
-			if got := rig.confirmCount(confirmRefused); got != 1 {
+			if got := rig.metrics.ConfirmCount(testTransport, testIdentity, confirmRefused); got != 1 {
 				t.Errorf("refused count = %d, want 1", got)
 			}
 
-			if got := rig.confirmCount(confirmApproved); got != 0 {
+			if got := rig.metrics.ConfirmCount(testTransport, testIdentity, confirmApproved); got != 0 {
 				t.Errorf("approved count = %d, want 0", got)
 			}
 
@@ -261,7 +261,7 @@ func TestCoreStaleDecisionReplies(t *testing.T) {
 		t.Fatalf("ConfirmAction called on a stale decision: %+v", calls)
 	}
 
-	if got := rig.confirmCount(confirmRefused); got != 0 {
+	if got := rig.metrics.ConfirmCount(testTransport, testIdentity, confirmRefused); got != 0 {
 		t.Errorf("refused count = %d, want 0 on a stale decision", got)
 	}
 }
@@ -275,9 +275,9 @@ func TestCoreTransportDecisionResolvesProposal(t *testing.T) {
 	rig := newFixture(t, grantConfirm())
 	rig.chat.ProposeOn(msgPropose)
 
-	rig.handle(t, rig.message(msgPropose), rig.decision(testSenderID, bridgetest.FirstSessionID, true))
+	rig.handle(t, rig.messageFrom(testSenderID, msgPropose), rig.decision(testSenderID, bridgetest.FirstSessionID, true))
 
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmApproved) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(testTransport, testIdentity, confirmApproved) == 1 })
 
 	calls := rig.chat.Confirms()
 	if len(calls) != 1 || !calls[0].Approve {
@@ -297,9 +297,9 @@ func TestCoreProposalExpiresAsDeny(t *testing.T) {
 	rig := newTunedFixture(t, grantConfirm(), 20*time.Millisecond, false)
 	rig.chat.ProposeOn(msgPropose)
 
-	rig.handle(t, rig.message(msgPropose))
+	rig.handle(t, rig.messageFrom(testSenderID, msgPropose))
 
-	bridgetest.WaitFor(t, func() bool { return rig.confirmCount(confirmExpired) == 1 })
+	bridgetest.WaitFor(t, func() bool { return rig.metrics.ConfirmCount(testTransport, testIdentity, confirmExpired) == 1 })
 
 	calls := rig.chat.Confirms()
 	if len(calls) != 1 || calls[0].Approve {
@@ -325,23 +325,23 @@ func TestCoreInboxOverflowDropsNewest(t *testing.T) {
 	rig := newFixture(t, grantChat())
 	rig.chat.GateOn(blockText)
 
-	rig.handle(t, rig.message(blockText))
+	rig.handle(t, rig.messageFrom(testSenderID, blockText))
 
 	// The blocked turn has to be off the inbox and running before the fill starts,
 	// or the fill would be short by one and nothing would overflow.
 	bridgetest.WaitFor(t, func() bool { return len(rig.chat.Turns()) == 1 })
 
 	for range testInboxSize {
-		rig.handle(t, rig.message(msgGo))
+		rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 	}
 
-	if got := rig.updateCount(bridge.OutcomeError); got != 0 {
+	if got := rig.metrics.UpdateCount(testTransport, testIdentity, bridge.OutcomeError); got != 0 {
 		t.Fatalf("dropped %d inbounds while the inbox still had room", got)
 	}
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
-	if got := rig.updateCount(bridge.OutcomeError); got != 1 {
+	if got := rig.metrics.UpdateCount(testTransport, testIdentity, bridge.OutcomeError); got != 1 {
 		t.Errorf("overflow count = %d, want 1", got)
 	}
 
@@ -360,7 +360,7 @@ func TestCoreDrainStopsWorkersAndDropsLater(t *testing.T) {
 
 	rig := newFixture(t, grantChat())
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 	rig.core.Drain()
 
 	if got := rig.out.Texts(); !slices.Equal(got, []string{bridgetest.ReplyText}) {
@@ -369,11 +369,28 @@ func TestCoreDrainStopsWorkersAndDropsLater(t *testing.T) {
 
 	rig.core.Drain()
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 	rig.core.Drain()
 
 	if turns := rig.chat.Turns(); len(turns) != 1 {
 		t.Errorf("ran %d turns, want 1 (the post-drain inbound is dropped)", len(turns))
+	}
+}
+
+// TestCoreCountsTheTurnUnderItsWorkspace proves the turn metric receives the
+// turn's own context: only the context the core scoped to the sender's grant
+// carries that workspace, so a detached context would count it under none.
+func TestCoreCountsTheTurnUnderItsWorkspace(t *testing.T) {
+	t.Parallel()
+
+	rig := newFixture(t, bridge.Grant{Workspace: wsAcme})
+
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
+
+	bridgetest.WaitFor(t, func() bool { return len(rig.metrics.TurnWorkspaces()) == 1 })
+
+	if got := rig.metrics.TurnWorkspaces(); got[0] != wsAcme {
+		t.Errorf("turn counted under workspace %q, want %q", got[0], wsAcme)
 	}
 }
 
@@ -385,7 +402,7 @@ func TestCoreStampsWorkspaceAndTransport(t *testing.T) {
 
 	rig := newFixture(t, bridge.Grant{Workspace: wsAcme})
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
 	bridgetest.WaitFor(t, func() bool { return len(rig.chat.Turns()) == 1 })
 
@@ -411,7 +428,7 @@ func TestCoreSendFailureCountedWithLabels(t *testing.T) {
 	rig := newFixture(t, grantChat())
 	rig.out.FailSends()
 
-	rig.handle(t, rig.message(msgGo))
+	rig.handle(t, rig.messageFrom(testSenderID, msgGo))
 
 	bridgetest.WaitFor(t, func() bool { return len(rig.metrics.SendFailures()) == 1 })
 

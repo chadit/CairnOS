@@ -68,7 +68,7 @@ depends_on     = ["score_jobs"]
 func TestParseAcceptsFullWorkflow(t *testing.T) {
 	t.Parallel()
 
-	flow, err := workflow.Parse([]byte(fullWorkflow))
+	flow, err := workflow.ParseInDir([]byte(fullWorkflow), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestParseAcceptsActionFallback(t *testing.T) {
 
 	const toml = "[workflow]\nname = \"w\"\n[action.work]\nrunner = \"primary\"\nfallback = [\"second\", \"third\"]"
 
-	flow, err := workflow.Parse([]byte(toml))
+	flow, err := workflow.ParseInDir([]byte(toml), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -136,7 +136,7 @@ params = { body = "${{ item }}", tag = "${{ index }}" }
 items = "${{ fetch.output.items }}"
 max_parallel = 2`
 
-	flow, err := workflow.Parse([]byte(toml))
+	flow, err := workflow.ParseInDir([]byte(toml), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -171,7 +171,7 @@ depends_on = ["fetch"]
 email = "${{ fetch.output.email }}"
 mode = "full"`
 
-	flow, err := workflow.Parse([]byte(toml))
+	flow, err := workflow.ParseInDir([]byte(toml), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -199,7 +199,7 @@ error_workflow = "on_sync_failure"
 [action.a]
 runner = "mock"`
 
-	flow, err := workflow.Parse([]byte(toml))
+	flow, err := workflow.ParseInDir([]byte(toml), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -220,7 +220,7 @@ params = { v = "${{ item }}" }
 [action.a.foreach]
 items = ["x", "y"]`
 
-	flow, err := workflow.Parse([]byte(toml))
+	flow, err := workflow.ParseInDir([]byte(toml), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestParseAcceptsBudget(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			flow, err := workflow.Parse([]byte(tt.toml))
+			flow, err := workflow.ParseInDir([]byte(tt.toml), "")
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
@@ -343,7 +343,7 @@ state = "open"
 runner = "mock"
 `
 
-	flow, err := workflow.Parse([]byte(src))
+	flow, err := workflow.ParseInDir([]byte(src), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -364,7 +364,7 @@ runner = "mock"
 func TestParseLeavesPollNilWhenAbsent(t *testing.T) {
 	t.Parallel()
 
-	flow, err := workflow.Parse([]byte("[workflow]\nname = \"w\"\n[action.a]\nrunner = \"mock\""))
+	flow, err := workflow.ParseInDir([]byte("[workflow]\nname = \"w\"\n[action.a]\nrunner = \"mock\""), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -382,7 +382,7 @@ func TestParseAcceptsSecondsSchedule(t *testing.T) {
 
 	const src = "[workflow]\nname = \"w\"\nschedule = \"*/30 * * * * *\"\n[action.a]\nrunner = \"mock\""
 
-	flow, err := workflow.Parse([]byte(src))
+	flow, err := workflow.ParseInDir([]byte(src), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -398,7 +398,7 @@ func TestParseAcceptsSystemHostname(t *testing.T) {
 	const src = "[workflow]\nname = \"w\"\n[action.a]\nrunner = \"mock\"\n" +
 		"params = { key = \"usage:${{ system.hostname }}\" }"
 
-	if _, err := workflow.Parse([]byte(src)); err != nil {
+	if _, err := workflow.ParseInDir([]byte(src), ""); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 
@@ -413,7 +413,7 @@ func TestParseRejectsUnknownSystemValue(t *testing.T) {
 
 	const src = "[workflow]\nname = \"w\"\n[action.a]\nrunner = \"mock\"\nparams = { x = \"${{ system.kernel }}\" }"
 
-	_, err := workflow.Parse([]byte(src))
+	_, err := workflow.ParseInDir([]byte(src), "")
 	if err == nil {
 		t.Fatal("parse succeeded, want system.kernel refused")
 	}
@@ -439,7 +439,7 @@ vpn  = "tun0"
 runner = "mock"
 `
 
-	flow, err := workflow.Parse([]byte(src))
+	flow, err := workflow.ParseInDir([]byte(src), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -460,7 +460,7 @@ runner = "mock"
 func TestParseLeavesRequiresNilWhenAbsent(t *testing.T) {
 	t.Parallel()
 
-	flow, err := workflow.Parse([]byte("[workflow]\nname = \"w\"\n[action.a]\nrunner = \"mock\""))
+	flow, err := workflow.ParseInDir([]byte("[workflow]\nname = \"w\"\n[action.a]\nrunner = \"mock\""), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -493,7 +493,7 @@ func TestParseRejectsBadRequires(t *testing.T) {
 
 			src := "[workflow]\nname = \"w\"\n" + tt.table + "[action.a]\nrunner = \"mock\"\n"
 
-			_, err := workflow.Parse([]byte(src))
+			_, err := workflow.ParseInDir([]byte(src), "")
 			if err == nil {
 				t.Fatalf("parse succeeded, want a %s error", tt.wantCode)
 			}
@@ -508,7 +508,7 @@ func TestParseRejectsBadRequires(t *testing.T) {
 func TestParseLeavesBudgetNilWhenAbsent(t *testing.T) {
 	t.Parallel()
 
-	flow, err := workflow.Parse([]byte("[workflow]\nname = \"w\"\n[action.a]\nrunner = \"mock\""))
+	flow, err := workflow.ParseInDir([]byte("[workflow]\nname = \"w\"\n[action.a]\nrunner = \"mock\""), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -544,7 +544,7 @@ func TestLoadReadsWorkflowFromDisk(t *testing.T) {
 func TestParseLeavesHashEmpty(t *testing.T) {
 	t.Parallel()
 
-	flow, err := workflow.Parse([]byte(fullWorkflow))
+	flow, err := workflow.ParseInDir([]byte(fullWorkflow), "")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -868,7 +868,7 @@ items = "${{ up.output }}"`,
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := workflow.Parse([]byte(tt.toml))
+			_, err := workflow.ParseInDir([]byte(tt.toml), "")
 			if err == nil {
 				t.Fatal("parse succeeded, want validation error")
 			}
@@ -917,7 +917,7 @@ func TestParseApprovalKind(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := workflow.Parse([]byte(tt.toml))
+			_, err := workflow.ParseInDir([]byte(tt.toml), "")
 			if err == nil {
 				t.Fatal("parse succeeded, want validation error")
 			}
@@ -934,7 +934,7 @@ func TestParseApprovalKind(t *testing.T) {
 		"[action.signoff]\nkind = \"approval\"\ndepends_on = [\"draft\"]\n" +
 		"message = \"approve ${{ draft.output.count }} emails?\""
 
-	flow, err := workflow.Parse([]byte(good))
+	flow, err := workflow.ParseInDir([]byte(good), "")
 	if err != nil {
 		t.Fatalf("valid approval workflow rejected: %v", err)
 	}
@@ -956,7 +956,7 @@ func TestParseAccumulatesEveryError(t *testing.T) {
 	bad := "[workflow]\nname = \"Bad\"\n" +
 		"[action.a]\nrunner = \"mock\"\ndepends_on = [\"ghost\"]\nforeach = \"x\""
 
-	_, err := workflow.Parse([]byte(bad))
+	_, err := workflow.ParseInDir([]byte(bad), "")
 	if err == nil {
 		t.Fatal("parse succeeded, want errors")
 	}
@@ -1022,7 +1022,7 @@ func TestParseRejectsBadRetry(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := workflow.Parse([]byte(retryAction(tt.retry)))
+			_, err := workflow.ParseInDir([]byte(retryAction(tt.retry)), "")
 			if err == nil {
 				t.Fatal("parse succeeded, want a retry error")
 			}
@@ -1046,7 +1046,7 @@ func TestParseAcceptsWellFormedRetry(t *testing.T) {
 		"max_attempts = 3\nbase_delay = \"1s\"\nmax_delay = \"30s\"",
 		"max_attempts = 3\nbase_delay = \"30s\"\nmax_delay = \"30s\"",
 	} {
-		flow, err := workflow.Parse([]byte(retryAction(retry)))
+		flow, err := workflow.ParseInDir([]byte(retryAction(retry)), "")
 		if err != nil {
 			t.Fatalf("retry %q rejected: %v", retry, err)
 		}
@@ -1084,7 +1084,7 @@ func TestParseRejectsBadInputAndAgentNumbers(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := workflow.Parse([]byte(tt.toml))
+			_, err := workflow.ParseInDir([]byte(tt.toml), "")
 			if err == nil {
 				t.Fatal("parse succeeded, want a validation error")
 			}
@@ -1104,7 +1104,7 @@ func TestParseRejectsCycleWithPathDetail(t *testing.T) {
 		"[action.b]\nrunner = \"mock\"\ndepends_on = [\"a\"]\n" +
 		"[action.c]\nrunner = \"mock\"\ndepends_on = [\"b\"]"
 
-	_, err := workflow.Parse([]byte(cyclic))
+	_, err := workflow.ParseInDir([]byte(cyclic), "")
 	if err == nil {
 		t.Fatal("parse succeeded, want cycle error")
 	}

@@ -5,7 +5,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/chadit/CairnOS/internal/bitwarden"
 	"github.com/chadit/CairnOS/internal/config"
@@ -231,9 +230,4 @@ func mattermostOverrideApplies(cfg *config.Config, values map[string]string) boo
 	}
 
 	return false
-}
-
-// joinNames renders a list for one output line.
-func joinNames(names []string) string {
-	return strings.Join(names, " ")
 }

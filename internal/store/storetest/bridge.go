@@ -18,10 +18,20 @@ const (
 	bridgeChatShared  = "555555555"
 )
 
+// BridgeSuite binds the bridge-session binding cases to openFn.
+func BridgeSuite[S store.BridgeSessionStore](openFn OpenFunc[S]) Suite {
+	return bind(suiteBridges, openFn, []conformanceCase[S]{
+		{name: "BridgeSessionRoundTrip", run: testBridgeSessionRoundTrip},
+		{name: "BridgeSessionRebindUpserts", run: testBridgeSessionRebindUpserts},
+		{name: "BridgeSessionNotFound", run: testBridgeSessionNotFound},
+		{name: "BridgeSessionIsolatesByWorkspace", run: testBridgeSessionIsolatesByWorkspace},
+	})
+}
+
 // testBridgeSessionRoundTrip proves a binding persists and reads back: the
 // chat-to-session link the Telegram loop resolves per turn so a conversation
 // survives a serve restart.
-func testBridgeSessionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testBridgeSessionRoundTrip[S store.BridgeSessionStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -43,7 +53,7 @@ func testBridgeSessionRoundTrip[S store.Store](t *testing.T, openFn OpenFunc[S])
 // testBridgeSessionRebindUpserts proves the /new path: rebinding the same chat
 // overwrites the prior session id rather than failing on the primary key, so a
 // second lookup returns the fresh session.
-func testBridgeSessionRebindUpserts[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testBridgeSessionRebindUpserts[S store.BridgeSessionStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -68,7 +78,7 @@ func testBridgeSessionRebindUpserts[S store.Store](t *testing.T, openFn OpenFunc
 // testBridgeSessionNotFound proves LookupBridgeSession reports the not-found
 // sentinel for a chat with no binding, the signal the bridge reads as first
 // contact so it creates and binds a session.
-func testBridgeSessionNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testBridgeSessionNotFound[S store.BridgeSessionStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -85,7 +95,7 @@ func testBridgeSessionNotFound[S store.Store](t *testing.T, openFn OpenFunc[S]) 
 // bind and lookup the way the gRPC interceptor stamps a token's workspace. Two
 // tenants can bind the same chat key independently: the (workspace_id,
 // transport, chat_key) key keeps the sessions separate.
-func testBridgeSessionIsolatesByWorkspace[S store.Store](t *testing.T, openFn OpenFunc[S]) {
+func testBridgeSessionIsolatesByWorkspace[S store.BridgeSessionStore](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	db := openFn(t)
@@ -97,11 +107,11 @@ func testBridgeSessionIsolatesByWorkspace[S store.Store](t *testing.T, openFn Op
 	globexSession := store.NewID()
 
 	// Both tenants bind the same chat key; the sessions must not collide.
-	bindBridgeIn(t, db, acmeCtx, bridgeChatShared, acmeSession)
-	bindBridgeIn(t, db, globexCtx, bridgeChatShared, globexSession)
+	bindBridgeIn(acmeCtx, t, db, bridgeChatShared, acmeSession)
+	bindBridgeIn(globexCtx, t, db, bridgeChatShared, globexSession)
 
 	// Acme binds a key globex never touches, to prove the cross-tenant miss.
-	bindBridgeIn(t, db, acmeCtx, bridgeChatBob, store.NewID())
+	bindBridgeIn(acmeCtx, t, db, bridgeChatBob, store.NewID())
 
 	acmeGot, err := db.LookupBridgeSession(acmeCtx, transportTelegram, bridgeChatShared)
 	if err != nil {
@@ -131,7 +141,7 @@ func testBridgeSessionIsolatesByWorkspace[S store.Store](t *testing.T, openFn Op
 // bindBridge binds Alice's Telegram chat to sessionID in the default workspace
 // and asserts it persisted, so the cases stay focused on lookup and rebind
 // rather than error plumbing.
-func bindBridge(t *testing.T, db store.Store, sessionID string) {
+func bindBridge(t *testing.T, db store.BridgeSessionStore, sessionID string) {
 	t.Helper()
 
 	if err := db.BindBridgeSession(t.Context(), transportTelegram, bridgeChatAlice, sessionID); err != nil {
@@ -141,9 +151,7 @@ func bindBridge(t *testing.T, db store.Store, sessionID string) {
 
 // bindBridgeIn binds one Telegram chat through the workspace ctx carries, so
 // the isolation case's bindings land in the right tenant.
-//
-//nolint:revive // t leads every helper here for the t.Fatalf calls; ctx follows to carry the workspace
-func bindBridgeIn(t *testing.T, db store.Store, ctx context.Context, chatKey, sessionID string) {
+func bindBridgeIn(ctx context.Context, t *testing.T, db store.BridgeSessionStore, chatKey, sessionID string) {
 	t.Helper()
 
 	if err := db.BindBridgeSession(ctx, transportTelegram, chatKey, sessionID); err != nil {

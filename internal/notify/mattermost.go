@@ -35,8 +35,7 @@ func MattermostSink(registry *messaging.Registry, identity, channel string) *Mat
 func (p *MattermostPoster) Post(ctx context.Context, content string) error {
 	sender, known := p.registry.Get(p.identity)
 	if !known {
-		//nolint:wrapcheck // api.WireIdentityNotFound returns a gRPC status error; wrapping it would mask the code
-		return api.WireIdentityNotFound(p.identity)
+		return fmt.Errorf("notify mattermost sink: %w", api.WireIdentityNotFound(p.identity))
 	}
 
 	target, err := messaging.ParseTarget(p.channel)

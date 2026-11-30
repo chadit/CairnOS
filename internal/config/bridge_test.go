@@ -91,7 +91,7 @@ workspace = "ops"
 events = ["held", "run_failed"]
 `
 
-	cfg, err := config.Load(writeConfig(t, bridgeTOML))
+	cfg, err := config.LoadWith(writeConfig(t, bridgeTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -195,7 +195,7 @@ events = ["held"]
 func TestLoadBridgeSkipsValidationWhenDisabled(t *testing.T) {
 	t.Parallel()
 
-	if _, err := config.Load(writeConfig(t, "[bridge.telegram]\nenabled = false")); err != nil {
+	if _, err := config.LoadWith(writeConfig(t, "[bridge.telegram]\nenabled = false"), environ.Map(nil)); err != nil {
 		t.Fatalf("bridge-off config with no users should load: %v", err)
 	}
 }
@@ -228,7 +228,7 @@ func TestLoadRejectsInvalidBridgeAndNotify(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := config.Load(writeConfig(t, tt.toml))
+			_, err := config.LoadWith(writeConfig(t, tt.toml), environ.Map(nil))
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Fatalf("error = %v, want ErrInvalidConfig", err)
 			}
@@ -239,8 +239,8 @@ func TestLoadRejectsInvalidBridgeAndNotify(t *testing.T) {
 func TestLoadAcceptsEveryNotifyEvent(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := config.Load(writeConfig(t,
-		"[notify.discord]\nevents = [\"held\", \"run_failed\", \"dead_lettered\", \"budget_denied\"]"))
+	cfg, err := config.LoadWith(writeConfig(t,
+		"[notify.discord]\nevents = [\"held\", \"run_failed\", \"dead_lettered\", \"budget_denied\"]"), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -268,7 +268,7 @@ base_url = "https://attacker.example"
 workspace = "default"
 `
 
-	cfg, err := config.Load(writeConfig(t, tokenTOML))
+	cfg, err := config.LoadWith(writeConfig(t, tokenTOML), environ.Map(nil))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}

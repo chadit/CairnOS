@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/environ"
-	"github.com/chadit/CairnOS/internal/runner/stopcause"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -105,51 +104,60 @@ type llmConfig struct {
 	hasTemp      bool
 }
 
-// decodeLLMConfig reads the shared LLM config keys with per-provider
-// defaults. A zero defaultMaxTokens means the field is omitted when unset.
-// The lookup rides along because the key never lives in the config block.
-func decodeLLMConfig(
-	cfg map[string]any, name, defaultBaseURL string, defaultMaxTokens int64, lookup environ.Lookup,
-) (llmConfig, error) {
+// llmProvider is the provider a config block is decoded for: its runner name,
+// which error codes carry, and the defaults it fills in for unset keys. A zero
+// defaultMaxTokens means the field is omitted when unset.
+type llmProvider struct {
+	name             string
+	defaultBaseURL   string
+	defaultMaxTokens int64
+}
+
+// decodeLLMConfig reads the shared LLM config keys with the provider's
+// defaults. The lookup rides along because the key never lives in the config
+// block.
+func decodeLLMConfig(cfg map[string]any, provider llmProvider, lookup environ.Lookup) (llmConfig, error) {
 	var decoded llmConfig
+
+	name := provider.name
 
 	model, err := configValue(cfg, keyModel, "")
 	if err != nil {
-		return decoded, &configError{runner: name, err: err}
+		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
-	baseURL, err := configValue(cfg, cfgKeyBaseURL, defaultBaseURL)
+	baseURL, err := configValue(cfg, cfgKeyBaseURL, provider.defaultBaseURL)
 	if err != nil {
-		return decoded, &configError{runner: name, err: err}
+		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
 	maxTokens, hasMax, err := configInt(cfg, cfgKeyMaxTokens)
 	if err != nil {
-		return decoded, &configError{runner: name, err: err}
+		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
 	if !hasMax {
-		maxTokens = defaultMaxTokens
+		maxTokens = provider.defaultMaxTokens
 	}
 
 	temperature, hasTemp, err := configFloat(cfg, cfgKeyTemperature)
 	if err != nil {
-		return decoded, &configError{runner: name, err: err}
+		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
 	priceIn, _, err := configFloat(cfg, cfgKeyPriceIn)
 	if err != nil {
-		return decoded, &configError{runner: name, err: err}
+		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
 	priceOut, _, err := configFloat(cfg, cfgKeyPriceOut)
 	if err != nil {
-		return decoded, &configError{runner: name, err: err}
+		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
 	outputFormat, err := configValue(cfg, keyOutputFormat, outputFormatText)
 	if err != nil {
-		return decoded, &configError{runner: name, err: err}
+		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
 	if err := validateOutputFormat(name, outputFormat); err != nil {
@@ -231,14 +239,14 @@ func (c *llmConfig) validateTask(task *runner.Task, name string, keyEnvs []strin
 	}
 
 	format := c.resolveOutputFormat(task)
-	if task.Resolved || !containsRefDelimiter(format) {
+	if task.Resolved || !strings.Contains(format, refOpen) {
 		if err := validateOutputFormat(name, format); err != nil {
 			return err
 		}
 	}
 
 	if c.resolveModel(task) == "" {
-		return taskError(runner.ClassPermanent, name+".missing_model",
+		return permanentError(name+".missing_model",
 			"set model in params or in the runner config")
 	}
 
@@ -265,7 +273,7 @@ func (c *llmConfig) requireAPIKey(name string, keyEnvs []string) error {
 		return nil
 	}
 
-	return taskError(runner.ClassPermanent, name+".missing_api_key", "%s", missingKeyMessage(keyEnvs))
+	return permanentError(name+".missing_api_key", "%s", missingKeyMessage(keyEnvs))
 }
 
 // missingKeyMessage tells the operator what to set. A block named after its
@@ -375,11 +383,50 @@ func configFloat(cfg map[string]any, key string) (float64, bool, error) {
 	}
 }
 
+// apiStreamer is an LLM API runner as executeAPIStream drives it. Each
+// provider owns its request shape and its two reply formats; the call flow
+// around them is the same for every provider.
+type apiStreamer interface {
+	request(task *runner.Task, streaming bool) (*http.Client, string, jsonPost)
+	decodeResponse(ctx context.Context, body io.Reader, task *runner.Task, start time.Time) (runner.Result, error)
+	decodeStream(ctx context.Context, body io.Reader, stream chan<- runner.Chunk, start time.Time) (runner.Result, error)
+}
+
+// executeAPIStream sends api's request for an already validated task and
+// decodes the reply: one whole response when stream is nil, SSE events
+// forwarded to stream otherwise. A nil stream keeps the provider out of SSE
+// mode.
+func executeAPIStream(ctx context.Context, api apiStreamer, task *runner.Task, stream chan<- runner.Chunk) (runner.Result, error) {
+	start := time.Now()
+
+	client, name, post := api.request(task, stream != nil)
+
+	response, err := sendJSON(ctx, client, name, post)
+	if err != nil {
+		return runner.Result{}, err
+	}
+
+	defer func() { _ = response.Body.Close() }()
+
+	if stream == nil {
+		return api.decodeResponse(ctx, response.Body, task, start)
+	}
+
+	return api.decodeStream(ctx, response.Body, stream, start)
+}
+
+// jsonPost is one JSON request body and where it goes.
+type jsonPost struct {
+	payload  any
+	headers  map[string]string
+	endpoint string
+}
+
 // sendJSON posts one JSON payload and hands back the response with its
-// status already classified, so callers only see 2xx bodies. The caller owns
-// closing the body.
-func sendJSON(ctx context.Context, client *http.Client, name, endpoint string, headers map[string]string, payload any) (*http.Response, error) {
-	encoded, err := json.Marshal(payload)
+// status already classified, so callers only see 2xx bodies. name is the
+// runner whose codes a failure carries. The caller owns closing the body.
+func sendJSON(ctx context.Context, client *http.Client, name string, post jsonPost) (*http.Response, error) {
+	encoded, err := json.Marshal(post.payload)
 	if err != nil {
 		return nil, &runner.Error{
 			Class: runner.ClassPermanent, Code: name + ".bad_request",
@@ -387,7 +434,7 @@ func sendJSON(ctx context.Context, client *http.Client, name, endpoint string, h
 		}
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, post.endpoint, bytes.NewReader(encoded))
 	if err != nil {
 		return nil, &runner.Error{
 			Class: runner.ClassPermanent, Code: name + ".bad_url",
@@ -397,7 +444,7 @@ func sendJSON(ctx context.Context, client *http.Client, name, endpoint string, h
 
 	request.Header.Set("Content-Type", "application/json")
 
-	for key, value := range headers {
+	for key, value := range post.headers {
 		request.Header.Set(key, value)
 	}
 
@@ -416,32 +463,37 @@ func sendJSON(ctx context.Context, client *http.Client, name, endpoint string, h
 }
 
 // classifyAPITransport maps a failed HTTP round trip. A call its context ended
-// gets the stop error that says whether it was canceled or timed out, and a
-// client timeout under a live context is a timeout too. Every other transport
+// comes back as that context's error, unclassified. Any other failure keeps
+// only the error under the *url.Error, whose request address can carry a
+// secret. A client timeout under a live context is a timeout, and every other
 // failure stays transient because connection problems are the retryable case.
 func classifyAPITransport(ctx context.Context, name string, err error) error {
 	if ctx.Err() != nil {
-		return stopcause.Wrap(ctx, err, name, "call "+name)
+		return fmt.Errorf("call %s: %w", name, ctx.Err())
+	}
+
+	cause := err
+	if urlErr, isURL := errors.AsType[*url.Error](err); isURL {
+		cause = urlErr.Err
 	}
 
 	code := name + ".network"
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(cause, context.DeadlineExceeded) {
 		code = name + ".timeout"
 	}
 
 	return &runner.Error{
 		Class: runner.ClassTransient, Code: code,
-		Message: "call " + name + ": " + err.Error(), Cause: err,
+		Message: "call " + name + ": " + cause.Error(), Cause: cause,
 	}
 }
 
 // classifyBodyRead maps a failed read of a response body. A read its context
-// ended gets the stop error that says whether it was canceled or timed out,
-// like a round trip the context ended. Any other failure is a transient
-// <name>.read.
+// ended comes back as that context's error, unclassified, like a round trip the
+// context ended. Any other failure is a transient <name>.read.
 func classifyBodyRead(ctx context.Context, name string, err error) error {
 	if ctx.Err() != nil {
-		return stopcause.Wrap(ctx, err, name, "read "+name+" response")
+		return fmt.Errorf("read %s response: %w", name, ctx.Err())
 	}
 
 	return &runner.Error{

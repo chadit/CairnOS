@@ -96,7 +96,7 @@ func TestUnknownTokenGlobalRateCap(t *testing.T) {
 	var last *httptest.ResponseRecorder
 
 	for range numUnknownPosts {
-		token, _ := mint(t)
+		token, _ := webhook.MintToken()
 		rec := env.post(t, prodPrefix+token, []byte(sampleJSON), nil)
 		statuses = append(statuses, rec.Code)
 		last = rec

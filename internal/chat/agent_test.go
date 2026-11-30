@@ -13,6 +13,7 @@ import (
 	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/chat"
 	"github.com/chadit/CairnOS/internal/engine"
+	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/memory"
 	"github.com/chadit/CairnOS/internal/reliability"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
@@ -47,7 +48,7 @@ func newAgent(t *testing.T, driver *scriptedDriver, budget float64) (*chat.Agent
 	mem := openMemory(t)
 
 	registry := newTriggerRegistry(t)
-	eng := engine.New(engineConfig(), registry, db)
+	eng := engine.New(new(engineConfig()), registry, engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db})
 	trigger := &engineTrigger{eng: eng, db: db}
 
 	tools := chat.BuildToolSet(map[string]runner.Runner{
@@ -62,7 +63,7 @@ func newAgent(t *testing.T, driver *scriptedDriver, budget float64) (*chat.Agent
 		Personalities: chat.NewPersonalities(nil, ""),
 		Trigger:       trigger,
 		TurnBudgetUSD: budget,
-		NewID:         sqlite.NewID,
+		NewID:         store.NewID,
 	})
 
 	return agent, db, trigger
@@ -110,8 +111,8 @@ func engineConfig() engine.Config {
 	return engine.Config{
 		MaxConcurrentActions: 2,
 		DefaultRetry:         reliability.Policy{MaxAttempts: 1},
-		Secrets:              secrets.NewEnv(),
-		NewID:                sqlite.NewID,
+		Secrets:              secrets.NewEnvWith(environ.Map(nil)),
+		NewID:                store.NewID,
 	}
 }
 
@@ -132,7 +133,7 @@ func (e *engineTrigger) Run(ctx context.Context, name string, inputs map[string]
 	e.runCalls++
 	e.mu.Unlock()
 
-	flow, err := workflow.Parse([]byte(helloTOML))
+	flow, err := workflow.ParseInDir([]byte(helloTOML), "")
 	if err != nil {
 		return "", nil, err
 	}

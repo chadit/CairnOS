@@ -42,6 +42,11 @@ type bridgeDeps struct {
 	// metrics forwards the adapters' four counters to the telemetry recorder.
 	metrics bridge.Metrics
 
+	// registry takes each Mattermost identity's send surface, so the send
+	// service, CLI, message runner, and notify sink post through the client the
+	// bridge answers on.
+	registry *messaging.Registry
+
 	logger *slog.Logger
 }
 
@@ -175,14 +180,13 @@ func bridgeUsers(users map[string]config.TelegramUser) (map[int64]bridge.Grant, 
 }
 
 // buildServeBridges builds the core both transports share, then each adapter,
-// and registers every Mattermost identity's send surface in the registry. It
+// and registers every Mattermost identity's send surface in deps.registry. It
 // returns the runtime startBridges later drives, or the failure exit code when a
 // builder's cross-check refuses the config before any listener binds.
 func (a *App) buildServeBridges(
 	ctx context.Context,
 	cfg *config.Config,
 	tel *telemetry.Telemetry,
-	registry *messaging.Registry,
 	deps *bridgeDeps,
 ) (*bridgeRuntime, int, bool) {
 	deps.core = newBridgeCore(cfg, deps)
@@ -192,7 +196,7 @@ func (a *App) buildServeBridges(
 		return nil, code, false
 	}
 
-	mattermostBridge, code, mounted := a.buildMattermostBridge(ctx, cfg, tel, deps, registry)
+	mattermostBridge, code, mounted := a.buildMattermostBridge(ctx, cfg, tel, deps)
 	if !mounted {
 		return nil, code, false
 	}
@@ -279,29 +283,28 @@ func runBridgeLoop(ctx context.Context, logger *slog.Logger, loop func(context.C
 
 // bridgeMetricsAdapter forwards the bridge's four counters to the telemetry
 // recorder, keeping internal/bridge telemetry-free behind its Metrics interface,
-// the same split queueMetricsAdapter uses for the work queue. Metric recording
-// is fire-and-forget, so it carries no request context.
+// the same split queueMetricsAdapter uses for the work queue.
 type bridgeMetricsAdapter struct {
 	rec *telemetry.Recorder
 }
 
 // Update records one inbound message by outcome: handled, unauthorized, or error.
-func (m *bridgeMetricsAdapter) Update(transport, identity, outcome string) {
-	m.rec.BridgeUpdate(context.Background(), transport, identity, outcome)
+func (m *bridgeMetricsAdapter) Update(ctx context.Context, transport, identity, outcome string) {
+	m.rec.BridgeUpdate(ctx, transport, identity, outcome)
 }
 
 // Turn records one delivered chat turn, ok false on a turn failure.
-func (m *bridgeMetricsAdapter) Turn(transport, identity string, ok bool) {
-	m.rec.BridgeTurn(context.Background(), transport, identity, ok)
+func (m *bridgeMetricsAdapter) Turn(ctx context.Context, transport, identity string, ok bool) {
+	m.rec.BridgeTurn(ctx, transport, identity, ok)
 }
 
 // Confirm records one resolved confirmation by outcome: approved, denied,
 // expired, or refused.
-func (m *bridgeMetricsAdapter) Confirm(transport, identity, outcome string) {
-	m.rec.BridgeConfirm(context.Background(), transport, identity, outcome)
+func (m *bridgeMetricsAdapter) Confirm(ctx context.Context, transport, identity, outcome string) {
+	m.rec.BridgeConfirm(ctx, transport, identity, outcome)
 }
 
 // SendFailure records one outbound send that failed after the turn completed.
-func (m *bridgeMetricsAdapter) SendFailure(transport, identity string) {
-	m.rec.BridgeSendFailure(context.Background(), transport, identity)
+func (m *bridgeMetricsAdapter) SendFailure(ctx context.Context, transport, identity string) {
+	m.rec.BridgeSendFailure(ctx, transport, identity)
 }

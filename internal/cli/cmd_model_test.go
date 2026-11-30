@@ -398,7 +398,7 @@ func TestManualStartHintIsRunnable(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	opts := cli.NewModelOptions(home, localmodel.DefaultModel, 9100, 3, 4096)
+	opts := cli.NewModelOptions(home, localmodel.DefaultModel, cli.ModelServerSettings{Port: 9100, Threads: 3, ContextSize: 4096})
 
 	target, err := cli.ResolveModelTarget(opts, environ.Map(nil))
 	if err != nil {

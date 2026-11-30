@@ -26,7 +26,7 @@ import (
 
 // wireUnauthenticated and wireForbidden already exist in auth_test.go; these
 // name the hardening-specific wire shapes used here.
-const wireTooManyLogins = "auth.too_many_logins" //nolint:gosec // canonical error code name, not a credential
+const wireTooManyLogins = "auth.too_many_logins"
 
 // hardeningOptions tunes the hardening server fixture: the login limiter and the
 // stream-recheck cadence, with an injectable stream clock so the tests drive the
@@ -43,7 +43,7 @@ type hardeningFixture struct {
 	login     cairnosv1.LoginServiceClient
 	workflow  cairnosv1.WorkflowServiceClient
 	authStore *auth.SQLite
-	clock     *authClock
+	clock     *authtest.Clock
 }
 
 // startHardeningServer boots an auth-enabled server with the hardening options
@@ -96,7 +96,7 @@ func startHardeningServer(t *testing.T, opts hardeningOptions) *hardeningFixture
 		t.Fatalf("load material: %v", err)
 	}
 
-	clock := &authClock{now: time.Now()}
+	clock := authtest.NewClock(time.Now())
 
 	authn := auth.New(authStore, material, auth.Config{
 		HashCost:   authtest.FloorHashCost(),
@@ -112,14 +112,20 @@ func startHardeningServer(t *testing.T, opts hardeningOptions) *hardeningFixture
 	manager := api.NewManager(logger)
 	transport := nettest.NewNetwork()
 
-	manager.Bind(engine.New(testEngineConfig(manager), testRegistry(t), db))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	server := api.NewServer(&api.Config{
 		Transport:     transport,
 		GRPCAddr:      loopbackEphemeral,
 		HTTPAddr:      loopbackEphemeral,
 		WorkflowsDir:  workflowsDir,
-		Store:         db,
+		Runs:          db,
+		Approvals:     db,
+		Versions:      db,
+		Suggestions:   db,
+		Pauses:        db,
+		Spend:         db,
+		Audit:         db,
 		Memory:        mem,
 		Registry:      testRegistry(t),
 		Manager:       manager,
@@ -158,10 +164,7 @@ func startHardeningServer(t *testing.T, opts hardeningOptions) *hardeningFixture
 func (f *hardeningFixture) seedKey(t *testing.T, scopes []string) string {
 	t.Helper()
 
-	key, plaintext, err := auth.NewKey("hardening", scopes, "", f.clock.Now(), authtest.FloorHashCost())
-	if err != nil {
-		t.Fatalf("NewKey: %v", err)
-	}
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: "hardening", Scopes: scopes}, f.clock.Now(), authtest.FloorHashCost())
 
 	if err := f.authStore.CreateKey(t.Context(), key); err != nil {
 		t.Fatalf("CreateKey: %v", err)

@@ -41,22 +41,28 @@ export function errorLine(code: string, message: string): string {
   return JSON.stringify({ error: { code, message } });
 }
 
-// Every run fixture belongs to the `hello` workflow. No test asserts on the
-// name, so it stays out of the builder signatures below.
+// Every run fixture belongs to the `hello` workflow, and a full run stream
+// always runs as `r1`. No test asserts on either, so they stay out of the
+// builder signatures below.
 const fixtureWorkflow = 'hello';
+const fixtureRunId = 'r1';
 
 /**
  * runEventLines builds a full run stream: the started event, one transition per
  * [action, status] pair in the order given, then the finished event. Repeating
  * an action name is how a fixture walks it from running to its terminal status.
  */
-export function runEventLines(runId: string, transitions: [string, string][]): string[] {
+export function runEventLines(transitions: [string, string][]): string[] {
   return [
-    resultLine({ runId, type: 'RUN_EVENT_TYPE_RUN_STARTED' }),
+    resultLine({ runId: fixtureRunId, type: 'RUN_EVENT_TYPE_RUN_STARTED' }),
     ...transitions.map(([name, status]) =>
-      resultLine({ runId, type: 'RUN_EVENT_TYPE_ACTION_TRANSITION', action: { name, status } }),
+      resultLine({
+        runId: fixtureRunId,
+        type: 'RUN_EVENT_TYPE_ACTION_TRANSITION',
+        action: { name, status },
+      }),
     ),
-    runFinishedLine(runId),
+    runFinishedLine(fixtureRunId),
   ];
 }
 

@@ -21,7 +21,7 @@ import (
 	pluginv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/plugin/v1"
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/execretry"
-	"github.com/chadit/CairnOS/internal/runner/stopcause"
+	"github.com/chadit/CairnOS/internal/unixsock"
 	sdk "github.com/chadit/CairnOS/pkg/plugin"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -37,6 +37,10 @@ const (
 
 	// socketFileName is the socket's name inside the per-plugin temp dir.
 	socketFileName = "plugin.sock"
+
+	// msgUnresponsive opens the plugin_down message for a broken connection,
+	// and the connection's own error follows it.
+	msgUnresponsive = "plugin process is dead or unresponsive: "
 )
 
 // Config configures one plugin-backed runner.
@@ -96,7 +100,7 @@ func New(ctx context.Context, cfg Config) (*Plugin, error) {
 		return nil, ErrEmptyCommand
 	}
 
-	socketDir, err := os.MkdirTemp("", "cairnos-plugin-")
+	socketDir, err := unixsock.Dir("cairnos-plugin-", socketFileName)
 	if err != nil {
 		return nil, fmt.Errorf("create plugin socket directory: %w", err)
 	}
@@ -246,7 +250,7 @@ func (p *Plugin) ExecuteStream(ctx context.Context, task *runner.Task, out chan<
 
 	stream, err := p.client.Execute(ctx, &pluginv1.ExecuteRequest{Task: protoTask})
 	if err != nil {
-		return runner.Result{}, p.transportError(ctx, err)
+		return runner.Result{}, p.transportError(ctx, msgUnresponsive+err.Error(), err)
 	}
 
 	// One receive goroutine owns stream.Recv for the stream's whole life, so
@@ -293,8 +297,19 @@ func (p *Plugin) Validate(task *runner.Task) error {
 	defer cancel()
 
 	resp, err := p.client.Validate(ctx, &pluginv1.ValidateRequest{Task: protoTask})
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// The limit is this runner's own, so only it can name the ending. It stays
+		// transient because a retry under a fresh limit can pass.
+		return &runner.Error{
+			Class:   runner.ClassTransient,
+			Code:    p.code("timeout"),
+			Message: "plugin call timed out",
+			Cause:   err,
+		}
+	}
+
 	if err != nil {
-		return p.transportError(ctx, err)
+		return p.transportError(ctx, msgUnresponsive+err.Error(), err)
 	}
 
 	if protoErr := resp.GetError(); protoErr != nil {
@@ -393,7 +408,7 @@ func (p *Plugin) awaitEvent(ctx context.Context, recv <-chan recvResult, out cha
 		if got.err != nil {
 			// Covers io.EOF before any terminal event too: a stream that just
 			// ends means the plugin died mid-task.
-			return eventOutcome{terminal: true, err: p.transportError(ctx, got.err)}
+			return eventOutcome{terminal: true, err: p.transportError(ctx, msgUnresponsive+got.err.Error(), got.err)}
 		}
 
 		return p.handleEvent(ctx, got.event, out)
@@ -465,42 +480,31 @@ func (p *Plugin) forwardChunk(ctx context.Context, out chan<- runner.Chunk, chun
 }
 
 // processExitedError reports the plugin process exiting before a terminal
-// event arrived. A call the caller canceled or let expire gets the stop error
-// that says which. Otherwise the process died on its own: the same transient
-// plugin_down the engine handles for any dead plugin, with how it exited in the
+// event arrived, through transportError, with how the process exited in the
 // cause. It reads waitErr, so exited must already be closed.
-func (p *Plugin) processExitedError(ctx context.Context) *runner.Error {
-	if ctx.Err() != nil {
-		return stopcause.Wrap(ctx, ctx.Err(), p.name, "plugin call")
-	}
-
+func (p *Plugin) processExitedError(ctx context.Context) error {
 	cause := ErrProcessExited
 	if p.waitErr != nil {
 		cause = fmt.Errorf("%w: %w", ErrProcessExited, p.waitErr)
 	}
 
-	return &runner.Error{
-		Class:   runner.ClassTransient,
-		Code:    p.code("plugin_down"),
-		Message: "plugin process exited before returning a result",
-		Cause:   cause,
-	}
+	return p.transportError(ctx, "plugin process exited before returning a result", cause)
 }
 
-// transportError maps a connection-level failure onto the crash-isolation
-// contract. A canceled or expired call context gets the stop error that says
-// which. Anything else means the plugin process is dead or unresponsive,
-// surfaced as a transient <name>.plugin_down the engine can retry or
-// circuit-break on instead of wedging.
-func (p *Plugin) transportError(ctx context.Context, cause error) *runner.Error {
+// transportError maps a call that ended without a terminal event onto the
+// crash-isolation contract. A call its caller canceled or let expire comes back
+// as the context's error, unclassified. Anything else means the plugin process
+// is dead or unresponsive, surfaced as a transient <name>.plugin_down the
+// engine can retry or circuit-break on instead of wedging.
+func (p *Plugin) transportError(ctx context.Context, message string, cause error) error {
 	if ctx.Err() != nil {
-		return stopcause.Wrap(ctx, cause, p.name, "plugin call")
+		return fmt.Errorf("plugin call: %w", ctx.Err())
 	}
 
 	return &runner.Error{
 		Class:   runner.ClassTransient,
 		Code:    p.code("plugin_down"),
-		Message: "plugin process is dead or unresponsive: " + cause.Error(),
+		Message: message,
 		Cause:   cause,
 	}
 }

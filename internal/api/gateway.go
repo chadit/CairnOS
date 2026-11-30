@@ -126,6 +126,8 @@ func envelopeFor(grpcStatus *status.Status) errorEnvelope {
 
 // gatewayError renders every unary gateway failure as the canonical
 // envelope: {"status":"error","error":{code,message,details}}.
+//
+//nolint:paramlimit // grpc-gateway's runtime.ErrorHandlerFunc fixes this signature
 func gatewayError(ctx context.Context, _ *runtime.ServeMux, _ runtime.Marshaler, w http.ResponseWriter, _ *http.Request, err error) {
 	grpcStatus := status.Convert(err)
 
@@ -137,14 +139,17 @@ func gatewayError(ctx context.Context, _ *runtime.ServeMux, _ runtime.Marshaler,
 	}
 }
 
+// snakeCaseHeadroom is the room snakeCase reserves for the "_" separators it
+// adds. The worst case adds one per camel hump, and this covers every gRPC code
+// name without a second allocation.
+const snakeCaseHeadroom = 4
+
 // snakeCase renders a gRPC code name ("NotFound") as its canonical dotted
 // suffix ("not_found").
 func snakeCase(name string) string {
 	var out strings.Builder
 
-	// Worst case adds one underscore per camel hump; a small fixed headroom
-	// covers every gRPC code name without a second allocation.
-	out.Grow(len(name) + 4) //nolint:mnd // allocation headroom, not a tunable
+	out.Grow(len(name) + snakeCaseHeadroom)
 
 	for idx, char := range name {
 		if char >= 'A' && char <= 'Z' {

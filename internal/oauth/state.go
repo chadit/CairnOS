@@ -3,7 +3,6 @@ package oauth
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"fmt"
 	"sync"
 	"time"
 )
@@ -58,11 +57,9 @@ const defaultStateTTL = 10 * time.Minute
 // issue mints a fresh state value, stores it with the PKCE verifier and an
 // expiry, and returns the state to put in the authorization URL. It also
 // sweeps expired entries so an abandoned-login leak cannot grow without bound.
-func (s *stateStore) issue(verifier string) (string, error) {
+func (s *stateStore) issue(verifier string) string {
 	raw := make([]byte, stateBytes)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("generate oauth state: %w", err)
-	}
+	rand.Read(raw)
 
 	state := base64.RawURLEncoding.EncodeToString(raw)
 	now := s.now()
@@ -73,7 +70,7 @@ func (s *stateStore) issue(verifier string) (string, error) {
 	s.sweepLocked(now)
 	s.pending[state] = stateEntry{verifier: verifier, expiresAt: now.Add(s.ttl)}
 
-	return state, nil
+	return state
 }
 
 // consume looks up and removes a state, returning its PKCE verifier. A missing,

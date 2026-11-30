@@ -30,11 +30,6 @@ func dropped(request *http.Request) (*http.Response, error) {
 	return nettest.Unreachable(syscall.ECONNRESET).RoundTrip(request)
 }
 
-// status is an answer with an empty body and the given status.
-func status(code int) answer {
-	return answerBody(code, "")
-}
-
 // answerBody is an answer with the given status and body.
 func answerBody(code int, body string) answer {
 	return func(request *http.Request) (*http.Response, error) {
@@ -145,7 +140,7 @@ func TestPlanReadsAnIndexPageThatFailedTwice(t *testing.T) {
 	clean, cleanSent := cleanRetryPlan(t)
 
 	cfg := retrySource().config(t)
-	sent := intercept(cfg, toIndex, dropped, status(http.StatusServiceUnavailable))
+	sent := intercept(cfg, toIndex, dropped, answerBody(http.StatusServiceUnavailable, ""))
 
 	updates, err := releaseage.Plan(t.Context(), cfg, strings.NewReader(retryRecords(t)), goLine)
 	if err != nil {
@@ -167,7 +162,7 @@ func TestPlanFailsWhenAnIndexPageFailsThreeTimes(t *testing.T) {
 	t.Parallel()
 
 	cfg := retrySource().config(t)
-	sent := intercept(cfg, toIndex, brokenAfter(t), dropped, status(http.StatusBadGateway))
+	sent := intercept(cfg, toIndex, brokenAfter(t), dropped, answerBody(http.StatusBadGateway, ""))
 
 	_, err := releaseage.Plan(t.Context(), cfg, strings.NewReader(retryRecords(t)), goLine)
 	if !errors.Is(err, releaseage.ErrBadStatus) || errors.Is(err, errStreamReset) || errors.Is(err, syscall.ECONNRESET) {
@@ -185,7 +180,7 @@ func TestPlanTriesAnIndexPageOnceOnA4xx(t *testing.T) {
 	t.Parallel()
 
 	cfg := retrySource().config(t)
-	sent := intercept(cfg, toIndex, status(http.StatusBadRequest))
+	sent := intercept(cfg, toIndex, answerBody(http.StatusBadRequest, ""))
 
 	_, err := releaseage.Plan(t.Context(), cfg, strings.NewReader(retryRecords(t)), goLine)
 	if !errors.Is(err, releaseage.ErrBadStatus) {
@@ -234,7 +229,7 @@ func TestPlanStopsRetryingAnIndexPageWhenTheContextEnds(t *testing.T) {
 	sent := intercept(cfg, toIndex, func(request *http.Request) (*http.Response, error) {
 		cancel()
 
-		return status(http.StatusServiceUnavailable)(request)
+		return answerBody(http.StatusServiceUnavailable, "")(request)
 	})
 
 	_, err := releaseage.Plan(ctx, cfg, strings.NewReader(retryRecords(t)), goLine)

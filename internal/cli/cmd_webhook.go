@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"path/filepath"
+	"text/tabwriter"
 
 	"github.com/chadit/CairnOS/internal/webhook"
 	"github.com/chadit/CairnOS/internal/workflow"
@@ -63,7 +64,7 @@ func (a *App) cmdWebhookAdd(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("webhook add", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 	hmacSecret := flags.String("hmac-secret", "", "secrets.Source name for HMAC verification (empty disables)")
 	payloadInput := flags.String("payload-input", "", "declared input that receives the raw request body")
 	rate := flags.Int("rate", 0, "per-registration rate cap per minute (0 uses the [webhook] default)")
@@ -95,27 +96,19 @@ func (a *App) cmdWebhookAdd(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	prodToken, prodHash, err := webhook.MintToken()
-	if err != nil {
-		a.printErrf("webhook add: %v\n", err)
+	prodToken, prodHash := webhook.MintToken()
 
-		return ExitFailure
-	}
+	testToken, testHash := webhook.MintToken()
 
-	testToken, testHash, err := webhook.MintToken()
-	if err != nil {
-		a.printErrf("webhook add: %v\n", err)
+	cmd := storeCommand{label: "webhook add", dir: *dirFlag}
 
-		return ExitFailure
-	}
-
-	scheds, _, code, proceed := openAt(ctx, a, "webhook add", *dirFlag, scheduleBackends())
+	scheds, _, code, proceed := openAt(ctx, a, cmd, scheduleBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(scheds)
 
-	hooks, _, code, proceed := openAt(ctx, a, "webhook add", *dirFlag, webhookBackends(scheds))
+	hooks, _, code, proceed := openAt(ctx, a, cmd, webhookBackends(scheds))
 	if !proceed {
 		return code
 	}
@@ -150,19 +143,21 @@ func (a *App) cmdWebhookList(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("webhook list", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code
 	}
 
-	scheds, _, code, proceed := openAt(ctx, a, "webhook list", *dirFlag, scheduleBackends())
+	cmd := storeCommand{label: "webhook list", dir: *dirFlag}
+
+	scheds, _, code, proceed := openAt(ctx, a, cmd, scheduleBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(scheds)
 
-	hooks, _, code, proceed := openAt(ctx, a, "webhook list", *dirFlag, webhookBackends(scheds))
+	hooks, _, code, proceed := openAt(ctx, a, cmd, webhookBackends(scheds))
 	if !proceed {
 		return code
 	}
@@ -175,7 +170,7 @@ func (a *App) cmdWebhookList(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	tab := newTab(a.stdout)
+	tab := tabwriter.NewWriter(a.stdout, tabMinWidth, 0, tabPadding, ' ', 0)
 
 	a.tabWritef(tab, "ID\tWORKFLOW\tHMAC\tRATE\tCREATED\n")
 
@@ -196,7 +191,7 @@ func (a *App) cmdWebhookRotate(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("webhook rotate", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 	prod := flags.Bool("prod", false, "rotate the production token")
 	test := flags.Bool("test", false, "rotate the test token")
 	both := flags.Bool("both", false, "rotate both tokens")
@@ -221,23 +216,29 @@ func (a *App) cmdWebhookRotate(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	scheds, _, code, proceed := openAt(ctx, a, "webhook rotate", *dirFlag, scheduleBackends())
+	cmd := storeCommand{label: "webhook rotate", dir: *dirFlag}
+
+	scheds, _, code, proceed := openAt(ctx, a, cmd, scheduleBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(scheds)
 
-	hooks, _, code, proceed := openAt(ctx, a, "webhook rotate", *dirFlag, webhookBackends(scheds))
+	hooks, _, code, proceed := openAt(ctx, a, cmd, webhookBackends(scheds))
 	if !proceed {
 		return code
 	}
 	defer a.runCloser("webhook store", ownedCloser(hooks))
 
-	if rotateProd && !a.rotateEndpoint(ctx, hooks, name, webhook.EndpointProd, "production", hookPathPrefix) {
+	if rotateProd && !a.rotateEndpoint(ctx, hooks, name, hookEndpoint{
+		label: "production", prefix: hookPathPrefix, endpoint: webhook.EndpointProd,
+	}) {
 		return ExitFailure
 	}
 
-	if rotateTest && !a.rotateEndpoint(ctx, hooks, name, webhook.EndpointTest, "test", hookTestPathPrefix) {
+	if rotateTest && !a.rotateEndpoint(ctx, hooks, name, hookEndpoint{
+		label: "test", prefix: hookTestPathPrefix, endpoint: webhook.EndpointTest,
+	}) {
 		return ExitFailure
 	}
 
@@ -246,24 +247,27 @@ func (a *App) cmdWebhookRotate(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
+// hookEndpoint names one of a webhook's two endpoints: the token it rotates,
+// the label the rotate output prints, and the path prefix its URL starts with.
+type hookEndpoint struct {
+	label    string
+	prefix   string
+	endpoint webhook.Endpoint
+}
+
 // rotateEndpoint mints and stores a fresh token for one endpoint and prints the
 // new path, reporting whether the rotation succeeded so the caller stops on the
 // first failure (an unknown workflow is ErrNotFound).
-func (a *App) rotateEndpoint(ctx context.Context, hooks webhook.Store, name string, endpoint webhook.Endpoint, label, prefix string) bool {
-	token, hash, err := webhook.MintToken()
-	if err != nil {
+func (a *App) rotateEndpoint(ctx context.Context, hooks webhook.Store, name string, route hookEndpoint) bool {
+	token, hash := webhook.MintToken()
+
+	if err := hooks.UpdateTokenHash(ctx, name, route.endpoint, hash); err != nil {
 		a.printErrf("webhook rotate: %v\n", err)
 
 		return false
 	}
 
-	if err := hooks.UpdateTokenHash(ctx, name, endpoint, hash); err != nil {
-		a.printErrf("webhook rotate: %v\n", err)
-
-		return false
-	}
-
-	a.printOutf("%s: POST %s%s\n", label, prefix, token)
+	a.printOutf("%s: POST %s%s\n", route.label, route.prefix, token)
 
 	return true
 }
@@ -274,7 +278,7 @@ func (a *App) cmdWebhookRemove(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("webhook remove", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	dirFlag := dirFlagOn(flags)
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	name, code, proceed := parsePositional(flags, args)
 	if !proceed {
@@ -287,13 +291,15 @@ func (a *App) cmdWebhookRemove(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	scheds, _, code, proceed := openAt(ctx, a, "webhook remove", *dirFlag, scheduleBackends())
+	cmd := storeCommand{label: "webhook remove", dir: *dirFlag}
+
+	scheds, _, code, proceed := openAt(ctx, a, cmd, scheduleBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(scheds)
 
-	hooks, _, code, proceed := openAt(ctx, a, "webhook remove", *dirFlag, webhookBackends(scheds))
+	hooks, _, code, proceed := openAt(ctx, a, cmd, webhookBackends(scheds))
 	if !proceed {
 		return code
 	}

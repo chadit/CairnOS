@@ -11,21 +11,20 @@ import (
 	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/openaicompat"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/telemetry"
 )
 
 // attachOpenAICompatServe mounts the adapter and logs its endpoint, returning an
 // exit code and false on a wiring failure so the serve flow stays under the
 // complexity ceiling, the same shape attachChat uses. With openai_compat off,
 // nothing mounts and it reports success.
-func (a *App) attachOpenAICompatServe(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry, apiCfg *api.Config, deps *openaiCompatDeps) (int, bool) {
-	mounted, err := attachOpenAICompat(cfg, deps, apiCfg)
+func (a *App) attachOpenAICompatServe(ctx context.Context, mount *serveMount, deps *openaiCompatDeps) (int, bool) {
+	mounted, err := attachOpenAICompat(mount.cfg, deps, mount.apiCfg)
 	if err != nil {
-		return a.failServe(ctx, tel, "openai-compat", err), false
+		return a.failServe(ctx, mount.tel, "openai-compat", err), false
 	}
 
 	if mounted {
-		a.printOutf("openai-compatible chat available at %s/v1/chat/completions\n", "http://"+cfg.API.HTTP)
+		a.printOutf("openai-compatible chat available at %s/v1/chat/completions\n", "http://"+mount.cfg.API.HTTP)
 	}
 
 	return ExitOK, true

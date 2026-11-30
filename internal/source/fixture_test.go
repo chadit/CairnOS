@@ -104,7 +104,7 @@ func (o origin) tag(t *testing.T, name string) {
 func mustEnsure(t *testing.T, spec source.Spec) {
 	t.Helper()
 
-	if err := source.Ensure(t.Context(), source.GitCommand, spec, nil); err != nil {
+	if err := source.Ensure(t.Context(), source.GitCommandWith(os.Environ()), spec, nil); err != nil {
 		t.Fatalf("ensure %s: %v", spec.Name, err)
 	}
 }
@@ -164,7 +164,7 @@ func (f failingGit) git(ctx context.Context, dir string, argv ...string) (string
 		}
 	}
 
-	return source.GitCommand(ctx, dir, argv...)
+	return source.GitCommandWith(os.Environ())(ctx, dir, argv...)
 }
 
 // setInsteadOf records a url rewrite in one checkout's own config. git merges
@@ -192,7 +192,7 @@ func setIdentity(t *testing.T, repo string) {
 func git(t *testing.T, dir string, argv ...string) string {
 	t.Helper()
 
-	out, err := source.GitCommand(t.Context(), dir, argv...)
+	out, err := source.GitCommandWith(os.Environ())(t.Context(), dir, argv...)
 	if err != nil {
 		t.Fatalf("git %v in %s: %v", argv, dir, err)
 	}

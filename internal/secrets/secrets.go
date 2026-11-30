@@ -44,11 +44,6 @@ type Env struct {
 	prefix string
 }
 
-// NewEnv builds the environment source over this process's own environment.
-func NewEnv() *Env {
-	return NewEnvWith(environ.OS())
-}
-
 // NewEnvWith builds the environment source over a supplied one. Taking the
 // lookup lets a caller hand this source a fixed set instead of exporting a
 // credential every other part of the process could then read.

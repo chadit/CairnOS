@@ -45,7 +45,8 @@ func TestCallbackRefusesProvisionWhenDisabled(t *testing.T) {
 	idp := newFakeIDP(t)
 	exchanger := newFakeExchanger(idp.signIDToken(t))
 	members := newTenancyStore(t)
-	handler := newHandlerWithPolicy(t, idp, exchanger, &stubMinter{}, members,
+	handler := newHandlerWithPolicy(t,
+		handlerDeps{idp: idp, exchanger: exchanger, minter: &stubMinter{}, members: members},
 		oauth.ProvisionPolicy{Enabled: false})
 
 	rec := runCallback(t, handler)
@@ -66,7 +67,8 @@ func TestCallbackProvisionsAllowlistedDomain(t *testing.T) {
 	idp := newFakeIDP(t)
 	exchanger := newFakeExchanger(idp.signIDTokenWithEmail(t, allowedEmail, allowedEmail, true))
 	members := newTenancyStore(t)
-	handler := newHandlerWithPolicy(t, idp, exchanger, &stubMinter{}, members,
+	handler := newHandlerWithPolicy(t,
+		handlerDeps{idp: idp, exchanger: exchanger, minter: &stubMinter{}, members: members},
 		oauth.ProvisionPolicy{Enabled: true, AllowedEmailDomains: []string{allowedDomain}})
 
 	rec := runCallback(t, handler)
@@ -93,7 +95,8 @@ func TestCallbackRefusesUnlistedDomain(t *testing.T) {
 	idp := newFakeIDP(t)
 	exchanger := newFakeExchanger(idp.signIDTokenWithEmail(t, disallowedEmail, disallowedEmail, true))
 	members := newTenancyStore(t)
-	handler := newHandlerWithPolicy(t, idp, exchanger, &stubMinter{}, members,
+	handler := newHandlerWithPolicy(t,
+		handlerDeps{idp: idp, exchanger: exchanger, minter: &stubMinter{}, members: members},
 		oauth.ProvisionPolicy{Enabled: true, AllowedEmailDomains: []string{allowedDomain}})
 
 	rec := runCallback(t, handler)
@@ -115,7 +118,8 @@ func TestCallbackRefusesUnverifiedEmailDomain(t *testing.T) {
 	idp := newFakeIDP(t)
 	exchanger := newFakeExchanger(idp.signIDTokenWithEmail(t, allowedEmail, allowedEmail, false))
 	members := newTenancyStore(t)
-	handler := newHandlerWithPolicy(t, idp, exchanger, &stubMinter{}, members,
+	handler := newHandlerWithPolicy(t,
+		handlerDeps{idp: idp, exchanger: exchanger, minter: &stubMinter{}, members: members},
 		oauth.ProvisionPolicy{Enabled: true, AllowedEmailDomains: []string{allowedDomain}})
 
 	rec := runCallback(t, handler)
@@ -137,7 +141,8 @@ func TestCallbackMalformedEmailClaimFailsTheDomainGate(t *testing.T) {
 	})
 
 	members := newTenancyStore(t)
-	handler := newHandlerWithPolicy(t, idp, newFakeExchanger(malformed), &stubMinter{}, members,
+	handler := newHandlerWithPolicy(t,
+		handlerDeps{idp: idp, exchanger: newFakeExchanger(malformed), minter: &stubMinter{}, members: members},
 		oauth.ProvisionPolicy{Enabled: true, AllowedEmailDomains: []string{allowedDomain}})
 
 	rec := runCallback(t, handler)
@@ -154,7 +159,8 @@ func TestCallbackTokenResponseIsNoStore(t *testing.T) {
 
 	idp := newFakeIDP(t)
 	exchanger := newFakeExchanger(idp.signIDToken(t))
-	handler := newHandlerWithPolicy(t, idp, exchanger, &stubMinter{}, newTenancyStore(t),
+	handler := newHandlerWithPolicy(t,
+		handlerDeps{idp: idp, exchanger: exchanger, minter: &stubMinter{}, members: newTenancyStore(t)},
 		oauth.ProvisionPolicy{Enabled: true})
 
 	rec := runCallback(t, handler)
@@ -185,7 +191,8 @@ func TestCallbackPreExistingMemberLoginsWithoutProvision(t *testing.T) {
 		t.Fatalf("seed membership: %v", err)
 	}
 
-	handler := newHandlerWithPolicy(t, idp, exchanger, &stubMinter{}, members,
+	handler := newHandlerWithPolicy(t,
+		handlerDeps{idp: idp, exchanger: exchanger, minter: &stubMinter{}, members: members},
 		oauth.ProvisionPolicy{Enabled: false})
 
 	rec := runCallback(t, handler)

@@ -50,7 +50,16 @@ func openStore(t *testing.T) *postgres.Store {
 func TestStoreConformance(t *testing.T) {
 	t.Parallel()
 
-	storetest.RunConformance(t, openStore)
+	storetest.RunConformance(t, &storetest.Suites{
+		Runs:        storetest.RunSuite(openStore),
+		Approvals:   storetest.ApprovalSuite(openStore),
+		Governance:  storetest.GovernanceSuite(openStore),
+		Suggestions: storetest.SuggestionSuite(openStore),
+		Versions:    storetest.VersionSuite(openStore),
+		Chat:        storetest.ChatSuite(openStore),
+		Bridges:     storetest.BridgeSuite(openStore),
+		Threads:     storetest.ThreadSuite(openStore),
+	})
 }
 
 // TestOpenReAddsParentRunIDColumn proves the guarded ALTER upgrades a Postgres

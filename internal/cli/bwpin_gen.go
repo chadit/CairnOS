@@ -8,13 +8,13 @@ package cli
 // both archives itself. The names are recorded rather than derived, because
 // Bitwarden has renamed the archives between releases.
 const (
-	bwVersion = "2026.9.1"
+	bwVersion = "2026.11.1"
 
-	bwLinuxArchive       = "bw-linux-2026.9.1.zip"
-	bwLinuxArchiveSHA256 = "84289eaf59d691f04242605112f21b00e8dba65acdedbc60dde001a2860f2097"
-	bwLinuxBinarySHA256  = "36a952f0632814b79ee4a125b3dacb85d11be20c8b63eb19ca42b686cc90e20b"
+	bwLinuxArchive       = "bw-bit-linux-2026.11.1.zip"
+	bwLinuxArchiveSHA256 = "4c074b8d7a4365075d6628a224f65f29e6797d806b0896850973997464346622"
+	bwLinuxBinarySHA256  = "0c8c2159f9c5ca5f90e5f1ef040f91e07f0022f99196154cb7963a1220b646ec"
 
-	bwMacOSArchive       = "bw-macos-2026.9.1.zip"
-	bwMacOSArchiveSHA256 = "7996558e562a7e5d1ef167f625e4dfde0230fe87246e01caf647aff5501ca658"
-	bwMacOSBinarySHA256  = "1f505d93a52201b34e66b61d5b6f7eb60ef611755206564c2c397d739cbbeb6c"
+	bwMacOSArchive       = "bw-bit-macos-2026.11.1.zip"
+	bwMacOSArchiveSHA256 = "3a6960251682d428ca35bb74ebb43f80ae061a5df21651141aa23a8e0b90d0c5"
+	bwMacOSBinarySHA256  = "b7d77abc5c59a8a5c98aab5078ea365e1420a1c8043e995a914e27576c005bf3"
 )

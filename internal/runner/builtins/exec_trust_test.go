@@ -282,6 +282,36 @@ func TestExecTrustCheckFailureIsTransient(t *testing.T) {
 	wantDenied(t, trustedExec(t, execConfig(nil), broken, spec).Validate(task), runner.ClassTransient)
 }
 
+// errTreeRead is what the tree-read fixture fails ls-tree with.
+var errTreeRead = errors.New("fatal: the fixture broke ls-tree")
+
+// TestExecTrustDenialKeepsTheGitFailure covers a trusted-source check whose
+// ref resolves and whose tree read then fails. The transient denial keeps that
+// git failure in its chain, so a reader can find it with errors.Is.
+func TestExecTrustDenialKeepsTheGitFailure(t *testing.T) {
+	t.Parallel()
+
+	spec := trustedCheckout(t)
+	git := isolatedGit()
+	treeReadFails := func(ctx context.Context, dir string, argv ...string) (string, error) {
+		if len(argv) > 0 && argv[0] == "ls-tree" {
+			return "", errTreeRead
+		}
+
+		return git(ctx, dir, argv...)
+	}
+
+	task := loadedTask(t, filepath.Join(spec.Dest, filepath.FromSlash(committedRel)))
+
+	err := trustedExec(t, execConfig(nil), treeReadFails, spec).Validate(task)
+
+	wantDenied(t, err, runner.ClassTransient)
+
+	if !errors.Is(err, errTreeRead) {
+		t.Fatalf("errors.Is(%v, errTreeRead) = false, want the git failure kept", err)
+	}
+}
+
 // TestExecTrustedRunsWithoutAnExecBlock covers a host whose only route through
 // the gate is a trusted source: with no [runner.exec] block, the action still
 // gets a deadline it can finish inside.

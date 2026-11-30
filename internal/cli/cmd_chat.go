@@ -71,14 +71,15 @@ func (a *App) cmdChat(ctx context.Context, args []string) int {
 
 	callCtx := bearerContext(sessionCtx, opts.token)
 
-	sessionID, personality, err := resolveSession(callCtx, client, &opts)
+	session, err := resolveSession(callCtx, client, &opts)
 	if err != nil {
 		a.printErrf("chat: %v\n", err)
 
 		return ExitFailure
 	}
 
-	a.printOutf("session %s (%s); type a message, /help for commands, /quit to exit\n", sessionID, personality)
+	a.printOutf("session %s (%s); type a message, /help for commands, /quit to exit\n",
+		session.GetId(), session.GetPersonality())
 
 	interrupts := a.interrupts
 	if interrupts == nil {
@@ -91,7 +92,7 @@ func (a *App) cmdChat(ctx context.Context, args []string) int {
 		interrupts = signals
 	}
 
-	repl := newChatREPL(a, client, sessionID, personality)
+	repl := newChatREPL(a, client, session)
 
 	return a.untilStopped(sessionCtx, func() int { return repl.run(callCtx, interrupts) })
 }
@@ -202,25 +203,24 @@ func (a *App) runChatSearch(ctx context.Context, client chatSessions, opts *chat
 }
 
 // resolveSession continues the session named on the flags, or creates a new
-// one when none was given. It returns the session id and personality to
-// converse in; a continued session reports its stored personality, not the
-// flag value.
-func resolveSession(ctx context.Context, client chatSessions, opts *chatOptions) (string, string, error) {
+// one when none was given. It returns the session to converse in; a continued
+// session reports its stored personality, not the flag value.
+func resolveSession(ctx context.Context, client chatSessions, opts *chatOptions) (*cairnosv1.ChatSession, error) {
 	if opts.session != "" {
 		resp, err := client.GetSession(ctx, &cairnosv1.GetSessionRequest{SessionId: opts.session})
 		if err != nil {
-			return "", "", fmt.Errorf("get session %s: %w", opts.session, err)
+			return nil, fmt.Errorf("get session %s: %w", opts.session, err)
 		}
 
-		return resp.GetSession().GetId(), resp.GetSession().GetPersonality(), nil
+		return resp.GetSession(), nil
 	}
 
 	resp, err := client.CreateSession(ctx, &cairnosv1.CreateSessionRequest{Personality: opts.personality})
 	if err != nil {
-		return "", "", fmt.Errorf("create session: %w", err)
+		return nil, fmt.Errorf("create session: %w", err)
 	}
 
-	return resp.GetSession().GetId(), resp.GetSession().GetPersonality(), nil
+	return resp.GetSession(), nil
 }
 
 // bearerContext attaches the bearer token to the outgoing call metadata when one

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Configuration sentinels, raised by NewClient before any request is built.
+// Configuration sentinels, raised by NewClientOver before any request is built.
 var (
 	// ErrNoURL reports an identity with no server URL.
 	ErrNoURL = errors.New("mattermost: server url is required")
@@ -85,7 +85,6 @@ type APIError struct {
 	Method     string
 	Message    string
 	RetryAfter time.Duration
-	Status     int
 	Class      ErrorClass
 }
 
@@ -121,7 +120,6 @@ func classifyStatus(method string, resp *http.Response) error {
 	failure := &APIError{
 		Method:  method,
 		Message: "server returned " + resp.Status,
-		Status:  status,
 	}
 
 	switch {

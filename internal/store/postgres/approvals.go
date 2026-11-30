@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -52,7 +53,7 @@ func (s *Store) GetApproval(ctx context.Context, runID, actionName string) (*sto
 		runID, actionName, store.WorkspaceFromContext(ctx))
 
 	approval, err := scanApproval(row)
-	if isNoRows(err) {
+	if errors.Is(err, errNoRows) {
 		return nil, fmt.Errorf("%w: %s/%s", store.ErrApprovalNotFound, runID, actionName)
 	}
 
@@ -81,12 +82,12 @@ func (s *Store) ListPendingApprovals(ctx context.Context, runID string) ([]*stor
 // the status = pending guard making a second concurrent decision a no-op. A
 // zero rows-affected means the gate is missing, already decided, or in another
 // workspace, all of which read as not-found, matching the sqlite backend.
-func (s *Store) DecideApproval(ctx context.Context, runID, actionName string, status store.ApprovalStatus, actor, comment string) error {
+func (s *Store) DecideApproval(ctx context.Context, runID, actionName string, decision store.Decision) error {
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE run_approvals
 		 SET status = $1, actor = $2, comment = $3, decided_at = $4
 		 WHERE run_id = $5 AND action_name = $6 AND workspace_id = $7 AND status = $8`,
-		string(status), actor, comment, time.Now().UTC(),
+		string(decision.Status), decision.Actor, decision.Comment, time.Now().UTC(),
 		runID, actionName, store.WorkspaceFromContext(ctx), string(store.ApprovalPending))
 	if err != nil {
 		return fmt.Errorf("decide approval %s/%s: %w", runID, actionName, err)
@@ -111,7 +112,7 @@ func scanApproval(row rowScanner) (*store.Approval, error) {
 	err := row.Scan(&approval.RunID, &approval.ActionName, &approval.WorkspaceID, &status,
 		&approval.Message, &approval.Actor, &approval.Comment, &createdAt, &decidedAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and ids
+		return nil, fmt.Errorf("scan approval: %w", err)
 	}
 
 	approval.Status = store.ApprovalStatus(status)

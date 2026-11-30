@@ -121,9 +121,9 @@ func bootServe(t *testing.T, dir string, env map[string]string) (*nettest.Networ
 	return network, outputAddr(t, stdout, httpAddrPattern, "HTTP"), outputAddr(t, stdout, grpcAddrPattern, "gRPC")
 }
 
-// postWebhook POSTs body to the ingress path and returns the status and the
-// decoded body.
-func postWebhook(t *testing.T, client *http.Client, httpAddr, token, body string) (int, []byte) {
+// postWebhook POSTs an empty JSON object, the body every case sends, to the
+// ingress path and returns the status and the decoded body.
+func postWebhook(t *testing.T, client *http.Client, httpAddr, token string) (int, []byte) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -131,7 +131,7 @@ func postWebhook(t *testing.T, client *http.Client, httpAddr, token, body string
 
 	url := "http://" + httpAddr + "/v1/hooks/" + token
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
 	if err != nil {
 		t.Fatalf("build webhook request: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestServeWebhookRunsUnderDefaultWorkspace(t *testing.T) {
 
 	network, httpAddr, grpcAddr := bootServe(t, dir, tokenEnv(hs256SecretEnv, fakeHS256Secret))
 
-	statusCode, body := postWebhook(t, network.Client(), httpAddr, prod, "{}")
+	statusCode, body := postWebhook(t, network.Client(), httpAddr, prod)
 	if statusCode != http.StatusAccepted {
 		t.Fatalf("webhook POST = %d, want 202\nbody: %s", statusCode, body)
 	}
@@ -258,7 +258,7 @@ func TestServeWebhookDisabledRoutes404(t *testing.T) {
 	// match it at the mux.
 	token := strings.Repeat("ab", 32)
 
-	statusCode, _ := postWebhook(t, network.Client(), httpAddr, token, "{}")
+	statusCode, _ := postWebhook(t, network.Client(), httpAddr, token)
 	if statusCode != http.StatusNotFound {
 		t.Fatalf("disabled webhook POST = %d, want 404", statusCode)
 	}

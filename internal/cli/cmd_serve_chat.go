@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 
 	"github.com/chadit/CairnOS/internal/api"
 	"github.com/chadit/CairnOS/internal/chat"
@@ -38,7 +39,7 @@ func (a *App) failServe(ctx context.Context, tel *telemetry.Telemetry, stage str
 func (a *App) prepareSources(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry) ([]sourcesync.Spec, int, bool) {
 	specs := sourceSpecs(cfg.Sources)
 
-	if err := sourcesync.EnsureAll(ctx, sourcesync.GitCommand, specs, a.logger); err != nil {
+	if err := sourcesync.EnsureAll(ctx, sourcesync.GitCommandWith(os.Environ()), specs, a.logger); err != nil {
 		return nil, a.failServe(ctx, tel, "sources", err), false
 	}
 
@@ -58,16 +59,16 @@ func reconcileSources(ctx context.Context, specs []sourcesync.Spec, reconcile bu
 // the API config and logs its endpoint. It returns an exit code and false on a
 // wiring failure, so the serve flow stays under the complexity ceiling. With
 // chat disabled, the agent is nil and ChatService stays unmounted.
-func (a *App) attachChat(ctx context.Context, cfg *config.Config, tel *telemetry.Telemetry, apiCfg *api.Config, deps *chatDeps) (*chat.Agent, *chat.Personalities, int, bool) {
-	agent, personalities, err := buildChatAgent(cfg, deps)
+func (a *App) attachChat(ctx context.Context, mount *serveMount, deps *chatDeps) (*chat.Agent, *chat.Personalities, int, bool) {
+	agent, personalities, err := buildChatAgent(mount.cfg, deps)
 	if err != nil {
-		return nil, nil, a.failServe(ctx, tel, "chat", err), false
+		return nil, nil, a.failServe(ctx, mount.tel, "chat", err), false
 	}
 
 	if agent != nil {
-		apiCfg.Chat = agent
+		mount.apiCfg.Chat = agent
 
-		a.printOutf("chat available at %s/v1/chat\n", "http://"+cfg.API.HTTP)
+		a.printOutf("chat available at %s/v1/chat\n", "http://"+mount.cfg.API.HTTP)
 	}
 
 	return agent, personalities, ExitOK, true
@@ -106,7 +107,7 @@ func buildChatAgent(cfg *config.Config, deps *chatDeps) (*chat.Agent, *chat.Pers
 	// see the same library.
 	source := skillSourceAdapter{lib: skills.New(deps.skillsDir, deps.logger)}
 
-	tools := chat.BuildToolSet(chatReadTools(deps.memory, deps.vault, source, deps.registry))
+	tools := chat.BuildToolSet(chatReadTools(deps, source))
 
 	trigger := api.NewChatWorkflowTrigger(deps.manager, api.NewWorkflowResolver(deps.workflowsDir, deps.logger))
 
@@ -181,20 +182,19 @@ type chatDeps struct {
 }
 
 // chatReadTools builds the read tools the chat agent runs inline: memory, vault
-// query, skill, and the usage probe, each only when its dependency is present.
-// The probe is the registry's own instance, so chat reads the same launchers and
-// hosts a workflow action does.
-func chatReadTools(
-	mem memory.Store, vaultStore vault.Store, skillSource chat.SkillSource, registry *runner.Registry,
-) map[string]runner.Runner {
+// query, skill, and the usage probe, each only when its dependency in deps, or
+// skillSource, is present. The probe is the registry's own instance, so chat
+// reads the same launchers and hosts a workflow action does.
+func chatReadTools(deps *chatDeps, skillSource chat.SkillSource) map[string]runner.Runner {
 	tools := map[string]runner.Runner{}
+	registry := deps.registry
 
-	if mem != nil {
-		tools[chat.ToolMemory] = builtins.NewMemoryTool(mem)
+	if deps.memory != nil {
+		tools[chat.ToolMemory] = builtins.NewMemoryTool(deps.memory)
 	}
 
-	if vaultStore != nil {
-		tools[chat.ToolVaultQuery] = builtins.NewVaultQueryTool(vaultStore)
+	if deps.vault != nil {
+		tools[chat.ToolVaultQuery] = builtins.NewVaultQueryTool(deps.vault)
 	}
 
 	if skillSource != nil {

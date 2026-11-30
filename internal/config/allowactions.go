@@ -167,13 +167,12 @@ func insertAllowAction(text, name string, listed bool) (string, error) {
 	}
 
 	quoted := strconv.Quote(name)
-	eol := lineEnding(text)
 
 	if loc == nil {
 		return insertAfterHeader(text, bodyStart, keyAllowActions+" = ["+quoted+"]"), nil
 	}
 
-	return appendToArray(text, bodyStart+loc[1], quoted, eol)
+	return appendToArray(text, bodyStart+loc[1], quoted)
 }
 
 // lineEnding answers the newline an inserted line uses, so a CRLF file gains
@@ -253,7 +252,7 @@ func lineAt(text string, offset int) (string, int) {
 // appendToArray adds quoted to the array opening at open. A one-line array
 // gets ", name" before its bracket; a multi-line array gets a new element line
 // above its closing bracket, matching the last element's indent and comma.
-func appendToArray(text string, open int, quoted, eol string) (string, error) {
+func appendToArray(text string, open int, quoted string) (string, error) {
 	if open >= len(text) || text[open] != '[' {
 		return "", fmt.Errorf("%w: allow_actions is not an inline array", ErrAllowActionsShape)
 	}
@@ -265,27 +264,43 @@ func appendToArray(text string, open int, quoted, eol string) (string, error) {
 		return "", err
 	}
 
+	array := inlineArray{text: text, open: open, closeAt: closeAt, lastValueEnd: scan.lastValueEnd}
+
 	if !strings.Contains(text[open:closeAt], "\n") {
-		return appendOneLine(text, open, closeAt, scan.lastValueEnd, quoted), nil
+		return array.appendOneLine(quoted), nil
 	}
 
-	return appendMultiLine(text, open, closeAt, scan.lastValueEnd, quoted, eol)
+	return array.appendMultiLine(quoted)
 }
 
-func appendOneLine(text string, open, closeAt, lastValueEnd int, quoted string) string {
+// inlineArray is one scanned TOML array inside text: the offsets of its
+// brackets and of the end of its last value or comma, -1 when it is empty.
+type inlineArray struct {
+	text         string
+	open         int
+	closeAt      int
+	lastValueEnd int
+}
+
+func (a inlineArray) appendOneLine(quoted string) string {
+	text := a.text
+
 	switch {
-	case lastValueEnd < 0:
-		return text[:open] + "[" + quoted + "]" + text[closeAt+1:]
-	case text[lastValueEnd-1] == ',':
-		return text[:lastValueEnd] + " " + quoted + text[lastValueEnd:]
+	case a.lastValueEnd < 0:
+		return text[:a.open] + "[" + quoted + "]" + text[a.closeAt+1:]
+	case text[a.lastValueEnd-1] == ',':
+		return text[:a.lastValueEnd] + " " + quoted + text[a.lastValueEnd:]
 	default:
-		return text[:lastValueEnd] + ", " + quoted + text[lastValueEnd:]
+		return text[:a.lastValueEnd] + ", " + quoted + text[a.lastValueEnd:]
 	}
 }
 
-func appendMultiLine(text string, open, closeAt, lastValueEnd int, quoted, eol string) (string, error) {
-	closeLine := strings.LastIndexByte(text[:closeAt], '\n') + 1
-	closeIndent := text[closeLine:closeAt]
+func (a inlineArray) appendMultiLine(quoted string) (string, error) {
+	text, lastValueEnd := a.text, a.lastValueEnd
+	eol := lineEnding(text)
+
+	closeLine := strings.LastIndexByte(text[:a.closeAt], '\n') + 1
+	closeIndent := text[closeLine:a.closeAt]
 
 	if strings.TrimLeft(closeIndent, " \t") != "" {
 		return "", fmt.Errorf("%w: a multi-line allow_actions needs its closing bracket on a line of its own",
@@ -299,7 +314,7 @@ func appendMultiLine(text string, open, closeAt, lastValueEnd int, quoted, eol s
 	valueLine := strings.LastIndexByte(text[:lastValueEnd], '\n') + 1
 
 	indent := closeIndent + newElementIndent
-	if valueLine > open {
+	if valueLine > a.open {
 		indent = text[valueLine : valueLine+len(text[valueLine:])-len(strings.TrimLeft(text[valueLine:], " \t"))]
 	}
 

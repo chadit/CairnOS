@@ -167,9 +167,10 @@ type Config struct {
 
 	// OnEvent observes run starts, action transitions, and run finishes, so
 	// the API can stream a run live. Nil means no observer. The engine calls
-	// it synchronously from scheduling and worker goroutines: the hook has
-	// to come back promptly and never block, or it stalls the scheduler.
-	OnEvent func(Event)
+	// it synchronously from scheduling and worker goroutines, so a hook that
+	// blocks stalls the scheduler. The event is the engine's own, so the hook
+	// reads it and never changes it.
+	OnEvent func(*Event)
 
 	// Hostname answers ${{ system.hostname }}. Injected so a test pins the
 	// name; nil means os.Hostname.
@@ -200,19 +201,30 @@ type Config struct {
 	MaxCallDepth int
 }
 
+// Stores is what the engine persists through, one narrow store role per
+// field, so a test can wrap the run writes without standing in for the reads.
+// A nil field panics on the first call that needs it, as a nil store did.
+type Stores struct {
+	store.RunWriter
+	store.RunReader
+	store.ApprovalStore
+}
+
 // Engine executes workflows against a runner registry and a durable store.
 // Safe for concurrent use; runs share the breaker set and the registry.
 type Engine struct {
-	store    store.Store
+	store    Stores
 	registry *runner.Registry
 	breakers *reliability.BreakerSet
 	cfg      Config
 }
 
-// New builds an engine, normalizing config defaults.
-//
-//nolint:gocritic // hugeParam: New runs once per process and keeps its own Config copy, so the value pass is deliberate
-func New(cfg Config, registry *runner.Registry, stateStore store.Store) *Engine {
+// New builds an engine, normalizing config defaults. The engine keeps its own
+// copy of config with the defaults filled in, so the caller's struct is never
+// written.
+func New(config *Config, registry *runner.Registry, stores Stores) *Engine {
+	cfg := *config
+
 	if cfg.MaxConcurrentActions <= 0 {
 		cfg.MaxConcurrentActions = defaultMaxConcurrent
 	}
@@ -240,7 +252,7 @@ func New(cfg Config, registry *runner.Registry, stateStore store.Store) *Engine 
 	return &Engine{
 		cfg:      cfg,
 		registry: registry,
-		store:    stateStore,
+		store:    stores,
 		breakers: reliability.NewBreakerSet(cfg.Breaker),
 	}
 }
@@ -293,12 +305,12 @@ func (e *Engine) RunWorkflow(ctx context.Context, flow *workflow.Workflow, input
 	// and finishRun write detached: the manager hands out the reserved run id
 	// before this write lands, so a Cancel arriving in that window would kill
 	// the insert and leave the run with no record to mark canceled. Detached,
-	// the record always exists and the cancel settles it in executeDAG.
+	// the record always exists and the cancel settles it in executeSeededDAG.
 	if err := e.store.CreateRun(context.WithoutCancel(ctx), run); err != nil {
 		return nil, fmt.Errorf("create run: %w", err)
 	}
 
-	e.executeDAG(ctx, flow, run, validated)
+	e.executeSeededDAG(ctx, flow, run, runSeeds{})
 
 	return run, nil
 }
@@ -336,16 +348,20 @@ func (e *Engine) checkRunners(flow *workflow.Workflow, inputs map[string]any) er
 
 		rnr, registered := e.registry.Get(action.Runner)
 		if !registered {
-			errs = append(errs, errf(workflow.CodeInvalid,
-				"action %q needs runner %q, which is not registered", name, action.Runner))
+			errs = append(errs, &cairnerr.Error{
+				Code:    workflow.CodeInvalid,
+				Message: fmt.Sprintf("action %q needs runner %q, which is not registered", name, action.Runner),
+			})
 
 			continue
 		}
 
 		for _, provider := range action.Fallback {
 			if _, ok := e.registry.Get(provider); !ok {
-				errs = append(errs, errf(workflow.CodeInvalid,
-					"action %q lists fallback runner %q, which is not registered", name, provider))
+				errs = append(errs, &cairnerr.Error{
+					Code:    workflow.CodeInvalid,
+					Message: fmt.Sprintf("action %q lists fallback runner %q, which is not registered", name, provider),
+				})
 			}
 		}
 
@@ -359,7 +375,10 @@ func (e *Engine) checkRunners(flow *workflow.Workflow, inputs map[string]any) er
 		}
 
 		if err := rnr.Validate(task); err != nil {
-			errs = append(errs, errf(workflow.CodeInvalid, "action %q params: %v", name, err))
+			errs = append(errs, &cairnerr.Error{
+				Code:    workflow.CodeInvalid,
+				Message: fmt.Sprintf("action %q params: %v", name, err),
+			})
 		}
 	}
 
@@ -392,7 +411,10 @@ func (e *Engine) checkAgentAction(action *workflow.Action) cairnerr.Errors {
 		return cairnerr.Errors{cerr}
 	}
 
-	return cairnerr.Errors{errf(workflow.CodeInvalid, "agent action %q: %v", action.Name, err)}
+	return cairnerr.Errors{&cairnerr.Error{
+		Code:    workflow.CodeInvalid,
+		Message: fmt.Sprintf("agent action %q: %v", action.Name, err),
+	}}
 }
 
 // validateInputs applies the run-input rules from the workflow schema:
@@ -403,7 +425,10 @@ func validateInputs(decls map[string]workflow.InputDecl, supplied map[string]any
 
 	for _, name := range slices.Sorted(maps.Keys(supplied)) {
 		if _, declared := decls[name]; !declared {
-			errs = append(errs, errf(workflow.CodeInvalid, "unknown input %q", name))
+			errs = append(errs, &cairnerr.Error{
+				Code:    workflow.CodeInvalid,
+				Message: fmt.Sprintf("unknown input %q", name),
+			})
 		}
 	}
 
@@ -421,15 +446,20 @@ func validateInputs(decls map[string]workflow.InputDecl, supplied map[string]any
 			}
 
 			if decl.MustBeSupplied() {
-				errs = append(errs, errf(workflow.CodeInvalid, "required input %q was not supplied", name))
+				errs = append(errs, &cairnerr.Error{
+					Code:    workflow.CodeInvalid,
+					Message: fmt.Sprintf("required input %q was not supplied", name),
+				})
 			}
 
 			continue
 		}
 
 		if !inputMatches(decl.Type, value) {
-			errs = append(errs, errf(workflow.CodeInvalid,
-				"input %q must be %s, got %T", name, decl.Type, value))
+			errs = append(errs, &cairnerr.Error{
+				Code:    workflow.CodeInvalid,
+				Message: fmt.Sprintf("input %q must be %s, got %T", name, decl.Type, value),
+			})
 
 			continue
 		}
@@ -508,11 +538,7 @@ func fallbackID() string {
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 
 	var buf [idRandomBytes]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		// crypto/rand failure is unrecoverable per its contract; degrade to
-		// the timestamp alone rather than panicking in library code.
-		return stamp
-	}
+	rand.Read(buf[:])
 
 	return stamp + "-" + hex.EncodeToString(buf[:])
 }

@@ -33,6 +33,7 @@ package agentloop
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
@@ -42,38 +43,51 @@ import (
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
-// StepWriter persists transcript steps; store.Store satisfies it.
+// StepWriter persists transcript steps; store.AgentStepStore satisfies it.
 type StepWriter interface {
 	AppendAgentStep(ctx context.Context, step *store.AgentStep) error
 }
 
-// Instrumentation observes loop iterations and tool calls so the telemetry layer
-// can hang per-iteration child spans under the action's span and feed the two
-// agent metrics without the loop importing a telemetry SDK. The engine threads
-// the action scope through ctx. Implementations must be concurrency-safe and
-// return promptly; each finish func is called exactly once.
+// Instrumentation lets the telemetry layer hang per-iteration child spans
+// under the action's span and feed the two agent metrics without the loop
+// importing a telemetry SDK. Implementations must be concurrency-safe and
+// return promptly. Each hook opens its scope, calls work exactly once with a
+// context carrying the scope, and closes the scope before it returns what
+// work did.
 type Instrumentation interface {
-	// DriverCall opens one driver turn's scope under the action scope in
-	// ctx; iteration is 1-based. The finish func receives the turn's usage
-	// and error.
-	DriverCall(ctx context.Context, actionName string, iteration int) (context.Context, func(usage runner.Usage, err error))
+	// InDriverCall runs work, one driver turn, inside its scope under the
+	// action scope in ctx; iteration is 1-based.
+	InDriverCall(
+		ctx context.Context, actionName string, iteration int, work func(context.Context) (runner.Result, error),
+	) (runner.Result, error)
 
-	// ToolCall opens one tool execution's scope under the action scope in
-	// ctx. The finish func receives the tool's usage and outcome.
-	ToolCall(ctx context.Context, actionName, tool string) (context.Context, func(usage runner.Usage, err error))
+	// InToolCall runs work, one tool execution, inside its scope under the
+	// action scope in ctx.
+	InToolCall(ctx context.Context, actionName, tool string, work func(context.Context) ToolOutcome) ToolOutcome
+}
+
+// ToolOutcome is what one tool execution handed back to the loop. A failure
+// is data the driver reads on its next turn rather than an error that stops
+// the loop, so it travels with the output and usage it came with.
+type ToolOutcome struct {
+	Output any
+	Err    error
+	Usage  runner.Usage
 }
 
 // nopInstrumentation is the default when New receives nil instrumentation.
 type nopInstrumentation struct{}
 
-// DriverCall implements Instrumentation.
-func (nopInstrumentation) DriverCall(ctx context.Context, _ string, _ int) (context.Context, func(runner.Usage, error)) {
-	return ctx, func(runner.Usage, error) {}
+// InDriverCall implements Instrumentation.
+func (nopInstrumentation) InDriverCall(
+	ctx context.Context, _ string, _ int, work func(context.Context) (runner.Result, error),
+) (runner.Result, error) {
+	return work(ctx)
 }
 
-// ToolCall implements Instrumentation.
-func (nopInstrumentation) ToolCall(ctx context.Context, _, _ string) (context.Context, func(runner.Usage, error)) {
-	return ctx, func(runner.Usage, error) {}
+// InToolCall implements Instrumentation.
+func (nopInstrumentation) InToolCall(ctx context.Context, _, _ string, work func(context.Context) ToolOutcome) ToolOutcome {
+	return work(ctx)
 }
 
 // Loop executes agent actions against a runner registry, an optional
@@ -86,16 +100,30 @@ type Loop struct {
 	instr    Instrumentation
 }
 
-// New builds a Loop. memoryStore may be nil: no memory section loads into
-// prompts, and wiring leaves the memory tool unregistered. steps may be
-// nil in embedders that do not persist transcripts, and instr may be nil
-// when nothing observes the loop.
-func New(registry *runner.Registry, memoryStore memory.Store, steps StepWriter, instr Instrumentation) *Loop {
+// Options holds the Loop's optional collaborators, so an embedder names only
+// the ones it wires and a nil field reads as absent rather than as a
+// positional nil whose meaning depends on its slot.
+type Options struct {
+	// Memory may be nil: no memory section loads into prompts, and wiring
+	// leaves the memory tool unregistered.
+	Memory memory.Store
+
+	// Steps may be nil in embedders that do not persist transcripts.
+	Steps StepWriter
+
+	// Instrumentation may be nil when nothing observes the loop.
+	Instrumentation Instrumentation
+}
+
+// New builds a Loop over the runner registry, with the optional collaborators
+// in opts. Each nil field behaves as its Options doc describes.
+func New(registry *runner.Registry, opts Options) *Loop {
+	instr := opts.Instrumentation
 	if instr == nil {
 		instr = nopInstrumentation{}
 	}
 
-	return &Loop{registry: registry, memory: memoryStore, steps: steps, instr: instr}
+	return &Loop{registry: registry, memory: opts.Memory, steps: opts.Steps, instr: instr}
 }
 
 // Execute runs the loop for one agent action; the engine resolves the goal
@@ -171,17 +199,20 @@ func (l *Loop) bind(action *workflow.Action) *binding {
 func (b *binding) bindDriver(registry *runner.Registry, action *workflow.Action) {
 	rnr, registered := registry.Get(action.Driver)
 	if !registered {
-		b.problems = append(b.problems, errf(CodeDriverIncapable,
-			"agent action %q driver %q is not a registered runner", action.Name, action.Driver))
+		b.problems = append(b.problems, &cairnerr.Error{
+			Code:    CodeDriverIncapable,
+			Message: fmt.Sprintf("agent action %q driver %q is not a registered runner", action.Name, action.Driver),
+		})
 
 		return
 	}
 
 	caller, capable := rnr.(runner.ToolCaller)
 	if !capable {
-		b.problems = append(b.problems, errf(CodeDriverIncapable,
-			"agent action %q driver %q lacks native tool calling; drivers must implement runner.ToolCaller",
-			action.Name, action.Driver))
+		b.problems = append(b.problems, &cairnerr.Error{
+			Code:    CodeDriverIncapable,
+			Message: fmt.Sprintf("agent action %q driver %q lacks native tool calling; drivers must implement runner.ToolCaller", action.Name, action.Driver),
+		})
 
 		return
 	}
@@ -204,17 +235,20 @@ func (b *binding) bindTool(registry *runner.Registry, action *workflow.Action, n
 
 	rnr, registered := registry.Get(name)
 	if !registered {
-		b.problems = append(b.problems, errf(workflow.CodeInvalid,
-			"agent action %q tool %q is not a registered runner", action.Name, name))
+		b.problems = append(b.problems, &cairnerr.Error{
+			Code:    workflow.CodeInvalid,
+			Message: fmt.Sprintf("agent action %q tool %q is not a registered runner", action.Name, name),
+		})
 
 		return
 	}
 
 	describer, describable := rnr.(runner.Describer)
 	if !describable {
-		b.problems = append(b.problems, errf(workflow.CodeInvalid,
-			"agent action %q tool %q does not implement runner.Describer, so the driver cannot see it",
-			action.Name, name))
+		b.problems = append(b.problems, &cairnerr.Error{
+			Code:    workflow.CodeInvalid,
+			Message: fmt.Sprintf("agent action %q tool %q does not implement runner.Describer, so the driver cannot see it", action.Name, name),
+		})
 
 		return
 	}

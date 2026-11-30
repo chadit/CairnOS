@@ -68,9 +68,9 @@ func (c *Core) sendProposal(ctx context.Context, inbound *Inbound, sessionID str
 
 	ref, err := inbound.Out.SendProposal(ctx, &inbound.Addr, sessionID, proposal)
 	if err != nil {
-		c.metrics.SendFailure(inbound.Addr.Transport, inbound.Addr.Identity)
+		c.metrics.SendFailure(ctx, inbound.Addr.Transport, inbound.Addr.Identity)
 		c.log.ErrorContext(ctx, "bridge proposal send failed",
-			"error", errf(CodeSendFailed, "send proposal to %s %s: %v", inbound.Addr.Transport, inbound.Addr.ChatKey, err))
+			"error", fmt.Errorf("send proposal to %s %s: %w", inbound.Addr.Transport, inbound.Addr.ChatKey, err))
 
 		return
 	}
@@ -200,14 +200,14 @@ func (c *Core) resolveDecision(ctx context.Context, inbound *Inbound, sessionID 
 	}
 
 	if inbound.Sender.ID != entry.opener {
-		c.metrics.Confirm(inbound.Addr.Transport, inbound.Addr.Identity, ConfirmRefused)
+		c.metrics.Confirm(ctx, inbound.Addr.Transport, inbound.Addr.Identity, ConfirmRefused)
 		c.send(ctx, inbound.Out, &inbound.Addr, msgNotOpener)
 
 		return
 	}
 
 	if approve && !inbound.Grant.AllowConfirm {
-		c.metrics.Confirm(inbound.Addr.Transport, inbound.Addr.Identity, ConfirmRefused)
+		c.metrics.Confirm(ctx, inbound.Addr.Transport, inbound.Addr.Identity, ConfirmRefused)
 		c.send(ctx, inbound.Out, &inbound.Addr, msgNoGrant)
 
 		return
@@ -246,12 +246,12 @@ func (c *Core) resolveConfirm(ctx context.Context, inbound *Inbound, sessionID s
 	}
 
 	if approve {
-		c.metrics.Confirm(inbound.Addr.Transport, inbound.Addr.Identity, ConfirmApproved)
+		c.metrics.Confirm(ctx, inbound.Addr.Transport, inbound.Addr.Identity, ConfirmApproved)
 
 		return
 	}
 
-	c.metrics.Confirm(inbound.Addr.Transport, inbound.Addr.Identity, ConfirmDenied)
+	c.metrics.Confirm(ctx, inbound.Addr.Transport, inbound.Addr.Identity, ConfirmDenied)
 }
 
 // relayConfirm streams a confirmed turn's events to the conversation: run-started
@@ -312,7 +312,7 @@ func (c *Core) expireProposal(ctx context.Context, sessionID string, entry *rout
 		return
 	}
 
-	c.metrics.Confirm(entry.addr.Transport, entry.addr.Identity, ConfirmExpired)
+	c.metrics.Confirm(ctx, entry.addr.Transport, entry.addr.Identity, ConfirmExpired)
 
 	expirer, marks := entry.out.(Expirer)
 	if !marks {

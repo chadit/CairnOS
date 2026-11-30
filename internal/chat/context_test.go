@@ -4,13 +4,16 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chadit/CairnOS/internal/chat"
 	"github.com/chadit/CairnOS/internal/store"
-	"github.com/chadit/CairnOS/internal/store/sqlite"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -44,7 +47,7 @@ func newContextAgent(t *testing.T, driver *scriptedDriver, deps contextDeps) *ch
 		ContextDir:    deps.contextDir,
 		FileAllowlist: deps.allowlist,
 		MaxFileBytes:  deps.maxBytes,
-		NewID:         sqlite.NewID,
+		NewID:         store.NewID,
 	})
 }
 
@@ -256,7 +259,8 @@ func TestFileRefInlinesContained(t *testing.T) {
 
 // TestFileRefContainmentRefusals covers the refusal cases that must all read the
 // same note: a sibling directory sharing the root's name prefix, a symlink
-// inside the root pointing outside, and a missing file.
+// inside the root pointing outside, a .. path climbing out of the root, and a
+// missing file.
 func TestFileRefContainmentRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -283,9 +287,10 @@ func TestFileRefContainmentRefusals(t *testing.T) {
 	}
 
 	escape := filepath.Join(root, "escape")
-	if err := os.Symlink(outside, escape); err != nil {
-		t.Fatalf("symlink escape: %v", err)
-	}
+
+	symlinktest.Link(t, outside, escape)
+
+	sep := string(os.PathSeparator)
 
 	tests := []struct {
 		name   string
@@ -293,6 +298,8 @@ func TestFileRefContainmentRefusals(t *testing.T) {
 	}{
 		{name: "sibling_prefix", target: siblingFile},
 		{name: "symlink_escape", target: escape},
+		// Concatenated rather than joined, because Join would clean the .. away.
+		{name: "dotdot_escape", target: root + sep + ".." + sep + "outside.txt"},
 		{name: "missing_file", target: filepath.Join(root, "nope.txt")},
 	}
 
@@ -336,9 +343,8 @@ func TestFileRefSymlinkedRootMatches(t *testing.T) {
 	}
 
 	linkDir := filepath.Join(base, "link")
-	if err := os.Symlink(realDir, linkDir); err != nil {
-		t.Fatalf("symlink root: %v", err)
-	}
+
+	symlinktest.Link(t, realDir, linkDir)
 
 	target := filepath.Join(linkDir, "doc.md")
 
@@ -353,6 +359,266 @@ func TestFileRefSymlinkedRootMatches(t *testing.T) {
 	notes := toolNotes(t, agent, sessionID)
 	if len(notes) != 1 || !strings.HasPrefix(notes[0], "inlined @"+target) {
 		t.Fatalf("tool notes = %#v, want one inline note for the symlinked-root target", notes)
+	}
+}
+
+// TestFileRefLinkAcrossRootsInlines proves a symlink inside one allowlisted root
+// that points into another allowlisted root still inlines, because each root is
+// checked against the resolved target rather than only the root the path names.
+func TestFileRefLinkAcrossRootsInlines(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	rootA := filepath.Join(base, "a")
+	rootB := filepath.Join(base, "b")
+
+	for _, dir := range []string{rootA, rootB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir root: %v", err)
+		}
+	}
+
+	const content = "lives in root b"
+
+	if err := os.WriteFile(filepath.Join(rootB, "doc.md"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write doc: %v", err)
+	}
+
+	link := filepath.Join(rootA, "doc.md")
+
+	symlinktest.Link(t, filepath.Join(rootB, "doc.md"), link)
+
+	driver := &scriptedDriver{turns: []runner.Result{finalTurn(plainAnswer)}}
+	agent := newContextAgent(t, driver, contextDeps{allowlist: []string{rootA, rootB}, maxBytes: bigCap})
+	sessionID := newSession(t, agent)
+
+	if _, err := sendMessage(t, agent, sessionID, "read @"+link); err != nil {
+		t.Fatalf("send message: %v", err)
+	}
+
+	want := fmt.Sprintf("inlined @%s (%d bytes):\n%s", link, len(content), content)
+	if notes := toolNotes(t, agent, sessionID); len(notes) != 1 || notes[0] != want {
+		t.Fatalf("tool notes = %#v, want one inline note %q", notes, want)
+	}
+}
+
+// TestFileRefAllowedFileInlines proves an allowlist entry that names a file
+// inlines that file, while a neighbor in the same folder stays refused.
+func TestFileRefAllowedFileInlines(t *testing.T) {
+	t.Parallel()
+
+	const content = "the one allowed file"
+
+	base := t.TempDir()
+	allowed := filepath.Join(base, "notes.md")
+	neighbor := filepath.Join(base, "other.md")
+
+	for _, path := range []string{allowed, neighbor} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	for _, testCase := range []struct {
+		name   string
+		target string
+		want   string
+	}{
+		{name: "the named file", target: allowed, want: fmt.Sprintf("inlined @%s (%d bytes):\n%s", allowed, len(content), content)},
+		{name: "a neighbor", target: neighbor, want: fmt.Sprintf("refused @%s: outside the configured file allowlist", neighbor)},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			driver := &scriptedDriver{turns: []runner.Result{finalTurn(plainAnswer)}}
+			agent := newContextAgent(t, driver, contextDeps{allowlist: []string{allowed}, maxBytes: bigCap})
+			sessionID := newSession(t, agent)
+
+			if _, err := sendMessage(t, agent, sessionID, "read @"+testCase.target); err != nil {
+				t.Fatalf("send message: %v", err)
+			}
+
+			if notes := toolNotes(t, agent, sessionID); len(notes) != 1 || notes[0] != testCase.want {
+				t.Fatalf("tool notes = %#v, want %q", notes, testCase.want)
+			}
+		})
+	}
+}
+
+// TestFileRefNestedRootsIgnoreOrder proves that with nested allowed folders, an
+// outer folder the read cannot open does not hide the inner one, whichever
+// order the allowlist names them in.
+func TestFileRefNestedRootsIgnoreOrder(t *testing.T) {
+	t.Parallel()
+
+	const content = "below a search-only folder"
+
+	outer := filepath.Join(t.TempDir(), "x")
+	inner := filepath.Join(outer, "y")
+	target := filepath.Join(inner, "f.md")
+
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatalf("mkdir inner: %v", err)
+	}
+
+	if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+
+	searchOnly(t, outer)
+
+	want := fmt.Sprintf("inlined @%s (%d bytes):\n%s", target, len(content), content)
+
+	for _, testCase := range []struct {
+		name      string
+		allowlist []string
+	}{
+		{name: "outer first", allowlist: []string{outer, inner}},
+		{name: "inner first", allowlist: []string{inner, outer}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			driver := &scriptedDriver{turns: []runner.Result{finalTurn(plainAnswer)}}
+			agent := newContextAgent(t, driver, contextDeps{allowlist: testCase.allowlist, maxBytes: bigCap})
+			sessionID := newSession(t, agent)
+
+			if _, err := sendMessage(t, agent, sessionID, "read @"+target); err != nil {
+				t.Fatalf("send message: %v", err)
+			}
+
+			if notes := toolNotes(t, agent, sessionID); len(notes) != 1 || notes[0] != want {
+				t.Fatalf("tool notes = %#v, want one inline note %q", notes, want)
+			}
+		})
+	}
+}
+
+// TestFileRefRefusesBelowASearchOnlyFolder pins the read to os.Root: walking
+// by descriptor opens each folder below the root, which needs list permission,
+// while a read by path needs only search permission and would inline the file.
+func TestFileRefRefusesBelowASearchOnlyFolder(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	folder := filepath.Join(root, "s")
+	target := filepath.Join(folder, "f.md")
+
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatalf("mkdir folder: %v", err)
+	}
+
+	if err := os.WriteFile(target, []byte("unreachable through the root"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+
+	searchOnly(t, folder)
+
+	driver := &scriptedDriver{turns: []runner.Result{finalTurn(plainAnswer)}}
+	agent := newContextAgent(t, driver, contextDeps{allowlist: []string{root}, maxBytes: bigCap})
+	sessionID := newSession(t, agent)
+
+	if _, err := sendMessage(t, agent, sessionID, "read @"+target); err != nil {
+		t.Fatalf("send message: %v", err)
+	}
+
+	want := fmt.Sprintf("refused @%s: outside the configured file allowlist", target)
+	if notes := toolNotes(t, agent, sessionID); len(notes) != 1 || notes[0] != want {
+		t.Fatalf("tool notes = %#v, want one refusal note %q", notes, want)
+	}
+}
+
+// TestFileRefRefusesAFIFOWithoutHanging proves a FIFO at a referenced name is
+// refused at once, under a folder entry and as a file entry, where a plain
+// read would wait forever for a writer and hang the chat turn.
+func TestFileRefRefusesAFIFOWithoutHanging(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no FIFO a file read could block on")
+	}
+
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		t.Skipf("no mkfifo to stage a FIFO: %v", err)
+	}
+
+	folder := t.TempDir()
+	fifo := filepath.Join(folder, "pipe.md")
+
+	if out, err := exec.CommandContext(t.Context(), mkfifo, fifo).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo %s: %v: %s", fifo, err, out)
+	}
+
+	for _, testCase := range []struct {
+		name  string
+		entry string
+	}{
+		{name: "under a folder entry", entry: folder},
+		{name: "as a file entry", entry: fifo},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			driver := &scriptedDriver{turns: []runner.Result{finalTurn(plainAnswer)}}
+			agent := newContextAgent(t, driver, contextDeps{allowlist: []string{testCase.entry}, maxBytes: bigCap})
+			sessionID := newSession(t, agent)
+
+			sent := make(chan error, sendResults)
+
+			go func() {
+				_, sendErr := sendMessage(t, agent, sessionID, "read @"+fifo)
+				sent <- sendErr
+			}()
+
+			select {
+			case sendErr := <-sent:
+				if sendErr != nil {
+					t.Fatalf("send message: %v", sendErr)
+				}
+			case <-time.After(fifoReadBound):
+				t.Fatalf("the read of a FIFO was still blocked after %s", fifoReadBound)
+			}
+
+			want := fmt.Sprintf("refused @%s: outside the configured file allowlist", fifo)
+			if notes := toolNotes(t, agent, sessionID); len(notes) != 1 || notes[0] != want {
+				t.Fatalf("tool notes = %#v, want one refusal note %q", notes, want)
+			}
+		})
+	}
+}
+
+// sendResults sizes the FIFO case's result channel for its one send, so the
+// sender never blocks when the case has already failed on the bound.
+const sendResults = 1
+
+// fifoReadBound is how long the FIFO case waits for a refusal. It returns in
+// milliseconds, and a read that blocked would never return, so the bound only
+// has to sit far above a loaded host's slowest turn.
+const fifoReadBound = 30 * time.Second
+
+// searchOnly leaves dir searchable but not listable for the rest of the test.
+// An account that can list it anyway, such as root or any Windows account,
+// cannot stage the case, so the test skips.
+func searchOnly(t *testing.T, dir string) {
+	t.Helper()
+
+	if err := os.Chmod(dir, 0o311); err != nil {
+		t.Fatalf("chmod %s: %v", dir, err)
+	}
+
+	// TempDir's removal has to list the folder, so the mode goes back first.
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Errorf("restore %s: %v", dir, err)
+		}
+	})
+
+	listing, err := os.Open(dir)
+	if err == nil {
+		_ = listing.Close()
+
+		t.Skipf("this account can open %s without list permission, so a search-only folder cannot be staged", dir)
 	}
 }
 

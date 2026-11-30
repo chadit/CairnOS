@@ -26,7 +26,7 @@ type Config struct {
 
 	// Credentials carries each [credential.<name>] block parsed and validated
 	// into a typed Credential (unlike Runners, which stays verbatim, because a
-	// credential's grant, token_url, and secret refs validate at Load).
+	// credential's grant, token_url, and secret refs validate at LoadWith).
 	Credentials map[string]Credential
 
 	// Sources carries each [source.<name>] block parsed and validated into a
@@ -196,7 +196,7 @@ type Secrets struct {
 	Backend string
 }
 
-// Secret backend names Load accepts. Named constants so the CLI backend guard,
+// Secret backend names LoadWith accepts. Named constants so the CLI backend guard,
 // the wiring source builder, and validation all agree on one spelling.
 const (
 	// SecretsBackendEnv reads secrets only from CAIRNOS_SECRET_<NAME>; no key
@@ -969,16 +969,10 @@ const (
 	defaultTokenAudience = defaultTokenIssuer
 )
 
-// Load resolves the configuration under this process's own environment. A
-// missing file is not an error (defaults serve); an unreadable or invalid file
-// is.
-func Load(path string) (Config, error) {
-	return LoadWith(path, environ.OS())
-}
-
-// LoadWith is Load over a supplied environment: defaults, the TOML file when
-// present, then the CAIRNOS_* overrides lookup answers. Taking the lookup lets
-// a caller state the overrides a case is about without exporting them into the
+// LoadWith resolves the configuration: defaults, the TOML file when present,
+// then the CAIRNOS_* overrides lookup answers. A missing file is not an error
+// (defaults serve); an unreadable or invalid file is. Taking the lookup lets a
+// caller state the overrides a case is about without exporting them into the
 // process every other case then reads.
 func LoadWith(path string, lookup environ.Lookup) (Config, error) {
 	cfg := Default()
@@ -1343,7 +1337,7 @@ type fileConfig struct {
 
 	// Host holds each [host.<name>] block verbatim, nested tool blocks included:
 	// go-toml hands the whole two-level shape back inside this one raw type, and
-	// parsing it here is what lets an unknown key at any level fail Load.
+	// parsing it here is what lets an unknown key at any level fail LoadWith.
 	Host map[string]map[string]any `toml:"host"`
 
 	// Source holds each [source.<name>] block verbatim for the same reason as

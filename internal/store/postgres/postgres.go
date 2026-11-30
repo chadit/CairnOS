@@ -1,4 +1,4 @@
-// Package postgres is the multi-node store.Store backend. It uses pgx/v5
+// Package postgres is the multi-node store backend. It uses pgx/v5
 // with pgxpool so the engine's many goroutines share a bounded connection
 // pool, creates the schema on Open so a fresh database is immediately
 // usable, and keeps identical semantics to the sqlite backend: same ULID
@@ -9,13 +9,11 @@ package postgres
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/oklog/ulid/v2"
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/pkg/runner"
@@ -178,8 +176,8 @@ CREATE INDEX IF NOT EXISTS idx_run_approvals_pending ON run_approvals(workspace_
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS parent_run_id TEXT;
 `
 
-// Store is the Postgres-backed implementation of store.Store. It is safe for
-// concurrent use: pgxpool hands out connections from a bounded pool, every
+// Store is the Postgres-backed implementation of every store role. It is safe
+// for concurrent use: pgxpool hands out connections from a bounded pool, every
 // statement carries its own ctx, and Postgres serializes conflicting writes
 // at the row level.
 type Store struct {
@@ -210,12 +208,6 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	}
 
 	return &Store{pool: pool}, nil
-}
-
-// NewID returns a ULID, identical to the sqlite backend so run ids are the
-// same time-sortable, coordination-free shape across backends.
-func NewID() string {
-	return ulid.Make().String()
 }
 
 // Pool exposes the underlying connection pool so the scheduler's
@@ -281,11 +273,11 @@ func collectRows[T any](rows pgx.Rows, operation string, scan func(rowScanner) (
 }
 
 // marshalJSON renders value as a JSONB parameter, or nil (SQL NULL) when
-// absent. Returning the bytes rather than a string lets pgx send them as
-// jsonb without a second parse.
-func marshalJSON(value any, absent bool) (any, error) {
+// absent: pgx sends a nil []byte as NULL. Returning the bytes rather than a
+// string lets pgx send them as jsonb without a second parse.
+func marshalJSON(value any, absent bool) ([]byte, error) {
 	if absent {
-		return nil, nil //nolint:nilnil // a nil JSONB parameter is the deliberate SQL NULL, not an error
+		return nil, nil
 	}
 
 	encoded, err := json.Marshal(value)
@@ -308,11 +300,6 @@ func unmarshalJSON(column []byte, target any) error {
 	}
 
 	return nil
-}
-
-// marshalError renders a run or action error for its error_json column.
-func marshalError(failure *cairnerr.Error) (any, error) {
-	return marshalJSON(failure, failure == nil)
 }
 
 // unmarshalError reads a nullable error_json column into target, leaving a
@@ -345,7 +332,7 @@ type usageRecord struct {
 }
 
 // marshalUsage renders usage for its usage_json column.
-func marshalUsage(usage runner.Usage) (any, error) {
+func marshalUsage(usage runner.Usage) ([]byte, error) {
 	record := usageRecord{
 		InputTokens:  usage.InputTokens,
 		OutputTokens: usage.OutputTokens,
@@ -373,10 +360,4 @@ func unmarshalUsage(column []byte) (runner.Usage, error) {
 		Latency:      time.Duration(record.LatencyNS),
 		Retries:      record.Retries,
 	}, nil
-}
-
-// isNoRows reports whether err is pgx's "query returned no rows" so GetRun
-// and GetSuggestion can translate it into their not-found sentinels.
-func isNoRows(err error) bool {
-	return errors.Is(err, errNoRows)
 }

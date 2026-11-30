@@ -9,28 +9,28 @@ import (
 )
 
 // ExecutionInstrumentation follows a run through its actions and runner calls,
-// the hooks that build the run -> action -> runner.call span tree. A Started
-// hook's context carries its scope into the work it covers, and each finish
-// func is called exactly once.
+// the hooks that build the run -> action -> runner.call span tree. Each In
+// hook opens its scope, calls work exactly once with a context that carries
+// the scope, and closes the scope before it returns.
 type ExecutionInstrumentation interface {
-	// RunStarted opens the run scope as the run record turns running. The
-	// finish func runs once the run is terminal, with status and error
-	// settled on the record.
-	RunStarted(ctx context.Context, run *store.Run) (context.Context, func(*store.Run))
+	// InRun runs work, the whole run from running to terminal, inside the
+	// run scope. The scope reads run's status and error once work returns.
+	InRun(ctx context.Context, run *store.Run, work func(context.Context))
 
-	// ActionStarted opens one executing action's scope under the run scope
-	// carried by ctx. The finish func receives the action's terminal row.
-	// Actions that never execute go through ActionSettled instead.
-	ActionStarted(ctx context.Context, action *workflow.Action) (context.Context, func(*store.ActionResult))
+	// InAction runs work, one executing action, inside its scope under the
+	// run scope carried by ctx, and returns the row work returns: the
+	// terminal row, or the waiting row of a parked approval. Actions that
+	// never execute go through ActionSettled instead.
+	InAction(ctx context.Context, action *workflow.Action, work func(context.Context) *store.ActionResult) *store.ActionResult
 
 	// ActionSettled records an action that reached a terminal state without
 	// executing: a skip, a pre-launch failure, or a missing agent executor.
 	// Counters move; no span opens, so duration views stay honest.
 	ActionSettled(ctx context.Context, result *store.ActionResult)
 
-	// CallStarted opens one runner.call attempt under the action scope in
-	// ctx. The finish func receives the attempt's usage and outcome.
-	CallStarted(ctx context.Context, call *Call) (context.Context, func(usage runner.Usage, err error))
+	// InCall runs work, one runner.call attempt, inside its scope under the
+	// action scope in ctx, and returns work's result and error unchanged.
+	InCall(ctx context.Context, call *Call, work func(context.Context) (runner.Result, error)) (runner.Result, error)
 }
 
 // BudgetInstrumentation receives the budget gate's spend readings and breaches.
@@ -74,21 +74,21 @@ type Call struct {
 // budget hooks have empty bodies.
 type nopInstrumentation struct{}
 
-// RunStarted implements Instrumentation.
-func (nopInstrumentation) RunStarted(ctx context.Context, _ *store.Run) (context.Context, func(*store.Run)) {
-	return ctx, func(*store.Run) {}
+// InRun implements Instrumentation.
+func (nopInstrumentation) InRun(ctx context.Context, _ *store.Run, work func(context.Context)) {
+	work(ctx)
 }
 
-// ActionStarted implements Instrumentation.
-func (nopInstrumentation) ActionStarted(ctx context.Context, _ *workflow.Action) (context.Context, func(*store.ActionResult)) {
-	return ctx, func(*store.ActionResult) {}
+// InAction implements Instrumentation.
+func (nopInstrumentation) InAction(ctx context.Context, _ *workflow.Action, work func(context.Context) *store.ActionResult) *store.ActionResult {
+	return work(ctx)
 }
 
 func (nopInstrumentation) ActionSettled(context.Context, *store.ActionResult) {}
 
-// CallStarted implements Instrumentation.
-func (nopInstrumentation) CallStarted(ctx context.Context, _ *Call) (context.Context, func(runner.Usage, error)) {
-	return ctx, func(runner.Usage, error) {}
+// InCall implements Instrumentation.
+func (nopInstrumentation) InCall(ctx context.Context, _ *Call, work func(context.Context) (runner.Result, error)) (runner.Result, error) {
+	return work(ctx)
 }
 
 func (nopInstrumentation) BudgetSpend(context.Context, string, float64, float64) {}

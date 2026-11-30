@@ -89,11 +89,11 @@ func Install(ctx context.Context, opts *InstallOptions) (InstallResult, error) {
 		hadPreviousManifest: found,
 	}
 
-	if err := installRuntime(ctx, opts, &build, &manifest, &result); err != nil {
+	if err := installRuntime(ctx, opts, &build, &result); err != nil {
 		return InstallResult{}, err
 	}
 
-	if err := installModel(ctx, opts, &manifest, &result); err != nil {
+	if err := installModel(ctx, opts, &result); err != nil {
 		return InstallResult{}, err
 	}
 
@@ -117,18 +117,17 @@ func installBuild(opts *InstallOptions) (Build, error) {
 }
 
 // installRuntime downloads and extracts the pinned llama.cpp build unless the
-// manifest and the filesystem already agree it is there.
-func installRuntime(
-	ctx context.Context, opts *InstallOptions, build *Build, manifest *Manifest, result *InstallResult,
-) error {
-	if !opts.Fetch.Force && manifest.RuntimeMatches(build) && fileExists(opts.Layout.ServerPath()) {
+// install record this pass started from and the filesystem already agree it is
+// there.
+func installRuntime(ctx context.Context, opts *InstallOptions, build *Build, result *InstallResult) error {
+	if !opts.Fetch.Force && result.previousManifest.RuntimeMatches(build) && fileExists(opts.Layout.ServerPath()) {
 		return nil
 	}
 
 	archive := filepath.Join(opts.Layout.Root(), build.Asset)
 	art := Artifact{
 		Name:   RuntimeName + " " + PinnedVersion,
-		URL:    buildURL(build, downloadHost(opts)),
+		URL:    buildURL(build, orDefault(opts.DownloadBase, githubDownloadBase)),
 		SHA256: build.SHA256,
 		Bytes:  build.Bytes,
 	}
@@ -142,7 +141,7 @@ func installRuntime(
 		return fmt.Errorf("clear %s: %w", staging, err)
 	}
 
-	if err := ExtractServer(archive, staging, build, MaxMemberBytes); err != nil {
+	if err := ExtractServer(archive, Extraction{Build: build, DestDir: staging, Limit: MaxMemberBytes}); err != nil {
 		return err
 	}
 
@@ -169,16 +168,16 @@ func installRuntime(
 // it, every setup or re-run would read 4.6 GB off disk to recompute a digest
 // that has not changed. A matching manifest entry next to a file of the
 // recorded size stands in for that read. Force still hashes.
-func installModel(ctx context.Context, opts *InstallOptions, manifest *Manifest, result *InstallResult) error {
+func installModel(ctx context.Context, opts *InstallOptions, result *InstallResult) error {
 	dest := opts.Layout.ModelPath(&opts.Model)
 
-	if !opts.Fetch.Force && manifest.ModelMatches(&opts.Model) && fileHasSize(dest, opts.Model.Bytes) {
+	if !opts.Fetch.Force && result.previousManifest.ModelMatches(&opts.Model) && fileHasSize(dest, opts.Model.Bytes) {
 		return nil
 	}
 
 	art := Artifact{
 		Name:   opts.Model.Name,
-		URL:    modelURL(&opts.Model, resolveHost(opts)),
+		URL:    modelURL(&opts.Model, orDefault(opts.ResolveBase, HuggingFaceBase)),
 		SHA256: opts.Model.SHA256,
 		Bytes:  opts.Model.Bytes,
 	}
@@ -282,16 +281,6 @@ func (l Layout) Purge() error {
 	}
 
 	return nil
-}
-
-// downloadHost is the GitHub release host this pass fetches from.
-func downloadHost(opts *InstallOptions) string {
-	return orDefault(opts.DownloadBase, githubDownloadBase)
-}
-
-// resolveHost is the Hugging Face host this pass fetches weights from.
-func resolveHost(opts *InstallOptions) string {
-	return orDefault(opts.ResolveBase, HuggingFaceBase)
 }
 
 // timestamp reads the injected clock, falling back to the wall clock.

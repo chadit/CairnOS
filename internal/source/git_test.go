@@ -11,7 +11,7 @@ import (
 	"github.com/chadit/CairnOS/internal/source"
 )
 
-// stubGitScript stands in for git long enough to report what GitCommand handed
+// stubGitScript stands in for git long enough to report what GitCommandWith handed
 // it: the two prompt settings and the argv it was launched with.
 const stubGitScript = `#!/bin/sh
 echo "GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT}"
@@ -77,7 +77,7 @@ func TestGitCommandRunsNonInteractively(t *testing.T) {
 
 	out, err := runGit(t.Context(), "/some/checkout", "fetch", "origin")
 	if err != nil {
-		t.Fatalf("GitCommand: %v", err)
+		t.Fatalf("GitCommandWith: %v", err)
 	}
 
 	if !strings.Contains(out, "GIT_TERMINAL_PROMPT=0") {
@@ -102,7 +102,7 @@ func TestGitCommandKeepsOperatorSSHCommand(t *testing.T) {
 
 	out, err := runGit(t.Context(), "/some/checkout", "fetch", "origin")
 	if err != nil {
-		t.Fatalf("GitCommand: %v", err)
+		t.Fatalf("GitCommandWith: %v", err)
 	}
 
 	if !strings.Contains(out, "GIT_SSH_COMMAND=ssh -i /etc/cairnos/deploy_key") {
@@ -136,17 +136,17 @@ func TestGitCommandReturnsAfterKillWithOrphanHoldingPipes(t *testing.T) {
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Fatal("GitCommand returned nil for a call its context killed")
+			t.Fatal("GitCommandWith returned nil for a call its context killed")
 		}
 	case <-time.After(returnBound):
-		t.Fatalf("GitCommand did not return within %s of its context deadline", returnBound)
+		t.Fatalf("GitCommandWith did not return within %s of its context deadline", returnBound)
 	}
 
 	// A call that comes back before the deadline never reached the kill, which
 	// means the stand-in died on its own and the orphan this case is about was
 	// never there.
 	if elapsed := time.Since(start); elapsed < killedCallDeadline {
-		t.Fatalf("GitCommand returned after %s, before its %s deadline; the stand-in never held the pipes",
+		t.Fatalf("GitCommandWith returned after %s, before its %s deadline; the stand-in never held the pipes",
 			elapsed, killedCallDeadline)
 	}
 }

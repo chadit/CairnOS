@@ -12,7 +12,6 @@ import (
 	"github.com/chadit/CairnOS/internal/bridge/mattermost"
 	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/environ"
-	"github.com/chadit/CairnOS/internal/messaging"
 	"github.com/chadit/CairnOS/internal/telemetry"
 )
 
@@ -30,7 +29,6 @@ func (a *App) buildMattermostBridge(
 	cfg *config.Config,
 	tel *telemetry.Telemetry,
 	deps *bridgeDeps,
-	registry *messaging.Registry,
 ) (*mattermost.Bridge, int, bool) {
 	settings := &cfg.Bridge.Mattermost
 
@@ -66,7 +64,7 @@ func (a *App) buildMattermostBridge(
 	})
 
 	for name, sender := range built.Senders() {
-		registry.Add(name, sender)
+		deps.registry.Add(name, sender)
 	}
 
 	return built, ExitOK, true

@@ -144,10 +144,17 @@ type LeaseQueue interface {
 	// have already reclaimed a lease the worker thought it still held.
 	Ack(ctx context.Context, id string) error
 
-	// Nak returns a failed item to ready with AvailableAt = now + backoff, unless
-	// Deliveries has reached maxDeliveries, in which case it dead-letters.
-	// Reports the resulting state.
-	Nak(ctx context.Context, id string, now time.Time, backoff time.Duration, maxDeliveries int) (WorkState, error)
+	// Nak returns a failed item to ready with AvailableAt = now +
+	// policy.Backoff, unless Deliveries has reached policy.MaxDeliveries, in
+	// which case it dead-letters. Reports the resulting state.
+	Nak(ctx context.Context, id string, now time.Time, policy RetryPolicy) (WorkState, error)
+}
+
+// RetryPolicy is how a failed item retries: the delay before its next
+// delivery, and the delivery count at which it dead-letters instead.
+type RetryPolicy struct {
+	Backoff       time.Duration
+	MaxDeliveries int
 }
 
 // SweepQueue is what the worker's periodic sweep calls: reclaim abandoned

@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
@@ -89,7 +91,10 @@ func (e *Engine) checkPaused(ctx context.Context, workflowName string) error {
 	}
 
 	if paused {
-		return errf(CodeWorkflowPaused, "workflow %q is paused; resume it to run again", workflowName)
+		return &cairnerr.Error{
+			Code:    CodeWorkflowPaused,
+			Message: fmt.Sprintf("workflow %q is paused; resume it to run again", workflowName),
+		}
 	}
 
 	return nil
@@ -131,9 +136,10 @@ func (e *Engine) budgetExceeded(ctx context.Context, flow *workflow.Workflow, sp
 		e.cfg.Instrumentation.BudgetExceeded(ctx, flow.Name, workflow.BudgetOnExceedPause)
 		e.notifyBudgetDenied(ctx, flow.Name, spend, flow.Budget.LimitUSD)
 
-		return errf(CodeBudgetExceeded,
-			"workflow %q spent $%.2f this %s, at or over its $%.2f budget; new runs are paused until the period resets or an admin lifts it",
-			flow.Name, spend, flow.Budget.Period, flow.Budget.LimitUSD)
+		return &cairnerr.Error{
+			Code:    CodeBudgetExceeded,
+			Message: fmt.Sprintf("workflow %q spent $%.2f this %s, at or over its $%.2f budget; new runs are paused until the period resets or an admin lifts it", flow.Name, spend, flow.Budget.Period, flow.Budget.LimitUSD),
+		}
 	}
 
 	e.cfg.Instrumentation.BudgetExceeded(ctx, flow.Name, workflow.BudgetOnExceedWarn)

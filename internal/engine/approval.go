@@ -25,12 +25,14 @@ const detailComment = "comment"
 // as held. A decided row resolves the action: approval succeeds with the
 // decider's identity, denial fails with action.approval_denied. A still-pending
 // row (a resume before deciding) re-parks without writing a second gate.
-func (e *Engine) approvalAttempt(ctx context.Context, runID string, action *workflow.Action, inputs, outputs map[string]any) attemptOutcome {
+func (e *Engine) approvalAttempt(ctx context.Context, launch actionLaunch) attemptOutcome {
+	action := launch.action
+
 	// The read detaches from cancellation so a run being torn down still sees the
 	// decision it already recorded, the same reason persistAction writes detached.
-	decision, err := e.store.GetApproval(context.WithoutCancel(ctx), runID, action.Name)
+	decision, err := e.store.GetApproval(context.WithoutCancel(ctx), launch.runID, action.Name)
 	if errors.Is(err, store.ErrApprovalNotFound) {
-		return e.parkApproval(ctx, runID, action, inputs, outputs)
+		return e.parkApproval(ctx, launch)
 	}
 
 	if err != nil {
@@ -57,15 +59,15 @@ func (e *Engine) approvalAttempt(ctx context.Context, runID string, action *work
 // parks. The message is resolved here (it can reference upstream outputs, which
 // are already persisted) but validation guarantees it carries no secret, so the
 // persisted gate never leaks a credential.
-func (e *Engine) parkApproval(ctx context.Context, runID string, action *workflow.Action, inputs, outputs map[string]any) attemptOutcome {
-	message, err := e.resolveApprovalMessage(ctx, action, inputs, outputs)
+func (e *Engine) parkApproval(ctx context.Context, launch actionLaunch) attemptOutcome {
+	message, err := e.resolveApprovalMessage(ctx, launch.action, launch.inputs, launch.outputs)
 	if err != nil {
 		return attemptOutcome{attempts: 1, cerr: asPrecondition(err)}
 	}
 
 	gate := &store.Approval{
-		RunID:       runID,
-		ActionName:  action.Name,
+		RunID:       launch.runID,
+		ActionName:  launch.action.Name,
 		WorkspaceID: store.WorkspaceFromContext(ctx),
 		Status:      store.ApprovalPending,
 		Message:     message,
@@ -98,17 +100,20 @@ func (e *Engine) resolveApprovalMessage(ctx context.Context, action *workflow.Ac
 
 	rendered, err := renderScalar(value)
 	if err != nil {
-		return "", errf(CodePreconditionFailed, "approval action %q message: %v", action.Name, err)
+		return "", &cairnerr.Error{
+			Code:    CodePreconditionFailed,
+			Message: fmt.Sprintf("approval action %q message: %v", action.Name, err),
+		}
 	}
 
 	return rendered, nil
 }
 
-// parkAction persists the ActionWaiting row for a parked approval and reports
-// the waiting event, so the scheduling loop quiesces the run to held. It closes
-// the instrumentation span the running transition opened, since the action
-// stops executing until the run resumes.
-func (e *Engine) parkAction(ctx context.Context, runID string, action *workflow.Action, started time.Time, finishAction func(*store.ActionResult)) actionEvent {
+// parkAction persists and returns the ActionWaiting row for a parked approval,
+// so the scheduling loop quiesces the run to held. The action's
+// instrumentation scope closes on this row, since the action stops executing
+// until the run resumes.
+func (e *Engine) parkAction(ctx context.Context, runID string, action *workflow.Action, started time.Time) *store.ActionResult {
 	waiting := &store.ActionResult{
 		RunID:      runID,
 		ActionName: action.Name,
@@ -118,9 +123,8 @@ func (e *Engine) parkAction(ctx context.Context, runID string, action *workflow.
 	}
 
 	e.persistAction(ctx, waiting)
-	finishAction(waiting)
 
-	return actionEvent{name: action.Name, status: store.ActionWaiting}
+	return waiting
 }
 
 // deniedError builds the action.approval_denied failure from a denial decision,
@@ -131,7 +135,10 @@ func deniedError(action *workflow.Action, decision *store.Approval) *cairnerr.Er
 		actor = "an operator"
 	}
 
-	cerr := errf(CodeApprovalDenied, "approval action %q was denied by %s", action.Name, actor)
+	cerr := &cairnerr.Error{
+		Code:    CodeApprovalDenied,
+		Message: fmt.Sprintf("approval action %q was denied by %s", action.Name, actor),
+	}
 
 	if decision.Comment != "" {
 		return cerr.WithDetail(detailComment, decision.Comment)
@@ -166,9 +173,10 @@ func (e *Engine) ResumeRun(ctx context.Context, held *store.Run, results []*stor
 		return nil, fmt.Errorf("%w: run %s is %s", ErrRunNotHeld, held.ID, held.Status)
 	}
 
-	// persistSeeds false is in-memory seeding: the pre-park succeeded rows keep
-	// their bytes, while waiting and downstream actions re-run from pending.
-	e.executeSeededDAG(ctx, flow, held, held.Inputs, succeededSeeds(flow, results), false)
+	// Seeds without persist prime only in-memory state: the pre-park succeeded
+	// rows keep their bytes, while waiting and downstream actions re-run from
+	// pending.
+	e.executeSeededDAG(ctx, flow, held, runSeeds{outputs: succeededSeeds(flow, results)})
 
 	return held, nil
 }

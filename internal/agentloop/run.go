@@ -8,6 +8,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/workflow"
@@ -119,12 +120,11 @@ func (r *loopRun) callDriver(ctx context.Context, iteration int) (runner.Result,
 		Deadline: r.task.Deadline,
 	}
 
-	callCtx, finishCall := r.loop.instr.DriverCall(ctx, r.task.ActionName, iteration)
-
-	result, err := r.driver.ExecuteWithTools(callCtx, driverTask, r.specs)
+	result, err := r.loop.instr.InDriverCall(ctx, r.task.ActionName, iteration,
+		func(callCtx context.Context) (runner.Result, error) {
+			return r.driver.ExecuteWithTools(callCtx, driverTask, r.specs)
+		})
 	r.usage = addUsage(r.usage, result.Usage)
-
-	finishCall(result.Usage, err)
 
 	if err != nil {
 		return result, fmt.Errorf("agent driver %q: %w", r.action.Driver, err)
@@ -157,8 +157,10 @@ func (r *loopRun) applyDecision(ctx context.Context, dec *decision) (runner.Resu
 
 		return runner.Result{}, false, nil
 	default:
-		return runner.Result{}, false, errf(CodeBadToolCall,
-			"agent action %q: unknown driver decision", r.action.Name)
+		return runner.Result{}, false, &cairnerr.Error{
+			Code:    CodeBadToolCall,
+			Message: fmt.Sprintf("agent action %q: unknown driver decision", r.action.Name),
+		}
 	}
 }
 
@@ -188,9 +190,10 @@ func (r *loopRun) strike(ctx context.Context, dec *decision, reason string) erro
 	r.appendNote("[loop] rejected the previous turn: " + reason + "; call one listed tool or answer")
 
 	if r.strikes >= maxStrikes {
-		return errf(CodeBadToolCall,
-			"agent action %q: %d consecutive driver turns were unparseable or named disallowed tools (last: %s)",
-			r.action.Name, r.strikes, reason)
+		return &cairnerr.Error{
+			Code:    CodeBadToolCall,
+			Message: fmt.Sprintf("agent action %q: %d consecutive driver turns were unparseable or named disallowed tools (last: %s)", r.action.Name, r.strikes, reason),
+		}
 	}
 
 	return nil
@@ -248,26 +251,26 @@ func (r *loopRun) executeTool(ctx context.Context, name string, arguments map[st
 		Deadline:   r.task.Deadline,
 	}
 
-	callCtx, finishCall := r.loop.instr.ToolCall(ctx, r.task.ActionName, name)
+	outcome := r.loop.instr.InToolCall(ctx, r.task.ActionName, name, func(callCtx context.Context) ToolOutcome {
+		return invokeTool(callCtx, tool, toolTask, name)
+	})
 
-	if err := tool.Validate(toolTask); err != nil {
-		wrapped := fmt.Errorf("tool %q rejected the arguments: %w", name, err)
-		finishCall(runner.Usage{}, wrapped)
+	return outcome.Output, outcome.Usage, outcome.Err
+}
 
-		return nil, runner.Usage{}, wrapped
+// invokeTool is the work inside one tool-call scope. A failure carries no
+// output, so the step log records the failure alone.
+func invokeTool(ctx context.Context, tool runner.Runner, task *runner.Task, name string) ToolOutcome {
+	if err := tool.Validate(task); err != nil {
+		return ToolOutcome{Err: fmt.Errorf("tool %q rejected the arguments: %w", name, err)}
 	}
 
-	result, err := tool.Execute(callCtx, toolTask)
+	result, err := tool.Execute(ctx, task)
 	if err != nil {
-		wrapped := fmt.Errorf("tool %q: %w", name, err)
-		finishCall(result.Usage, wrapped)
-
-		return nil, result.Usage, wrapped
+		return ToolOutcome{Err: fmt.Errorf("tool %q: %w", name, err), Usage: result.Usage}
 	}
 
-	finishCall(result.Usage, nil)
-
-	return result.Output, result.Usage, nil
+	return ToolOutcome{Output: result.Output, Usage: result.Usage}
 }
 
 // scopedArguments clones the driver's arguments, forcing the action's
@@ -296,15 +299,17 @@ func (r *loopRun) checkWalls(ctx context.Context, iteration int) error {
 	}
 
 	if r.usage.CostUSD >= r.action.BudgetUSD {
-		return errf(CodeBudgetExhausted,
-			"agent action %q spent an estimated $%.4f of its $%.2f budget after %d iteration(s)",
-			r.action.Name, r.usage.CostUSD, r.action.BudgetUSD, iteration)
+		return &cairnerr.Error{
+			Code:    CodeBudgetExhausted,
+			Message: fmt.Sprintf("agent action %q spent an estimated $%.4f of its $%.2f budget after %d iteration(s)", r.action.Name, r.usage.CostUSD, r.action.BudgetUSD, iteration),
+		}
 	}
 
 	if iteration >= r.action.MaxIterations {
-		return errf(CodeMaxIterations,
-			"agent action %q used all %d iterations without a final answer",
-			r.action.Name, r.action.MaxIterations)
+		return &cairnerr.Error{
+			Code:    CodeMaxIterations,
+			Message: fmt.Sprintf("agent action %q used all %d iterations without a final answer", r.action.Name, r.action.MaxIterations),
+		}
 	}
 
 	return nil

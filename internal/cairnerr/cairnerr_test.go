@@ -37,7 +37,7 @@ func TestEqualComparesTheWireFormOnly(t *testing.T) {
 			// has no cause, and the one that went in may have had one. They
 			// describe the same failure.
 			name:   "same wire form, different cause",
-			first:  cairnerr.Wrapf(errCause, code, "%s", message),
+			first:  &cairnerr.Error{Code: code, Message: message, Cause: errCause},
 			second: cairnerr.New(code, message),
 			want:   true,
 		},
@@ -94,7 +94,7 @@ func TestEqualComparesTheWireFormOnly(t *testing.T) {
 func TestEqualLeavesTheChainReachable(t *testing.T) {
 	t.Parallel()
 
-	wrapped := cairnerr.Wrapf(errCause, "runner.flaky", "second attempt failed")
+	wrapped := &cairnerr.Error{Code: "runner.flaky", Message: "second attempt failed", Cause: errCause}
 
 	if !errors.Is(wrapped, errCause) {
 		t.Fatal("the wrapped cause is no longer reachable with errors.Is")

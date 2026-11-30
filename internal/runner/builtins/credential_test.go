@@ -19,7 +19,7 @@ const (
 	authHeader        = "Authorization"
 	bearerPrefix      = "Bearer "
 	credName          = "saas_api"
-	credToken         = "s3cr3t-bearer-value-xyz" //nolint:gosec // test fixture, not a real credential
+	credToken         = "s3cr3t-bearer-value-xyz"
 	unknownCred       = "no_such_cred"
 )
 

@@ -99,5 +99,5 @@ func memoryStatus(err error) error {
 		return errorStatus(codes.NotFound, cairnerr.New(codeMemoryNotFound, err.Error()))
 	}
 
-	return canonicalStatus(err)
+	return CanonicalStatus(err)
 }

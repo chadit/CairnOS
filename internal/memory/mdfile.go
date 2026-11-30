@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+
+	"github.com/chadit/CairnOS/internal/commalist"
 )
 
 // Markdown export layout. One file per entry, a fixed-key front matter block
@@ -199,7 +201,7 @@ func buildEntry(fields map[string]string, body string) (Entry, error) {
 		Scope:      fields[keyScope],
 		Content:    body,
 		Importance: importance,
-		Tags:       splitMarkdownTags(fields[keyTags]),
+		Tags:       commalist.Split(fields[keyTags]),
 		CreatedAt:  createdAt,
 		UpdatedAt:  updatedAt,
 	}, nil
@@ -221,26 +223,6 @@ func validateEntryID(id string) error {
 	}
 
 	return nil
-}
-
-// splitMarkdownTags parses the comma-separated tags value, trimming whitespace
-// and dropping empties, so an empty tags line yields no tags. Mirrors the CLI's
-// splitTags shape without importing it across the package boundary.
-func splitMarkdownTags(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-
-	parts := strings.Split(raw, ",")
-	tags := make([]string, 0, len(parts))
-
-	for _, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			tags = append(tags, trimmed)
-		}
-	}
-
-	return tags
 }
 
 // ExportDir writes one <id>.md per entry (flat, so the directory greps) into

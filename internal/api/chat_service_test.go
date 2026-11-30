@@ -24,6 +24,7 @@ import (
 	"github.com/chadit/CairnOS/internal/chat"
 	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/nettest"
+	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/store/sqlite"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -107,7 +108,7 @@ func startChatServer(t *testing.T, driver *scriptedChatDriver) *chatFixture {
 	db := openChatStore(t, dir)
 	transport := nettest.NewNetwork()
 	manager := api.NewManager(slog.New(slog.DiscardHandler))
-	manager.Bind(engine.New(testEngineConfig(manager), testRegistry(t), db))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	tools := chat.BuildToolSet(nil)
 
@@ -118,7 +119,7 @@ func startChatServer(t *testing.T, driver *scriptedChatDriver) *chatFixture {
 		Specs:         tools.Specs,
 		Personalities: chat.NewPersonalities(nil, ""),
 		Trigger:       api.NewChatWorkflowTrigger(manager, api.NewWorkflowResolver(workflowsDir, slog.New(slog.DiscardHandler))),
-		NewID:         sqlite.NewID,
+		NewID:         store.NewID,
 	})
 
 	server := api.NewServer(&api.Config{
@@ -126,7 +127,13 @@ func startChatServer(t *testing.T, driver *scriptedChatDriver) *chatFixture {
 		GRPCAddr:     loopbackEphemeral,
 		HTTPAddr:     loopbackEphemeral,
 		WorkflowsDir: workflowsDir,
-		Store:        db,
+		Runs:         db,
+		Approvals:    db,
+		Versions:     db,
+		Suggestions:  db,
+		Pauses:       db,
+		Spend:        db,
+		Audit:        db,
 		Manager:      manager,
 		Chat:         agent,
 		Logger:       slog.New(slog.DiscardHandler),
@@ -419,9 +426,9 @@ func TestChatScopeEnforced(t *testing.T) {
 		t.Parallel()
 
 		ctx := authedCtx(t, fix.token(t, auth.ScopeChatSession))
-		sessionID := openChatSession(t, fix, ctx)
+		sessionID := openChatSession(ctx, t, fix)
 
-		drainSendUntilGate(t, fix, ctx, sessionID)
+		drainSendUntilGate(ctx, t, fix, sessionID)
 
 		stream, err := fix.chat.ConfirmAction(ctx, &cairnosv1.ConfirmActionRequest{SessionId: sessionID, Approve: true})
 		if err != nil {
@@ -435,9 +442,9 @@ func TestChatScopeEnforced(t *testing.T) {
 		t.Parallel()
 
 		ctx := authedCtx(t, fix.token(t, auth.ScopeChatSession, auth.ScopeWriteWorkflow))
-		sessionID := openChatSession(t, fix, ctx)
+		sessionID := openChatSession(ctx, t, fix)
 
-		drainSendUntilGate(t, fix, ctx, sessionID)
+		drainSendUntilGate(ctx, t, fix, sessionID)
 
 		stream, err := fix.chat.ConfirmAction(ctx, &cairnosv1.ConfirmActionRequest{SessionId: sessionID, Approve: true})
 		if err != nil {
@@ -451,9 +458,7 @@ func TestChatScopeEnforced(t *testing.T) {
 }
 
 // openChatSession creates a session under the call context's token.
-//
-//nolint:revive // t leads for t.Helper; ctx follows to carry the call's token
-func openChatSession(t *testing.T, fix *authFixture, ctx context.Context) string {
+func openChatSession(ctx context.Context, t *testing.T, fix *authFixture) string {
 	t.Helper()
 
 	session, err := fix.chat.CreateSession(ctx, &cairnosv1.CreateSessionRequest{})
@@ -466,9 +471,7 @@ func openChatSession(t *testing.T, fix *authFixture, ctx context.Context) string
 
 // drainSendUntilGate sends one message and drains the turn, leaving the session
 // with a pending proposal (the fixture driver always proposes the workflow).
-//
-//nolint:revive // t leads for t.Helper; ctx follows to carry the call's token
-func drainSendUntilGate(t *testing.T, fix *authFixture, ctx context.Context, sessionID string) {
+func drainSendUntilGate(ctx context.Context, t *testing.T, fix *authFixture, sessionID string) {
 	t.Helper()
 
 	stream, err := fix.chat.SendMessage(ctx, &cairnosv1.SendMessageRequest{SessionId: sessionID, Message: msgRunHello})

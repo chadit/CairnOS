@@ -81,10 +81,10 @@ func TestApprovalParksRunHeld(t *testing.T) {
 		t.Errorf("held run has finished_at %v, want zero (a parked run is not finished)", run.FinishedAt)
 	}
 
-	wantActionStatus(t, db, run.ID, apActionDraft, store.ActionSucceeded)
-	wantActionStatus(t, db, run.ID, apActionSignoff, store.ActionWaiting)
+	db.wantActionStatus(t, run.ID, apActionDraft, store.ActionSucceeded)
+	db.wantActionStatus(t, run.ID, apActionSignoff, store.ActionWaiting)
 	// send is blocked on the parked approval, so it never launched.
-	wantActionStatus(t, db, run.ID, apActionSend, store.ActionPending)
+	db.wantActionStatus(t, run.ID, apActionSend, store.ActionPending)
 
 	gate, err := db.GetApproval(t.Context(), run.ID, apActionSignoff)
 	if err != nil {
@@ -113,12 +113,12 @@ func TestApprovalApproveResumesRun(t *testing.T) {
 	// Snapshot the pre-park succeeded draft row; resume must leave it untouched.
 	draftBefore := db.storedAction(run.ID, apActionDraft)
 
-	decide(t, db, run.ID, apActionSignoff, store.ApprovalApproved, apComment)
+	decide(t, db, run.ID, store.Decision{Status: store.ApprovalApproved, Actor: apActorAlice, Comment: apComment})
 
-	resumed := mustResume(t, eng, db, run.ID, flow)
+	resumed := db.mustResume(t, eng, run.ID, flow)
 	wantRunStatus(t, resumed, store.RunSucceeded)
 
-	signoff := wantActionStatus(t, db, run.ID, apActionSignoff, store.ActionSucceeded)
+	signoff := db.wantActionStatus(t, run.ID, apActionSignoff, store.ActionSucceeded)
 
 	out, isMap := signoff.Output.(map[string]any)
 	if !isMap {
@@ -173,16 +173,16 @@ func TestApprovalDenyFailsRun(t *testing.T) {
 	run := mustRun(t, eng, flow, nil)
 	wantRunStatus(t, run, store.RunHeld)
 
-	decide(t, db, run.ID, apActionSignoff, store.ApprovalDenied, "too risky")
+	decide(t, db, run.ID, store.Decision{Status: store.ApprovalDenied, Actor: apActorAlice, Comment: "too risky"})
 
-	resumed := mustResume(t, eng, db, run.ID, flow)
+	resumed := db.mustResume(t, eng, run.ID, flow)
 	wantRunStatus(t, resumed, store.RunFailed)
 
-	signoff := wantActionStatus(t, db, run.ID, apActionSignoff, store.ActionFailed)
+	signoff := db.wantActionStatus(t, run.ID, apActionSignoff, store.ActionFailed)
 	wantErrCode(t, signoff.Error, engine.CodeApprovalDenied)
 
 	// The denied branch halts the run, so the downstream send is skipped.
-	wantActionStatus(t, db, run.ID, apActionSend, store.ActionSkipped)
+	db.wantActionStatus(t, run.ID, apActionSend, store.ActionSkipped)
 }
 
 func TestApprovalParkWaitsForParallelBranch(t *testing.T) {
@@ -208,8 +208,8 @@ params = { fn = "mark" }
 	run := mustRun(t, eng, parseFlow(t, flowTOML), nil)
 
 	wantRunStatus(t, run, store.RunHeld)
-	wantActionStatus(t, db, run.ID, "sidecar", store.ActionSucceeded)
-	wantActionStatus(t, db, run.ID, apActionSignoff, store.ActionWaiting)
+	db.wantActionStatus(t, run.ID, "sidecar", store.ActionSucceeded)
+	db.wantActionStatus(t, run.ID, apActionSignoff, store.ActionWaiting)
 
 	if !slices.Contains(rec.order(), "sidecar") {
 		t.Errorf("the parallel sidecar did not finish before the park; order = %v", rec.order())
@@ -288,27 +288,28 @@ func TestResumeRunRejectsTerminalRun(t *testing.T) {
 	}
 }
 
-// decide records one approval decision through the store, failing the test on a
-// store error so the cases stay focused on the engine behavior.
-func decide(t *testing.T, db *fakeStore, runID, action string, status store.ApprovalStatus, comment string) {
+// decide records a decision on the run's signoff gate through the store,
+// failing the test on a store error so the cases stay focused on the engine
+// behavior.
+func decide(t *testing.T, db *fakeStore, runID string, decision store.Decision) {
 	t.Helper()
 
-	if err := db.DecideApproval(t.Context(), runID, action, status, apActorAlice, comment); err != nil {
-		t.Fatalf("decide approval %s/%s: %v", runID, action, err)
+	if err := db.DecideApproval(t.Context(), runID, apActionSignoff, decision); err != nil {
+		t.Fatalf("decide approval %s/%s: %v", runID, apActionSignoff, err)
 	}
 }
 
-// mustResume loads the held run's rows and drives it forward, failing on a
-// resume rejection.
-func mustResume(t *testing.T, eng *engine.Engine, db *fakeStore, runID string, flow *workflow.Workflow) *store.Run {
+// mustResume loads the held run's rows from the store and drives it forward
+// through eng, failing on a resume rejection.
+func (f *fakeStore) mustResume(t *testing.T, eng *engine.Engine, runID string, flow *workflow.Workflow) *store.Run {
 	t.Helper()
 
-	results, err := db.ListActionResults(t.Context(), runID)
+	results, err := f.ListActionResults(t.Context(), runID)
 	if err != nil {
 		t.Fatalf("list action results: %v", err)
 	}
 
-	resumed, err := eng.ResumeRun(t.Context(), db.storedRun(runID), results, flow)
+	resumed, err := eng.ResumeRun(t.Context(), f.storedRun(runID), results, flow)
 	if err != nil {
 		t.Fatalf("ResumeRun: %v", err)
 	}

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -40,7 +41,7 @@ func (s *Store) GetWorkflowVersion(ctx context.Context, hash string) (*store.Wor
 		"SELECT "+versionColumns+" FROM workflow_versions WHERE hash = $1", hash)
 
 	version, err := scanVersion(row)
-	if isNoRows(err) {
+	if errors.Is(err, errNoRows) {
 		return nil, fmt.Errorf("%w: %s", store.ErrWorkflowVersionNotFound, hash)
 	}
 
@@ -90,7 +91,7 @@ func scanVersion(row rowScanner) (*store.WorkflowVersion, error) {
 
 	err := row.Scan(&version.Hash, &version.WorkflowName, &version.DefinitionTOML, &createdAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers wrap with their operation and hash
+		return nil, fmt.Errorf("scan workflow version: %w", err)
 	}
 
 	version.CreatedAt = createdAt

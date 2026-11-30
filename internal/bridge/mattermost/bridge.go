@@ -184,10 +184,10 @@ func New(cfg *Config) *Bridge {
 // dependency.
 type noopMetrics struct{}
 
-func (noopMetrics) Update(_, _, _ string)    {}
-func (noopMetrics) Turn(_, _ string, _ bool) {}
-func (noopMetrics) Confirm(_, _, _ string)   {}
-func (noopMetrics) SendFailure(_, _ string)  {}
+func (noopMetrics) Update(context.Context, string, string, string)  {}
+func (noopMetrics) Turn(context.Context, string, string, bool)      {}
+func (noopMetrics) Confirm(context.Context, string, string, string) {}
+func (noopMetrics) SendFailure(context.Context, string, string)     {}
 
 // newIdentity assembles one agent's runtime state: its send surface, its
 // approver set, and the loop window it shares across every conversation it
@@ -438,12 +438,13 @@ func (b *Bridge) admit(ctx context.Context, agent *identity, turn *routed) bool 
 
 	if !agent.limiter.Admit(turn.chatKey, time.Now()) {
 		agent.noteLoopTrip(ctx, b.log, turn.chatKey)
-		b.metrics.Update(transportName, agent.name, bridge.OutcomeUnauthorized)
+		b.metrics.Update(ctx, transportName, agent.name, bridge.OutcomeUnauthorized)
 
 		return false
 	}
 
-	agent.clearLoopTrip(turn.chatKey)
+	// An admitted post ends the cooldown, so a later trip logs again.
+	delete(agent.tripped, turn.chatKey)
 
 	return true
 }
@@ -453,7 +454,7 @@ func (b *Bridge) admit(ctx context.Context, agent *identity, turn *routed) bool 
 // set the rule that declined it, which is the same shape as a Telegram sender
 // off the allowlist.
 func (b *Bridge) refuse(ctx context.Context, agent *identity, reason, key string) {
-	b.metrics.Update(transportName, agent.name, bridge.OutcomeUnauthorized)
+	b.metrics.Update(ctx, transportName, agent.name, bridge.OutcomeUnauthorized)
 	b.log.DebugContext(ctx, "mattermost post refused",
 		"identity", agent.name, "chat_key", key, "reason", reason)
 }
@@ -671,10 +672,4 @@ func (i *identity) noteLoopTrip(ctx context.Context, log *slog.Logger, key strin
 
 	log.WarnContext(ctx, "mattermost bot loop limiter tripped",
 		"identity", i.name, "chat_key", key)
-}
-
-// clearLoopTrip forgets a conversation's cooldown once it is answering again,
-// so a later trip logs again.
-func (i *identity) clearLoopTrip(key string) {
-	delete(i.tripped, key)
 }

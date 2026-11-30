@@ -2,6 +2,7 @@ package messaging
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -54,14 +55,14 @@ func (s *Service) SendMessage(
 
 	sender, known := s.registry.Get(identity)
 	if !known {
-		return nil, wireIdentityNotFound(identity)
+		return nil, fmt.Errorf("send message: %w", api.WireIdentityNotFound(identity))
 	}
 
 	ref, err := sender.Send(ctx, target, req.GetText(), req.GetThreadId())
 	if err != nil {
 		s.record(ctx, identity, outcomeError)
 
-		return nil, wireStatus(err)
+		return nil, fmt.Errorf("send message: %w", api.CanonicalStatus(err))
 	}
 
 	s.record(ctx, identity, outcomeOK)
@@ -80,7 +81,7 @@ func (s *Service) ListIdentities(
 	_ *cairnosv1.ListIdentitiesRequest,
 ) (*cairnosv1.ListIdentitiesResponse, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, wireStatus(err)
+		return nil, fmt.Errorf("list identities: %w", api.CanonicalStatus(err))
 	}
 
 	known := s.registry.List()
@@ -105,16 +106,16 @@ func (s *Service) ListIdentities(
 func parseSendRequest(req *cairnosv1.MessagingServiceSendMessageRequest) (string, Target, error) {
 	identity := strings.TrimSpace(req.GetIdentity())
 	if identity == "" {
-		return "", Target{}, wireInvalidArgument("identity is required")
+		return "", Target{}, fmt.Errorf("parse send request: %w", api.WireInvalidArgument("identity is required"))
 	}
 
 	if strings.TrimSpace(req.GetText()) == "" {
-		return "", Target{}, wireInvalidArgument("text is required")
+		return "", Target{}, fmt.Errorf("parse send request: %w", api.WireInvalidArgument("text is required"))
 	}
 
 	target, err := ParseTarget(req.GetTo())
 	if err != nil {
-		return "", Target{}, wireInvalidArgument("%s", err.Error())
+		return "", Target{}, fmt.Errorf("parse send request: %w", api.WireInvalidArgument("%s", err.Error()))
 	}
 
 	return identity, target, nil
@@ -146,8 +147,10 @@ func Extension(registry *Registry, metrics Metrics) *api.Extension {
 
 // registerGateway adapts the generated gateway registrar to the Extension
 // hook, so the server's gateway wiring reports which handler failed.
-//
-//nolint:wrapcheck // the generated registrar returns a plain error; the api server wraps it with the handler context
 func registerGateway(ctx context.Context, mux *runtime.ServeMux, conn *grpc.ClientConn) error {
-	return cairnosv1.RegisterMessagingServiceHandler(ctx, mux, conn)
+	if err := cairnosv1.RegisterMessagingServiceHandler(ctx, mux, conn); err != nil {
+		return fmt.Errorf("messaging gateway: %w", err)
+	}
+
+	return nil
 }

@@ -204,7 +204,7 @@ func scanPGRegistration(row pgx.Row) (*Registration, error) {
 	err := row.Scan(&reg.ID, &reg.WorkflowName, &reg.WorkflowPath, &reg.ProdTokenHash,
 		&reg.TestTokenHash, &reg.HMACSecretRef, &reg.PayloadInput, &reg.RatePerMinute, &reg.CreatedAt)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers add the operation context and map pgx.ErrNoRows
+		return nil, fmt.Errorf("scan webhook registration: %w", err)
 	}
 
 	return &reg, nil

@@ -43,7 +43,7 @@ const (
 // both sides of the wire is what keeps this test-only service free of a
 // generated message type.
 func principalReport(ctx context.Context) *structpb.Struct {
-	subject, stamped := api.ContextSubject(ctx)
+	subject, stamped := api.SubjectFromContext(ctx)
 
 	return &structpb.Struct{Fields: map[string]*structpb.Value{
 		fieldSubject:    structpb.NewStringValue(subject),

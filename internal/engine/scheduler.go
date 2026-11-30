@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -38,14 +39,6 @@ type actionEvent struct {
 	status store.ActionStatus
 }
 
-// seedEntry primes one action's already-known output into a new run's
-// scheduling state so the loop treats it as succeeded and never launches it.
-// Replay carries a prior run's succeeded outputs forward this way; resume
-// reloads a held run's outputs the same way.
-type seedEntry struct {
-	Output any
-}
-
 // runExec is the in-memory state of one run. The scheduling loop goroutine
 // owns every mutable field; workers communicate only through the events
 // channel, so no lock guards the maps.
@@ -60,7 +53,7 @@ type runExec struct {
 	events    chan actionEvent
 	eng       *Engine
 	firstErr  *cairnerr.Error
-	seeds     map[string]seedEntry
+	seeds     map[string]any
 
 	// firstErrAction names the action behind firstErr, so an error-workflow
 	// fire can report which stage failed. It stays empty when the run fails
@@ -72,31 +65,39 @@ type runExec struct {
 	persistSeeds bool
 }
 
+// runSeeds are the actions whose output a run already knows (replay, resume),
+// keyed by action name. The loop treats each as succeeded and never launches
+// it. persist true gives those actions a persisted succeeded row (a replay's new
+// run); false primes only in-memory state so the original run's rows stay
+// byte-identical (a resume). The zero value seeds nothing.
+type runSeeds struct {
+	outputs map[string]any
+	persist bool
+}
+
 // newRunExec builds the scheduling state for one run, with every action
 // pending and a semaphore sized to the engine's concurrency cap. seeds
-// pre-populates actions whose output is already known (replay, resume).
-// persistSeeds true gives those actions a persisted succeeded row (a replay's
-// new run); false primes only in-memory state so the original run's rows stay
-// byte-identical (a resume).
-func newRunExec(eng *Engine, flow *workflow.Workflow, run *store.Run, inputs map[string]any, cancelRun context.CancelFunc, seeds map[string]seedEntry, persistSeeds bool) *runExec {
+// pre-populates the actions whose output is already known. The run's stored
+// inputs are the validated set every action resolves against.
+func (e *Engine) newRunExec(flow *workflow.Workflow, run *store.Run, cancelRun context.CancelFunc, seeds runSeeds) *runExec {
 	statuses := make(map[string]store.ActionStatus, len(flow.Actions))
 	for name := range flow.Actions {
 		statuses[name] = store.ActionPending
 	}
 
 	return &runExec{
-		eng:          eng,
+		eng:          e,
 		flow:         flow,
 		run:          run,
-		inputs:       inputs,
+		inputs:       run.Inputs,
 		order:        slices.Sorted(maps.Keys(flow.Actions)),
 		statuses:     statuses,
 		outputs:      make(map[string]any, len(flow.Actions)),
-		seeds:        seeds,
-		persistSeeds: persistSeeds,
+		seeds:        seeds.outputs,
+		persistSeeds: seeds.persist,
 		cancelRun:    cancelRun,
 		events:       make(chan actionEvent),
-		sem:          make(chan struct{}, eng.cfg.MaxConcurrentActions),
+		sem:          make(chan struct{}, e.cfg.MaxConcurrentActions),
 	}
 }
 
@@ -111,8 +112,8 @@ func (x *runExec) seed(ctx context.Context) {
 	x.eng.emit(&Event{RunID: x.run.ID, Type: EventRunStarted, Status: string(store.RunRunning)})
 
 	for _, name := range x.order {
-		if entry, seeded := x.seeds[name]; seeded {
-			x.seedAction(ctx, name, entry)
+		if output, seeded := x.seeds[name]; seeded {
+			x.seedAction(ctx, name, output)
 
 			continue
 		}
@@ -131,9 +132,9 @@ func (x *runExec) seed(ctx context.Context) {
 // succeeded row stamped with the run it was carried from; an in-memory seed
 // (resume) writes nothing, because the original run's succeeded row already
 // exists and must stay byte-identical.
-func (x *runExec) seedAction(ctx context.Context, name string, entry seedEntry) {
+func (x *runExec) seedAction(ctx context.Context, name string, output any) {
 	x.statuses[name] = store.ActionSucceeded
-	x.outputs[name] = entry.Output
+	x.outputs[name] = output
 
 	if !x.persistSeeds {
 		return
@@ -144,7 +145,7 @@ func (x *runExec) seedAction(ctx context.Context, name string, entry seedEntry) 
 		ActionName: name,
 		Runner:     runnerLabel(x.flow.Actions[name]),
 		Status:     store.ActionSucceeded,
-		Output:     entry.Output,
+		Output:     output,
 		Meta:       map[string]string{metaReplayedFrom: x.run.ParentRunID},
 		FinishedAt: time.Now(),
 	})
@@ -247,7 +248,10 @@ func (x *runExec) enclosingRunID() string {
 func (x *runExec) outcome(parent, runCtx context.Context) (store.RunStatus, *cairnerr.Error) {
 	switch {
 	case errors.Is(parent.Err(), context.Canceled):
-		return store.RunCanceled, errf(CodeCanceled, "the run was canceled")
+		return store.RunCanceled, &cairnerr.Error{
+			Code:    CodeCanceled,
+			Message: "the run was canceled",
+		}
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 		return x.deadlineOutcome(parent, runCtx)
 	case x.firstErr != nil:
@@ -271,12 +275,20 @@ func (x *runExec) deadlineOutcome(parent, runCtx context.Context) (store.RunStat
 
 	switch {
 	case !hasInherited || effective.Before(inherited):
-		return store.RunFailed, errf(CodeRunTimeout, "the run exceeded its %s timeout", x.flow.Timeout)
+		return store.RunFailed, &cairnerr.Error{
+			Code:    CodeRunTimeout,
+			Message: fmt.Sprintf("the run exceeded its %s timeout", x.flow.Timeout),
+		}
 	case x.run.Trigger == triggerWorkflow:
-		return store.RunCanceled, errf(CodeCanceled,
-			"run %s, which called this one, reached its deadline and stopped it", x.run.ParentRunID)
+		return store.RunCanceled, &cairnerr.Error{
+			Code:    CodeCanceled,
+			Message: fmt.Sprintf("run %s, which called this one, reached its deadline and stopped it", x.run.ParentRunID),
+		}
 	default:
-		return store.RunFailed, errf(CodeRunTimeout, "the run reached a deadline its caller set")
+		return store.RunFailed, &cairnerr.Error{
+			Code:    CodeRunTimeout,
+			Message: "the run reached a deadline its caller set",
+		}
 	}
 }
 
@@ -389,7 +401,7 @@ func (x *runExec) work(ctx context.Context, action *workflow.Action, snapshot ma
 
 	defer func() { <-x.sem }()
 
-	x.events <- x.eng.runAction(ctx, x.run.ID, action, x.inputs, snapshot)
+	x.events <- x.eng.runAction(ctx, actionLaunch{runID: x.run.ID, action: action, inputs: x.inputs, outputs: snapshot})
 }
 
 // applyEvent folds one worker's terminal report into scheduling state.
@@ -457,7 +469,10 @@ func (x *runExec) markSkipped(ctx context.Context, name, reason string) {
 		ActionName: name,
 		Runner:     runnerLabel(x.flow.Actions[name]),
 		Status:     store.ActionSkipped,
-		Error:      errf(CodeActionSkipped, "action %q skipped: %s", name, reason),
+		Error: &cairnerr.Error{
+			Code:    CodeActionSkipped,
+			Message: fmt.Sprintf("action %q skipped: %s", name, reason),
+		},
 		FinishedAt: time.Now(),
 	}
 
@@ -489,25 +504,19 @@ func (x *runExec) allTerminal() bool {
 	return true
 }
 
-// executeDAG runs a created run to completion from scratch, with no seeded
-// actions: every action starts pending and runs through the loop.
-func (e *Engine) executeDAG(ctx context.Context, flow *workflow.Workflow, run *store.Run, inputs map[string]any) {
-	e.executeSeededDAG(ctx, flow, run, inputs, nil, false)
-}
-
 // executeSeededDAG runs a created run to completion: it derives the run
 // context from the workflow timeout, seeds any pre-known action outputs,
-// drives the scheduling loop, and finalizes the run record. seeds and
-// persistSeeds pass straight through to newRunExec, so a replay carries a
-// prior run's succeeded outputs forward without re-invoking their runners.
-func (e *Engine) executeSeededDAG(ctx context.Context, flow *workflow.Workflow, run *store.Run, inputs map[string]any, seeds map[string]seedEntry, persistSeeds bool) {
+// drives the scheduling loop, and finalizes the run record. seeds pass
+// straight through to newRunExec, so a replay carries a prior run's succeeded
+// outputs forward without re-invoking their runners.
+func (e *Engine) executeSeededDAG(ctx context.Context, flow *workflow.Workflow, run *store.Run, seeds runSeeds) {
 	// Stamp the call context every action inherits: this run owns any child a
 	// workflow-call action spawns, so it becomes the child's parent, and this
 	// run's name extends the ancestry chain the depth cap prints. A root run
 	// starts from the zero callInfo; a workflow-call child inherits the depth
 	// and ancestry the caller set.
 	incoming := callInfoFrom(ctx)
-	ctx = withCallInfo(ctx, callInfo{
+	ctx = context.WithValue(ctx, callInfoKey{}, callInfo{
 		parentRunID: run.ID,
 		depth:       incoming.depth,
 		ancestry:    append(slices.Clone(incoming.ancestry), flow.Name),
@@ -516,18 +525,16 @@ func (e *Engine) executeSeededDAG(ctx context.Context, flow *workflow.Workflow, 
 	runCtx, cancelRun := runContext(ctx, flow.Timeout)
 	defer cancelRun()
 
+	exec := e.newRunExec(flow, run, cancelRun, seeds)
+
 	// The instrumented context is the one every action inherits, so the
-	// run scope (span, metric labels) parents the whole tree; finishRun
-	// fires after finalize so it observes the terminal status and error.
-	runCtx, finishRun := e.cfg.Instrumentation.RunStarted(runCtx, run)
-
-	exec := newRunExec(e, flow, run, inputs, cancelRun, seeds, persistSeeds)
-
-	exec.seed(runCtx)
-	exec.loop(runCtx)
-	exec.finalize(ctx, runCtx)
-
-	finishRun(run)
+	// run scope (span, metric labels) parents the whole tree; finalize runs
+	// inside the scope so it closes on the terminal status and error.
+	e.cfg.Instrumentation.InRun(runCtx, run, func(scopedCtx context.Context) {
+		exec.seed(scopedCtx)
+		exec.loop(scopedCtx)
+		exec.finalize(ctx, scopedCtx)
+	})
 
 	// finalize already persisted the terminal status, so the error-workflow
 	// fire runs after every watcher has seen the failure and cannot race a
