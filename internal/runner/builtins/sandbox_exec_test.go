@@ -158,7 +158,7 @@ func stubProbe(dir string) builtins.SandboxProbe {
 func executeRecording(t *testing.T, dir string, cfg map[string]any, task *runner.Task) []string {
 	t.Helper()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(cfg, stubProbe(dir))
+	sandbox, err := builtins.NewSandboxExec(cfg, stubProbe(dir))
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestSandboxDetectionPrecedence(t *testing.T) {
 
 			probe := probeFor(testCase.onPath, testCase.dockerHost, testCase.socket)
 
-			sandbox, err := builtins.NewSandboxExecWithProbe(cfg, probe)
+			sandbox, err := builtins.NewSandboxExec(cfg, probe)
 			if err != nil {
 				t.Fatalf("new sandbox: %v", err)
 			}
@@ -270,12 +270,12 @@ func TestSandboxDetectionPrecedence(t *testing.T) {
 func TestSandboxDetectionIsPerInstance(t *testing.T) {
 	t.Parallel()
 
-	podmanRunner, err := builtins.NewSandboxExecWithProbe(nil, probeFor([]string{rtPodman}, "", false))
+	podmanRunner, err := builtins.NewSandboxExec(nil, probeFor([]string{rtPodman}, "", false))
 	if err != nil {
 		t.Fatalf("new podman runner: %v", err)
 	}
 
-	dockerRunner, err := builtins.NewSandboxExecWithProbe(nil, probeFor([]string{rtDocker}, "", false))
+	dockerRunner, err := builtins.NewSandboxExec(nil, probeFor([]string{rtDocker}, "", false))
 	if err != nil {
 		t.Fatalf("new docker runner: %v", err)
 	}
@@ -442,7 +442,7 @@ func TestSandboxGateDeniesByDefault(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			sandbox, err := builtins.NewSandboxExec(testCase.cfg)
+			sandbox, err := builtins.NewSandboxExec(testCase.cfg, builtins.SandboxProbe{})
 			if err != nil {
 				t.Fatalf("new sandbox: %v", err)
 			}
@@ -474,7 +474,7 @@ func TestSandboxGateDeniesByDefault(t *testing.T) {
 func TestSandboxExecuteRefusesNonAllowlistedAction(t *testing.T) {
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExec(sandboxConfig(nil))
+	sandbox, err := builtins.NewSandboxExec(sandboxConfig(nil), builtins.SandboxProbe{})
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -496,7 +496,7 @@ func TestSandboxExecuteRefusesNonAllowlistedAction(t *testing.T) {
 func TestSandboxDenyErrorDoesNotEchoCommand(t *testing.T) {
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExec(nil)
+	sandbox, err := builtins.NewSandboxExec(nil, builtins.SandboxProbe{})
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestSandboxDenyErrorDoesNotEchoCommand(t *testing.T) {
 func TestSandboxNotConfiguredWithoutImage(t *testing.T) {
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExec(map[string]any{cfgAllow: []any{actionBuild}})
+	sandbox, err := builtins.NewSandboxExec(map[string]any{cfgAllow: []any{actionBuild}}, builtins.SandboxProbe{})
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -537,7 +537,7 @@ func TestSandboxNotConfiguredWithoutImage(t *testing.T) {
 func TestSandboxNoRuntimeAtExecute(t *testing.T) {
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfigNoRuntime(), probeFor(nil, "", false))
+	sandbox, err := builtins.NewSandboxExec(sandboxConfigNoRuntime(), probeFor(nil, "", false))
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -555,7 +555,7 @@ func TestSandboxExecuteSuccessShape(t *testing.T) {
 
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
+	sandbox, err := builtins.NewSandboxExec(sandboxConfig(nil), stubProbe(dir))
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -602,7 +602,7 @@ exec sleep 30`)
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(map[string]any{cfgTimeout: tt.timeout}), stubProbe(dir))
+			sandbox, err := builtins.NewSandboxExec(sandboxConfig(map[string]any{cfgTimeout: tt.timeout}), stubProbe(dir))
 			if err != nil {
 				t.Fatalf("new sandbox: %v", err)
 			}
@@ -623,7 +623,7 @@ func TestSandboxCancelBeforeStartIsUnclassified(t *testing.T) {
 
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
+	sandbox, err := builtins.NewSandboxExec(sandboxConfig(nil), stubProbe(dir))
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -649,7 +649,7 @@ exit 0`
 
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
+	sandbox, err := builtins.NewSandboxExec(sandboxConfig(nil), stubProbe(dir))
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -683,7 +683,7 @@ exit 3`
 
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
+	sandbox, err := builtins.NewSandboxExec(sandboxConfig(nil), stubProbe(dir))
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -714,7 +714,7 @@ exec sleep 30`
 
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
+	sandbox, err := builtins.NewSandboxExec(sandboxConfig(nil), stubProbe(dir))
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -756,7 +756,7 @@ exec sleep 30`
 
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExecWithProbe(sandboxConfig(nil), stubProbe(dir))
+	sandbox, err := builtins.NewSandboxExec(sandboxConfig(nil), stubProbe(dir))
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}
@@ -815,7 +815,7 @@ func TestSandboxConfigDecodeErrors(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := builtins.NewSandboxExec(testCase.cfg)
+			_, err := builtins.NewSandboxExec(testCase.cfg, builtins.SandboxProbe{})
 			if !errors.Is(err, builtins.ErrConfigValue) {
 				t.Fatalf("err = %v, want ErrConfigValue", err)
 			}
@@ -854,7 +854,7 @@ func TestSandboxMountValidation(t *testing.T) {
 				cfg[cfgAllowRW] = true
 			}
 
-			_, err := builtins.NewSandboxExec(cfg)
+			_, err := builtins.NewSandboxExec(cfg, builtins.SandboxProbe{})
 
 			if testCase.wantErr {
 				if !errors.Is(err, builtins.ErrConfigValue) {
@@ -874,7 +874,7 @@ func TestSandboxMountValidation(t *testing.T) {
 func TestSandboxDescribeExposesCommandTool(t *testing.T) {
 	t.Parallel()
 
-	sandbox, err := builtins.NewSandboxExec(nil)
+	sandbox, err := builtins.NewSandboxExec(nil, builtins.SandboxProbe{})
 	if err != nil {
 		t.Fatalf("new sandbox: %v", err)
 	}

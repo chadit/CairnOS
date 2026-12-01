@@ -109,8 +109,10 @@ func (*Message) Validate(task *runner.Task) error {
 	// Validate treats a null as absent, so a null thread beside a thread_key
 	// names one root, not two.
 	if task.Params[paramThread] != nil && task.Params[paramThreadKey] != nil {
-		return permanentError(codeMessageThreadBoth,
-			"%s and %s are mutually exclusive: pick a fixed root or a remembered one", paramThread, paramThreadKey)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMessageThreadBoth,
+			Message: fmt.Sprintf("%s and %s are mutually exclusive: pick a fixed root or a remembered one", paramThread, paramThreadKey),
+		}
 	}
 
 	return nil
@@ -124,8 +126,10 @@ func (m *Message) Execute(ctx context.Context, task *runner.Task) (runner.Result
 	}
 
 	if m.sender == nil {
-		return runner.Result{}, permanentError(codeMessageUnavailable,
-			"no messaging identity is reachable; the message runner sends only from cairnos serve")
+		return runner.Result{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMessageUnavailable,
+			Message: "no messaging identity is reachable; the message runner sends only from cairnos serve",
+		}
 	}
 
 	identity, _ := task.Params[paramIdentity].(string)
@@ -138,7 +142,7 @@ func (m *Message) Execute(ctx context.Context, task *runner.Task) (runner.Result
 
 	messageID, err := m.dispatch(ctx, OutgoingMessage{Identity: identity, To: target, Text: text, Thread: thread}, key)
 	if err != nil {
-		return runner.Result{}, classifySend(err)
+		return runner.Result{}, err
 	}
 
 	return runner.Result{
@@ -157,7 +161,7 @@ func (m *Message) dispatch(ctx context.Context, msg OutgoingMessage, key string)
 
 	messageID, err := m.sender.Send(ctx, msg)
 	if err != nil {
-		return "", fmt.Errorf("post to %s: %w", msg.To, err)
+		return "", classifySend(ctx, fmt.Errorf("post to %s: %w", msg.To, err))
 	}
 
 	return messageID, nil
@@ -167,18 +171,20 @@ func (m *Message) dispatch(ctx context.Context, msg OutgoingMessage, key string)
 // server lost is replaced rather than failing every later run of the workflow.
 func (m *Message) sendKeyed(ctx context.Context, msg OutgoingMessage, key string) (string, error) {
 	if m.threads == nil {
-		return "", permanentError(codeMessageThreadStore,
-			"%s needs the run store, which this host did not hand the message runner", paramThreadKey)
+		return "", &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMessageThreadStore,
+			Message: paramThreadKey + " needs the run store, which this host did not hand the message runner",
+		}
 	}
 
 	thread := store.MessageThread{Identity: msg.Identity, Target: msg.To, Key: key}
 
 	rootID, err := m.threads.LookupMessageThread(ctx, thread)
 	if err != nil && !errors.Is(err, store.ErrMessageThreadNotFound) {
-		return "", &runner.Error{
+		return "", classifySend(ctx, &runner.Error{
 			Class: runner.ClassTransient, Code: codeMessageThreadStore,
 			Message: fmt.Sprintf("look up thread: %v", err), Cause: err,
-		}
+		})
 	}
 
 	if rootID != "" {
@@ -191,7 +197,7 @@ func (m *Message) sendKeyed(ctx context.Context, msg OutgoingMessage, key string
 		}
 
 		if !errors.Is(err, ErrMessageThreadMissing) {
-			return "", fmt.Errorf("reply in thread %s: %w", rootID, err)
+			return "", classifySend(ctx, fmt.Errorf("reply in thread %s: %w", rootID, err))
 		}
 	}
 
@@ -199,13 +205,14 @@ func (m *Message) sendKeyed(ctx context.Context, msg OutgoingMessage, key string
 }
 
 // openThread posts msg as a new root and remembers it under thread. A failed
-// bind is permanent, because a retry would post the same root a second time.
+// bind is permanent whatever the context says, because the post already went
+// out and a retry would post the same root a second time.
 func (m *Message) openThread(ctx context.Context, msg OutgoingMessage, thread store.MessageThread) (string, error) {
 	msg.Thread = ""
 
 	rootID, err := m.sender.Send(ctx, msg)
 	if err != nil {
-		return "", fmt.Errorf("open thread %s: %w", thread.Key, err)
+		return "", classifySend(ctx, fmt.Errorf("open thread %s: %w", thread.Key, err))
 	}
 
 	if err := m.threads.BindMessageThread(ctx, thread, rootID); err != nil {
@@ -219,12 +226,16 @@ func (m *Message) openThread(ctx context.Context, msg OutgoingMessage, thread st
 	return rootID, nil
 }
 
-// classifySend keeps whatever classification the send seam already made, since
-// that is the layer that knows an unknown identity from a dropped connection,
-// and returns that error as received so the wrap naming the target survives.
-// Anything unclassified is transient because a send that failed for an unnamed
-// reason is usually a connection that comes back.
-func classifySend(cause error) error {
+// classifySend maps a failed send or thread lookup, the two steps a caller's
+// stop can cut short. One the caller's cancel or deadline ended comes back
+// unclassified with the context's error. Otherwise it keeps the send seam's
+// classification, and anything unclassified is transient because an unnamed
+// send failure is usually a connection that comes back.
+func classifySend(ctx context.Context, cause error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("send message: %w", ctx.Err())
+	}
+
 	if _, ok := errors.AsType[*runner.Error](cause); ok {
 		return cause
 	}

@@ -1,9 +1,11 @@
 package builtins_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/runner/builtins"
+	"github.com/chadit/CairnOS/internal/vault"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -12,6 +14,9 @@ const (
 	tagsKey       = "tags"
 	hopsKey       = "hops"
 	linkedFromKey = "linked_from"
+
+	// vaultSearchText is the keyword the query cases search for.
+	vaultSearchText = "breaker"
 )
 
 // TestVaultQueryValidateChecksFieldTypes proves an empty query is valid, a
@@ -31,7 +36,7 @@ func TestVaultQueryValidateChecksFieldTypes(t *testing.T) {
 		{
 			name: "every field well formed",
 			params: map[string]any{
-				textKey: "breaker", projKey: "cairnos", linkedFromKey: "doc-1",
+				textKey: vaultSearchText, projKey: "cairnos", linkedFromKey: "doc-1",
 				tagsKey: []any{tagOps}, hopsKey: 2.0, limitKey: int64(5),
 			},
 			resolved: true,
@@ -85,6 +90,38 @@ func TestVaultQueryValidateChecksFieldTypes(t *testing.T) {
 			}
 
 			assertCodeError(t, err, tt.wantCode)
+		})
+	}
+}
+
+// TestVaultQueryTheCallerEndedIsUnclassified runs a query against a local
+// sqlite vault under a context the caller already ended. The caller already
+// knows why it stopped, so the run comes back unclassified with the context's
+// error kept, not as a permanent memory.store.
+func TestVaultQueryTheCallerEndedIsUnclassified(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			store, err := vault.OpenSQLite(filepath.Join(t.TempDir(), "vault.db"))
+			if err != nil {
+				t.Fatalf("open vault: %v", err)
+			}
+
+			t.Cleanup(func() {
+				if closeErr := store.Close(); closeErr != nil {
+					t.Errorf("close vault: %v", closeErr)
+				}
+			})
+
+			ended := &handEnded{done: make(chan struct{}), err: tt.cause}
+			close(ended.done)
+
+			_, err = builtins.NewVaultQueryTool(store).Execute(ended, &runner.Task{Params: map[string]any{textKey: vaultSearchText}, Resolved: true})
+
+			requireCallerStop(t, err, tt.cause)
 		})
 	}
 }

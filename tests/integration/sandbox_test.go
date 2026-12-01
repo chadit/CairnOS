@@ -43,7 +43,7 @@ func newSandboxRunner(t *testing.T) *builtins.SandboxExec {
 		"allow_actions": []any{sandboxAction},
 		"image":         sandboxImage,
 		"workdir":       sandboxWorkdir,
-	})
+	}, builtins.SandboxProbe{})
 	if err != nil {
 		t.Fatalf("build sandbox runner: %v", err)
 	}

@@ -106,7 +106,7 @@ func (s *chatService) ListMessages(ctx context.Context, req *cairnosv1.ListMessa
 func (s *chatService) SearchMessages(ctx context.Context, req *cairnosv1.SearchMessagesRequest) (*cairnosv1.SearchMessagesResponse, error) {
 	if strings.TrimSpace(req.GetText()) == "" {
 		return nil, errorStatus(codes.InvalidArgument,
-			cairnerr.New(codeInvalidArgument, "text is required"))
+			&cairnerr.Error{Code: CodeInvalidArgument, Message: "text is required"})
 	}
 
 	messages, err := s.agent.SearchMessages(ctx, store.ChatSearchQuery{
@@ -141,8 +141,10 @@ func (s *chatService) SendMessage(req *cairnosv1.SendMessageRequest, stream cair
 // method. A denial needs only chat:session, since nothing runs.
 func (s *chatService) ConfirmAction(req *cairnosv1.ConfirmActionRequest, stream cairnosv1.ChatService_ConfirmActionServer) error {
 	if req.GetApprove() && !HasScope(stream.Context(), auth.ScopeWriteWorkflow) {
-		return errorStatus(codes.PermissionDenied, cairnerr.Newf(codeAuthForbidden,
-			"confirming a workflow trigger requires the %q scope", auth.ScopeWriteWorkflow))
+		return errorStatus(codes.PermissionDenied, &cairnerr.Error{
+			Code:    codeAuthForbidden,
+			Message: fmt.Sprintf("confirming a workflow trigger requires the %q scope", auth.ScopeWriteWorkflow),
+		})
 	}
 
 	return s.streamTurn(stream, func(ctx context.Context, out chan<- chat.Event) error {

@@ -2,7 +2,6 @@ package builtins
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -39,10 +38,15 @@ var (
 	// JSON-shaped in practice, so this stays defensive.
 	errUnmappableValue = errors.New("value has no starlark equivalent")
 
-	// errConfigTimeout is the context cause exec and sandbox_exec give their
-	// own config timeout. Their run context also ends on the caller's deadline
-	// or cancel, and only this cause tells the runner's own limit apart.
+	// errConfigTimeout is the context cause exec, sandbox_exec and code give
+	// their own config timeout. Their run context also ends on the caller's
+	// deadline or cancel, and only this cause tells the runner's own limit apart.
 	errConfigTimeout = errors.New("config timeout reached")
+
+	// errDescribeTimeout reports an mcp_client schema fetch that ran past
+	// describeTimeout. Describe has no caller context, so that limit is the
+	// runner's own, and the description says the call timed out.
+	errDescribeTimeout = errors.New("timed out")
 
 	// errStdoutPipe reports that a command's stdout pipe could not be opened.
 	// The three process runners classify a start failure and a pipe failure
@@ -97,19 +101,10 @@ var (
 	errBadOutput = errors.New("output is not a json-shaped value")
 )
 
-// permanentError builds the failure a runner reports for a task no retry can
-// finish, formatting the message so no call site assembles one by hand. It
-// returns the concrete type on purpose: a constructor never returns nil, so the
-// typed-nil trap cannot apply, and a caller keeps Code and Class without a type
-// assertion.
-func permanentError(code, format string, args ...any) *runner.Error {
-	return runner.NewError(runner.ClassPermanent, code, fmt.Sprintf(format, args...))
-}
-
 // paramError reports a task param with the wrong shape. Its code is
 // "<runner>.bad_<param>" and its message "<param> <reason>", the one shape every
 // built-in uses for this, kept here so the two cannot drift apart per runner.
-// It returns the concrete type for the reason permanentError does.
+// The concrete return type is never nil, so no typed-nil trap applies.
 func paramError(runnerName, param, reason string) *runner.Error {
-	return permanentError(runnerName+".bad_"+param, "%s %s", param, reason)
+	return &runner.Error{Class: runner.ClassPermanent, Code: runnerName + ".bad_" + param, Message: param + " " + reason}
 }

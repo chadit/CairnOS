@@ -45,7 +45,10 @@ func (*LocalFn) Name() string {
 func (l *LocalFn) Validate(task *runner.Task) error {
 	name, exists := task.Params["fn"]
 	if !exists {
-		return permanentError("local_fn.missing_fn", "params must include fn")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: "local_fn.missing_fn",
+			Message: "params must include fn",
+		}
 	}
 
 	text, isString := name.(string)
@@ -58,8 +61,10 @@ func (l *LocalFn) Validate(task *runner.Task) error {
 	}
 
 	if _, known := l.funcs[text]; !known {
-		return permanentError("local_fn.unknown",
-			"no registered function %q", text)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: "local_fn.unknown",
+			Message: fmt.Sprintf("no registered function %q", text),
+		}
 	}
 
 	return nil

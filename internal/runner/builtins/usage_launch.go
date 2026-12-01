@@ -53,9 +53,11 @@ func (u *Usage) converse(
 		return usageDetail{}, err
 	}
 
+	// The launcher is not named here: every reader of a login's error, the
+	// sweep text, the report rows and Meta, already puts it in front.
 	child, err := startUsageChild(ctx, path, argv)
 	if err != nil {
-		return usageDetail{}, fmt.Errorf("%s: %w", launcher, err)
+		return usageDetail{}, err
 	}
 
 	detail, exchangeErr := child.exchange(dialog)
@@ -63,12 +65,12 @@ func (u *Usage) converse(
 	// The context is read before close, which cancels that same context, and
 	// the stderr tail after it, because a copier goroutine os/exec owns writes
 	// that tail until the child is reaped.
-	cause := ctx.Err()
+	ended, cause := ctx.Err(), context.Cause(ctx)
 
 	child.close(cancel)
 
 	if exchangeErr != nil {
-		return usageDetail{}, child.explain(cause, exchangeErr)
+		return usageDetail{}, child.explain(ended, cause, exchangeErr)
 	}
 
 	return detail, nil
@@ -285,19 +287,21 @@ func (c *usageChild) close(cancel context.CancelFunc) {
 	}
 }
 
-// explain turns a failed exchange into the message the report carries. cause is
-// the run context's error, which separates a spent deadline from a run someone
-// stopped: the second says nothing about the CLI and must not read as a
-// timeout. Either way the launcher's own stderr tail rides along, because that
+// explain turns a failed exchange into the message the report carries. ended is
+// the run context's error and cause its context.Cause. Only the runner's own
+// limit reads as the CLI timing out, since a caller's deadline or cancel says
+// nothing about the CLI. The launcher's stderr tail rides along, because that
 // is where a wrapper says what went wrong.
-func (c *usageChild) explain(cause, err error) error {
+func (c *usageChild) explain(ended, cause, err error) error {
 	reported := err
 
 	switch {
-	case errors.Is(cause, context.DeadlineExceeded):
-		reported = fmt.Errorf("cli timed out waiting for a usage response: %w", cause)
-	case cause != nil:
-		reported = fmt.Errorf("cli probe canceled: %w", cause)
+	case errors.Is(cause, errConfigTimeout):
+		reported = fmt.Errorf("cli timed out waiting for a usage response: %w", ended)
+	case errors.Is(ended, context.DeadlineExceeded):
+		reported = fmt.Errorf("cli probe stopped at the caller's deadline: %w", ended)
+	case ended != nil:
+		reported = fmt.Errorf("cli probe canceled: %w", ended)
 	}
 
 	tail := c.stderr.Text()

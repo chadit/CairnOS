@@ -23,8 +23,8 @@ const (
 	codeUnknownLanguage    = "api.unknown_language"
 	codeBreakerNotFound    = "api.breaker_not_found"
 	codeSuggestionNotFound = "api.suggestion_not_found"
-	codeRunFinished        = "api.run_finished"
-	codeRunNotManaged      = "api.run_not_managed"
+	CodeRunFinished        = "api.run_finished"
+	CodeRunNotManaged      = "api.run_not_managed"
 	codeReplayHashMismatch = "api.replay_hash_mismatch"
 	// codeRunNotHeld refuses an approval decision on a run that is not
 	// parked: a finished run can still own an orphaned pending gate (a
@@ -47,16 +47,16 @@ const (
 	// save could strand a file the resolver maps under a different name than
 	// the URL the client used.
 	codeWorkflowNameMismatch = "api.workflow_name_mismatch"
-	// codeIdentityNotFound reports a send addressed to a messaging identity
+	// CodeIdentityNotFound reports a send addressed to a messaging identity
 	// the registry never held: the caller named an identity this serve was
 	// not configured with, which is a caller mistake rather than a transport
 	// failure.
-	codeIdentityNotFound = "api.identity_not_found"
-	// codeChatDisabled reports a conversational request on a node whose chat
+	CodeIdentityNotFound = "api.identity_not_found"
+	// CodeChatDisabled reports a conversational request on a node whose chat
 	// surface is off. The peer asked for something this serve is not configured
 	// to do, which is a precondition rather than a missing route.
-	codeChatDisabled    = "api.chat_disabled"
-	codeInvalidArgument = "api.invalid_argument"
+	CodeChatDisabled    = "api.chat_disabled"
+	CodeInvalidArgument = "api.invalid_argument"
 	codeUnimplemented   = "api.unimplemented"
 	codeInternal        = "api.internal"
 )
@@ -141,11 +141,11 @@ func exactGRPCCode(code string) (codes.Code, bool) {
 func apiGRPCCode(code string) codes.Code {
 	switch code {
 	case codeWorkflowNotFound, codeRunNotFound, codeMemoryNotFound, codeBreakerNotFound,
-		codeSuggestionNotFound, codeIdentityNotFound, codeApprovalNotFound:
+		codeSuggestionNotFound, CodeIdentityNotFound, codeApprovalNotFound:
 		return codes.NotFound
-	case codeRunFinished, codeRunNotManaged, codeChatDisabled:
+	case CodeRunFinished, CodeRunNotManaged, CodeChatDisabled:
 		return codes.FailedPrecondition
-	case codeInvalidArgument, codeWorkflowNameMismatch:
+	case CodeInvalidArgument, codeWorkflowNameMismatch:
 		return codes.InvalidArgument
 	case codeUnimplemented:
 		return codes.Unimplemented
@@ -222,7 +222,7 @@ func CanonicalStatus(err error) error {
 		return errorStatus(grpcCodeFor(cerr.Code), cerr)
 	}
 
-	return errorStatus(codes.Internal, cairnerr.New(codeInternal, err.Error()))
+	return errorStatus(codes.Internal, &cairnerr.Error{Code: codeInternal, Message: err.Error()})
 }
 
 // aggregateError folds a validation error list into one canonical error: the

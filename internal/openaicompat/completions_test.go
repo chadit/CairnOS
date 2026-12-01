@@ -18,6 +18,10 @@ import (
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
+// driverFailedMessage is the failure a fake agent returns to stand in for a chat
+// driver that broke mid-turn.
+const driverFailedMessage = "chat driver failed"
+
 // TestNonStreamingPlainAnswer proves a plain turn returns the OpenAI
 // chat.completion shape: the agent's answer as the choice content, real usage
 // counts, an id embedding the session, and the resolved personality as model.
@@ -137,7 +141,7 @@ func TestTurnErrorReturnsServerError(t *testing.T) {
 	agent := &fakeAgent{
 		sessionID:   defaultSessionID,
 		personality: personalityAssistant,
-		sendErr:     cairnerr.New(chat.CodeDriverFailed, "chat driver failed"),
+		sendErr:     &cairnerr.Error{Code: chat.CodeDriverFailed, Message: driverFailedMessage},
 	}
 	fix := startFixture(t, fixtureOptions{agent: agent})
 

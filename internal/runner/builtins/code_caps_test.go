@@ -53,15 +53,14 @@ func buildCode(t *testing.T, cfg map[string]any) *builtins.Code {
 // function, and range() is lazy, so it spins without allocating the range.
 const spinScript = "def spin():\n    total = 0\n    for i in range(10000000000):\n        total += i\n    return total\noutput = spin()"
 
-func TestCodeWallClockCapCancelsInfiniteLoop(t *testing.T) {
-	t.Parallel()
+// callerStopReason is the reason the code runner gives Starlark when the
+// caller's cancel or deadline ends a script.
+const callerStopReason = "the caller ended the run"
 
-	// A step budget far above anything this loop can reach, so only the ctx
-	// deadline stops it.
-	code := buildCode(t, map[string]any{keyMaxSteps: int64(1) << 40})
-
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
+// executeSpin runs spinScript on code under ctx and returns its error, failing
+// the test if nothing ends the script within five seconds.
+func executeSpin(ctx context.Context, t *testing.T, code *builtins.Code) error {
+	t.Helper()
 
 	done := make(chan error, oneShotBufferSize)
 
@@ -72,23 +71,57 @@ func TestCodeWallClockCapCancelsInfiniteLoop(t *testing.T) {
 
 	select {
 	case err := <-done:
-		requireTimeoutError(t, err, wantTimeout, runner.ClassPermanent)
+		return err
 	case <-time.After(5 * time.Second):
-		t.Fatal("execute did not return after the wall-clock cap fired")
+		t.Fatal("execute did not return after the script's run was ended")
+
+		return nil
 	}
 }
 
-// TestCodeOwnTimeoutIsAPermanentTimeout covers the runner's own timeout with no
-// deadline from the caller. That cap is the runner's own limit, so the runner
-// names the ending with the permanent code.timeout.
-func TestCodeOwnTimeoutIsAPermanentTimeout(t *testing.T) {
+// requireCallerEnded fails unless err is what the code runner returns when the
+// caller's context ended the script: unclassified with cause in the chain,
+// Starlark's own error kept, and a reason that names the caller.
+func requireCallerEnded(t *testing.T, err, cause error) {
+	t.Helper()
+
+	requireCallerStop(t, err, cause)
+
+	if _, isEval := errors.AsType[*starlark.EvalError](err); !isEval {
+		t.Fatalf("error %v does not carry Starlark's own error", err)
+	}
+
+	// Who ended the run is told only in the text, which errors.Is cannot answer.
+	if text := err.Error(); !strings.Contains(text, callerStopReason) {
+		t.Fatalf("error %q does not say %q", text, callerStopReason)
+	}
+}
+
+// TestCodeWallClockCapCancelsInfiniteLoop covers the runner's own timeout with
+// no deadline from the caller. That cap is the runner's own limit, so the
+// runner names the ending with the permanent code.timeout.
+func TestCodeWallClockCapCancelsInfiniteLoop(t *testing.T) {
 	t.Parallel()
 
+	// A step budget far above anything this loop can reach, so only the
+	// runner's one-second timeout stops it.
 	code := buildCode(t, map[string]any{keyMaxSteps: int64(1) << 40, keyTimeout: int64(1)})
 
-	_, err := code.Execute(t.Context(), codeTask(spinScript, nil, nil))
+	requireTimeoutError(t, executeSpin(t.Context(), t, code), wantTimeout, runner.ClassPermanent)
+}
 
-	requireTimeoutError(t, err, wantTimeout, runner.ClassPermanent)
+// TestCodeCallerDeadlineIsUnclassified covers a caller whose deadline passes
+// while a script runs, well inside the runner's own timeout. It ends
+// unclassified with the deadline in the chain, so the caller names the ending.
+func TestCodeCallerDeadlineIsUnclassified(t *testing.T) {
+	t.Parallel()
+
+	code := buildCode(t, map[string]any{keyMaxSteps: int64(1) << 40})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	requireCallerEnded(t, executeSpin(ctx, t, code), context.DeadlineExceeded)
 }
 
 // TestCodeCancelIsUnclassified covers a caller that cancels a running script.
@@ -106,23 +139,7 @@ func TestCodeCancelIsUnclassified(t *testing.T) {
 	stop := time.AfterFunc(100*time.Millisecond, cancel)
 	defer stop.Stop()
 
-	done := make(chan error, oneShotBufferSize)
-
-	go func() {
-		_, err := code.Execute(ctx, codeTask(spinScript, nil, nil))
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		requireCallerStop(t, err, context.Canceled)
-
-		if _, isEval := errors.AsType[*starlark.EvalError](err); !isEval {
-			t.Fatalf("error %v does not carry Starlark's own error", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("execute did not return after the cancel")
-	}
+	requireCallerEnded(t, executeSpin(ctx, t, code), context.Canceled)
 }
 
 func TestCodeStepCapClassifiesByCount(t *testing.T) {
@@ -232,7 +249,7 @@ func TestCodeFactoryBuildsAndRejectsBadConfig(t *testing.T) {
 		name string
 	}{
 		{name: "max_steps wrong type", cfg: map[string]any{keyMaxSteps: "lots"}},
-		{name: "timeout wrong type", cfg: map[string]any{keyTimeout: "soon"}},
+		{name: "timeout wrong type", cfg: map[string]any{keyTimeout: notAnInteger}},
 		{name: "max_steps not positive", cfg: map[string]any{keyMaxSteps: int64(0)}},
 	}
 

@@ -63,6 +63,10 @@ const (
 	codeSuffixBadResponse = ".bad_response"
 )
 
+// bodyResponse is the body word classifyBodyRead puts in a read failure's
+// message for a plain API response.
+const bodyResponse = "response"
+
 // headerRetryAfter is the standard rate-limit hint header.
 const headerRetryAfter = "Retry-After"
 
@@ -246,8 +250,10 @@ func (c *llmConfig) validateTask(task *runner.Task, name string, keyEnvs []strin
 	}
 
 	if c.resolveModel(task) == "" {
-		return permanentError(name+".missing_model",
-			"set model in params or in the runner config")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: name + ".missing_model",
+			Message: "set model in params or in the runner config",
+		}
 	}
 
 	if err := c.requireAPIKey(name, keyEnvs); err != nil {
@@ -273,7 +279,10 @@ func (c *llmConfig) requireAPIKey(name string, keyEnvs []string) error {
 		return nil
 	}
 
-	return permanentError(name+".missing_api_key", "%s", missingKeyMessage(keyEnvs))
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: name + ".missing_api_key",
+		Message: missingKeyMessage(keyEnvs),
+	}
 }
 
 // missingKeyMessage tells the operator what to set. A block named after its
@@ -436,9 +445,22 @@ func sendJSON(ctx context.Context, client *http.Client, name string, post jsonPo
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, post.endpoint, bytes.NewReader(encoded))
 	if err != nil {
+		// Only the address can fail here, and the parse error quotes pieces of
+		// it, such as a password read as a port, so its text stays out.
 		return nil, &runner.Error{
 			Class: runner.ClassPermanent, Code: name + ".bad_url",
-			Message: "build request: " + err.Error(), Cause: err,
+			Message: "build request: the address is not a valid URL", Cause: withoutAddress(err),
+		}
+	}
+
+	// net/http would refuse any other scheme only when the call is sent, as a
+	// retryable failure quoting the scheme, which for an address with none is
+	// the host or the user name. No retry can fix it, so it fails here as a bad
+	// address.
+	if request.URL.Scheme != schemeHTTP && request.URL.Scheme != schemeHTTPS {
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: name + ".bad_url",
+			Message: "build request: the address is not an http or https URL",
 		}
 	}
 
@@ -462,6 +484,17 @@ func sendJSON(ctx context.Context, client *http.Client, name string, post jsonPo
 	return response, nil
 }
 
+// withoutAddress returns the error under a *url.Error and err itself otherwise.
+// A *url.Error prints the whole request address, and the address can carry a
+// credential in its path or query.
+func withoutAddress(err error) error {
+	if urlErr, isURL := errors.AsType[*url.Error](err); isURL {
+		return urlErr.Err
+	}
+
+	return err
+}
+
 // classifyAPITransport maps a failed HTTP round trip. A call its context ended
 // comes back as that context's error, unclassified. Any other failure keeps
 // only the error under the *url.Error, whose request address can carry a
@@ -472,10 +505,7 @@ func classifyAPITransport(ctx context.Context, name string, err error) error {
 		return fmt.Errorf("call %s: %w", name, ctx.Err())
 	}
 
-	cause := err
-	if urlErr, isURL := errors.AsType[*url.Error](err); isURL {
-		cause = urlErr.Err
-	}
+	cause := withoutAddress(err)
 
 	code := name + ".network"
 	if errors.Is(cause, context.DeadlineExceeded) {
@@ -490,15 +520,16 @@ func classifyAPITransport(ctx context.Context, name string, err error) error {
 
 // classifyBodyRead maps a failed read of a response body. A read its context
 // ended comes back as that context's error, unclassified, like a round trip the
-// context ended. Any other failure is a transient <name>.read.
-func classifyBodyRead(ctx context.Context, name string, err error) error {
+// context ended. Any other failure is a transient <name>.read whose message
+// reads "read <body>: <cause>", body naming what was read, such as "response".
+func classifyBodyRead(ctx context.Context, name, body string, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("read %s response: %w", name, ctx.Err())
 	}
 
 	return &runner.Error{
 		Class: runner.ClassTransient, Code: name + codeSuffixRead,
-		Message: "read response: " + err.Error(), Cause: err,
+		Message: "read " + body + ": " + err.Error(), Cause: err,
 	}
 }
 

@@ -28,7 +28,7 @@ func writeBody(t *testing.T, w io.Writer, body string) {
 }
 
 // TestMain sweeps for goroutines the suite left behind. The source runner holds
-// a per-spec mutex across a git call, so a caller that never releases it shows up
+// a per-spec lock across a git call, so a caller that never releases it shows up
 // here rather than as a suite that quietly slows down.
 func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)

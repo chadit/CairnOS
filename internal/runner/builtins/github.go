@@ -102,14 +102,14 @@ func NewGitHub(cfg map[string]any, client *http.Client, lookup environ.Lookup) (
 // egress guard wrapping the client. allow_private_targets opts out of the IP
 // guard for operators pointing the runner at an internal GitHub Enterprise host.
 func GitHubFactory(lookup environ.Lookup) runner.Factory {
-	return func(cfg map[string]any) (runner.Runner, error) {
+	return asFactory(func(cfg map[string]any) (*GitHub, error) {
 		allowPrivate, err := configValue(cfg, cfgKeyAllowPrivateTargets, false)
 		if err != nil {
 			return nil, fmt.Errorf(configFailureFormat, GitHubName, err)
 		}
 
 		return NewGitHub(cfg, safeHTTPClient(GitHubName, defaultGitHubTimeout, allowPrivate), lookup)
-	}
+	})
 }
 
 // Name implements runner.Runner.
@@ -406,7 +406,7 @@ func (g *GitHub) send(ctx context.Context, method, url string, payload any) ([]b
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxCapturedOutput))
 	if err != nil {
-		return nil, response.StatusCode, classifyBodyRead(ctx, GitHubName, err)
+		return nil, response.StatusCode, classifyBodyRead(ctx, GitHubName, bodyResponse, err)
 	}
 
 	return body, response.StatusCode, nil

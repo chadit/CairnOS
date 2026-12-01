@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/chadit/CairnOS/internal/api"
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/messaging"
 )
 
@@ -35,7 +36,7 @@ func MattermostSink(registry *messaging.Registry, identity, channel string) *Mat
 func (p *MattermostPoster) Post(ctx context.Context, content string) error {
 	sender, known := p.registry.Get(p.identity)
 	if !known {
-		return fmt.Errorf("notify mattermost sink: %w", api.WireIdentityNotFound(p.identity))
+		return fmt.Errorf("notify mattermost sink: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeIdentityNotFound, Message: fmt.Sprintf("no messaging identity named %q is configured", p.identity)}))
 	}
 
 	target, err := messaging.ParseTarget(p.channel)

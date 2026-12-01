@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/memory"
@@ -36,6 +37,12 @@ const (
 	defaultMemorySearchLimit = 10
 	defaultMemoryLoadBudget  = 2048
 )
+
+// codeMemoryStore is the code a memory or vault store failure carries. The
+// class is permanent because the same op against the same store usually fails
+// the same way (a malformed query, a closed database); the driver can rephrase
+// rather than retry verbatim.
+const codeMemoryStore = MemoryName + ".store"
 
 // badOpMessage is the shared complaint for an unknown op value.
 const badOpMessage = `op must be "search", "add", or "load"`
@@ -112,7 +119,10 @@ func (*Memory) Validate(task *runner.Task) error {
 	case memOpLoad:
 		return nil
 	default:
-		return permanentError(MemoryName+".bad_op", "%s", badOpMessage)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: MemoryName + ".bad_op",
+			Message: badOpMessage,
+		}
 	}
 }
 
@@ -176,7 +186,10 @@ func (m *Memory) perform(ctx context.Context, operation, scope string, task *run
 	case memOpLoad:
 		return m.load(ctx, scope, task)
 	default:
-		return nil, permanentError(MemoryName+".bad_op", "%s", badOpMessage)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: MemoryName + ".bad_op",
+			Message: badOpMessage,
+		}
 	}
 }
 
@@ -190,8 +203,15 @@ func (m *Memory) search(ctx context.Context, scope string, task *runner.Task) (a
 	}
 
 	found, err := m.store.Search(ctx, memory.Query{Scope: scope, Text: query, Limit: limit})
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("search memory: %w", ctx.Err())
+	}
+
 	if err != nil {
-		return nil, storeFailure("search memory", err)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMemoryStore,
+			Message: "search memory: " + err.Error(), Cause: err,
+		}
 	}
 
 	return map[string]any{
@@ -213,8 +233,15 @@ func (m *Memory) add(ctx context.Context, scope string, task *runner.Task) (any,
 	entry.Tags = stringList(task.Params[paramTags])
 
 	id, err := m.store.Add(ctx, entry)
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("add memory: %w", ctx.Err())
+	}
+
 	if err != nil {
-		return nil, storeFailure("add memory", err)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMemoryStore,
+			Message: "add memory: " + err.Error(), Cause: err,
+		}
 	}
 
 	return map[string]any{keyID: id}, nil
@@ -228,21 +255,18 @@ func (m *Memory) load(ctx context.Context, scope string, task *runner.Task) (any
 	}
 
 	entries, err := m.store.Load(ctx, scope, budget)
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("load memory: %w", ctx.Err())
+	}
+
 	if err != nil {
-		return nil, storeFailure("load memory", err)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMemoryStore,
+			Message: "load memory: " + err.Error(), Cause: err,
+		}
 	}
 
 	return map[string]any{keyEntries: renderEntries(entries)}, nil
-}
-
-// storeFailure classifies a memory-store error. Permanent because the same
-// op against the same store usually fails the same way (a malformed query,
-// a closed database); the driver can rephrase rather than retry verbatim.
-func storeFailure(operation string, err error) error {
-	return &runner.Error{
-		Class: runner.ClassPermanent, Code: MemoryName + ".store",
-		Message: operation + ": " + err.Error(), Cause: err,
-	}
 }
 
 // renderEntries maps store entries onto the JSON-friendly shape drivers

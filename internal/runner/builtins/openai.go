@@ -80,9 +80,9 @@ func NewOpenAIFor(block string, cfg map[string]any, client *http.Client, lookup 
 // transport keeps http.DefaultTransport; a test passes one that answers in the
 // process instead of over a socket.
 func OpenAIFactoryFor(block string, lookup environ.Lookup, transport http.RoundTripper) runner.Factory {
-	return func(cfg map[string]any) (runner.Runner, error) {
+	return asFactory(func(cfg map[string]any) (*OpenAI, error) {
 		return NewOpenAIFor(block, cfg, &http.Client{Timeout: defaultLLMTimeout, Transport: transport}, lookup)
-	}
+	})
 }
 
 // Name implements runner.Runner.
@@ -255,7 +255,7 @@ func (o *OpenAI) decodeToolResponse(ctx context.Context, body io.Reader, start t
 func decodeOpenAIBody(ctx context.Context, body io.Reader) (*openaiResponse, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxCapturedOutput))
 	if err != nil {
-		return nil, classifyBodyRead(ctx, OpenAIName, err)
+		return nil, classifyBodyRead(ctx, OpenAIName, bodyResponse, err)
 	}
 
 	var decoded openaiResponse
@@ -267,7 +267,10 @@ func decodeOpenAIBody(ctx context.Context, body io.Reader) (*openaiResponse, err
 	}
 
 	if len(decoded.Choices) == 0 {
-		return nil, permanentError(OpenAIName+codeSuffixBadResponse, "response carried no choices")
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: OpenAIName + codeSuffixBadResponse,
+			Message: "response carried no choices",
+		}
 	}
 
 	return &decoded, nil

@@ -95,9 +95,9 @@ func NewAnthropicFor(
 // keeps http.DefaultTransport; a test passes one that answers in the process
 // instead of over a socket.
 func AnthropicFactoryFor(block string, lookup environ.Lookup, transport http.RoundTripper) runner.Factory {
-	return func(cfg map[string]any) (runner.Runner, error) {
+	return asFactory(func(cfg map[string]any) (*Anthropic, error) {
 		return NewAnthropicFor(block, cfg, &http.Client{Timeout: defaultLLMTimeout, Transport: transport}, lookup)
-	}
+	})
 }
 
 // Name implements runner.Runner.
@@ -266,7 +266,7 @@ func (a *Anthropic) decodeToolResponse(ctx context.Context, body io.Reader, star
 func decodeAnthropicBody(ctx context.Context, body io.Reader) (*anthropicResponse, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxCapturedOutput))
 	if err != nil {
-		return nil, classifyBodyRead(ctx, AnthropicName, err)
+		return nil, classifyBodyRead(ctx, AnthropicName, bodyResponse, err)
 	}
 
 	var decoded anthropicResponse
@@ -278,7 +278,10 @@ func decodeAnthropicBody(ctx context.Context, body io.Reader) (*anthropicRespons
 	}
 
 	if len(decoded.Content) == 0 {
-		return nil, permanentError(AnthropicName+codeSuffixBadResponse, "response carried no content")
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: AnthropicName + codeSuffixBadResponse,
+			Message: "response carried no content",
+		}
 	}
 
 	return &decoded, nil

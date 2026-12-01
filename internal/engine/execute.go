@@ -128,7 +128,7 @@ func (e *Engine) attemptFor(ctx context.Context, launch actionLaunch) attemptOut
 // against the runner, pass the circuit breaker, run with retry, record the
 // breaker outcome, and classify any failure.
 func (e *Engine) attempt(ctx context.Context, launch actionLaunch) attemptOutcome {
-	params, resolveErr := e.resolveParams(ctx, launch.action.Params, launch.inputs, launch.outputs)
+	params, resolveErr := resolveParamsWith(launch.action.Params, e.resolver(ctx, launch.inputs, launch.outputs))
 	if resolveErr != nil {
 		return attemptOutcome{cerr: asPrecondition(resolveErr)}
 	}

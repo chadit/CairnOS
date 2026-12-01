@@ -83,11 +83,11 @@ func protoChatEventType(eventType chat.EventType) cairnosv1.ChatEventType {
 // InvalidArgument, and the chat.* codes flow through the canonical mapping.
 func chatStatus(err error) error {
 	if errors.Is(err, store.ErrChatSessionNotFound) {
-		return errorStatus(codes.NotFound, cairnerr.New(codeChatSessionNotFound, err.Error()))
+		return errorStatus(codes.NotFound, &cairnerr.Error{Code: codeChatSessionNotFound, Message: err.Error()})
 	}
 
 	if errors.Is(err, chat.ErrUnknownPersonality) {
-		return errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, err.Error()))
+		return errorStatus(codes.InvalidArgument, &cairnerr.Error{Code: CodeInvalidArgument, Message: err.Error()})
 	}
 
 	return CanonicalStatus(err)

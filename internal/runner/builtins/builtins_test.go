@@ -45,6 +45,19 @@ const (
 	// carries.
 	wordTimedOut = "timed out"
 
+	// promptStop bounds how long a call its caller stopped may take to come
+	// back. The stalls these cases build hold until the test ends, so a runner
+	// that kept waiting on one misses this bound by the test's whole length.
+	promptStop = 5 * time.Second
+
+	// notAnInteger is a timeout value of the wrong type, which a runner's config
+	// decoding rejects.
+	notAnInteger = "soon"
+
+	// caseEmbeddings names the embeddings row in tables that run one case per
+	// LLM call path.
+	caseEmbeddings = "embeddings"
+
 	// caseCanceled and caseTimedOut name the two rows the cancel and timeout
 	// tables share.
 	caseCanceled = "after a cancel"
@@ -102,21 +115,27 @@ func requireCallerStop(t *testing.T, err, cause error) {
 
 // secretPath and secretQuery stand in for a credential that a webhook or API
 // address carries in its path or its query, under the secretQueryKey parameter.
+// secretUser and secretPass stand in for userinfo, and secretHost for a host or
+// port a malformed address can hold.
 const (
 	secretPath     = "SECRETPATHMARKER"
 	secretQuery    = "SECRETQUERYMARKER"
 	secretQueryKey = "token"
+	secretUser     = "SECRETUSERMARKER"
+	secretPass     = "SECRETPASSMARKER"
+	secretHost     = "SECRETHOSTMARKER"
 )
 
-// requireOmitsAddressSecrets fails if err's text prints either marker, since a
-// runner's error text reaches span status, step logs and chat text. The
-// question is what the text prints, which errors.Is cannot answer.
-func requireOmitsAddressSecrets(t *testing.T, err error) {
+// requireOmitsAddressSecrets fails if err's text prints the path or query
+// marker or any of fragments, since a runner's error text reaches span status,
+// step logs and chat text. The question is what the text prints, which
+// errors.Is cannot answer.
+func requireOmitsAddressSecrets(t *testing.T, err error, fragments ...string) {
 	t.Helper()
 
 	text := err.Error()
 
-	for _, marker := range []string{secretPath, secretQuery} {
+	for _, marker := range append([]string{secretPath, secretQuery}, fragments...) {
 		if strings.Contains(text, marker) {
 			t.Fatalf("error %q prints %s from the request address", text, marker)
 		}
@@ -447,9 +466,11 @@ func TestLocalFnPassesFunctionErrorsThrough(t *testing.T) {
 
 	errPlain := errors.New("plain failure")
 
+	const flakyCode = "flaky.blip"
+
 	funcs := map[string]builtins.Func{
 		actionFlaky: func(_ context.Context, _ *runner.Task) (any, error) {
-			return nil, runner.NewError(runner.ClassTransient, "flaky.blip", "try again")
+			return nil, &runner.Error{Class: runner.ClassTransient, Code: flakyCode, Message: "try again"}
 		},
 		fnBroken: func(_ context.Context, _ *runner.Task) (any, error) {
 			return nil, errPlain
@@ -464,7 +485,7 @@ func TestLocalFnPassesFunctionErrorsThrough(t *testing.T) {
 	})
 
 	transientErr, isClassified := errors.AsType[*runner.Error](err)
-	if !isClassified || transientErr.Class != runner.ClassTransient || transientErr.Code != "flaky.blip" {
+	if !isClassified || transientErr.Class != runner.ClassTransient || transientErr.Code != flakyCode {
 		t.Fatalf("classified error lost its class or code: %v", err)
 	}
 

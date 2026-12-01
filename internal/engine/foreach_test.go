@@ -382,7 +382,10 @@ func (f *flakyItems) run(_ context.Context, task *runner.Task) (any, error) {
 	f.attempts[value]++
 
 	if value == f.failOn && f.attempts[value] == 1 {
-		return nil, runner.NewError(runner.ClassTransient, "flaky.transient", "first attempt fails")
+		return nil, &runner.Error{
+			Class: runner.ClassTransient, Code: "flaky.transient",
+			Message: "first attempt fails",
+		}
 	}
 
 	return value, nil
@@ -411,7 +414,10 @@ func (c *itemCalls) run(_ context.Context, task *runner.Task) (any, error) {
 	c.mu.Unlock()
 
 	if value == c.failOn {
-		return nil, runner.NewError(runner.ClassPermanent, "boom.permanent", "element failed")
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: "boom.permanent",
+			Message: "element failed",
+		}
 	}
 
 	return value, nil

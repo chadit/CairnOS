@@ -3,10 +3,13 @@ package builtins_test
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/nettest"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
+	"github.com/chadit/CairnOS/pkg/runner"
 )
 
 func TestOpenAIEmbedderPostsAndDecodes(t *testing.T) {
@@ -77,3 +80,35 @@ func TestOpenAIEmbedderEmptyVectorIsError(t *testing.T) {
 		t.Fatal("an embeddings response with no vector must be an error")
 	}
 }
+
+// TestOpenAIEmbedderReadFailureSaysEmbeddings covers a response whose body ends
+// early while the caller's context is live. It is the transient
+// openai.embeddings.read, and its message names the embeddings response.
+func TestOpenAIEmbedderReadFailureSaysEmbeddings(t *testing.T) {
+	t.Parallel()
+
+	server := nettest.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// A declared length the body never reaches ends the read early.
+		w.Header().Set("Content-Length", strconv.Itoa(maxEmbeddingStub))
+		w.WriteHeader(http.StatusOK)
+		writeBody(t, w, `{"data":`)
+	}))
+
+	embedder := builtins.NewOpenAIEmbedder("", server.URL, &http.Client{Transport: server.Transport()}, keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
+
+	_, err := embedder.Embed(t.Context(), "vectorize me")
+
+	classified := classifiedError(t, err)
+	if classified.Class != runner.ClassTransient || classified.Code != "openai.embeddings.read" {
+		t.Fatalf("class/code = %v/%q, want transient openai.embeddings.read", classified.Class, classified.Code)
+	}
+
+	// The wording names which body failed, which errors.Is cannot answer.
+	if message := classified.Message; !strings.HasPrefix(message, "read embeddings response: ") {
+		t.Fatalf("message = %q, want it to start with %q", message, "read embeddings response: ")
+	}
+}
+
+// maxEmbeddingStub is the Content-Length the early-ending response declares,
+// larger than the body it writes.
+const maxEmbeddingStub = 1024

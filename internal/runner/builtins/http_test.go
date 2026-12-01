@@ -261,7 +261,7 @@ func TestAPIReadsLeaveACallerEndedReadUnclassified(t *testing.T) {
 
 			return err
 		}},
-		{name: "embeddings", read: func(ctx context.Context, _ *testing.T, client *http.Client, url string) error {
+		{name: caseEmbeddings, read: func(ctx context.Context, _ *testing.T, client *http.Client, url string) error {
 			_, err := builtins.NewOpenAIEmbedder("", url, client, keyEnv(builtins.OpenAIKeyEnv, testAPIKey)).Embed(ctx, echoInput)
 
 			return err

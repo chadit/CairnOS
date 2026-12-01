@@ -7,6 +7,7 @@ import (
 	"github.com/chadit/CairnOS/internal/api"
 	a2av1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/a2a/v1"
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/store"
 )
 
@@ -153,10 +154,10 @@ func (s *Service) CancelTask(ctx context.Context, req *a2av1.CancelTaskRequest) 
 	}
 
 	if isTerminal(run.Status) {
-		return nil, fmt.Errorf("cancel task: %w", api.WireRunFinished(taskID, string(run.Status)))
+		return nil, fmt.Errorf("cancel task: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeRunFinished, Message: fmt.Sprintf("run %s already finished as %s", taskID, string(run.Status))}))
 	}
 
-	return nil, fmt.Errorf("cancel task: %w", api.WireRunNotManaged(taskID))
+	return nil, fmt.Errorf("cancel task: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeRunNotManaged, Message: fmt.Sprintf("run %s was not started by this server; cancel it where it was started", taskID)}))
 }
 
 // TaskUpdates streams one task's run and action events until it finalizes,

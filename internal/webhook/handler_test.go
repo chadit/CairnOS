@@ -45,6 +45,8 @@ const (
 	hdrNativeSig      = "X-Cairnos-Signature-256"
 	hdrNativeTS       = "X-Cairnos-Timestamp"
 	hdrNativeNonce    = "X-Cairnos-Nonce"
+
+	wireWorkflowInvalid = "workflow.invalid"
 )
 
 // frozen is an injectable clock the limiters, replay cache, and native-signature
@@ -537,8 +539,8 @@ func TestWorkflowInvalidPassesThrough(t *testing.T) {
 	env := newRig(t, nil)
 	prodToken, _ := register(t, env, nil)
 	env.runs.startErr = cairnerr.Errors{
-		cairnerr.Newf("workflow.invalid", "unknown input %q", "surprise"),
-		cairnerr.Newf("workflow.invalid", "required input %q was not supplied", "needed"),
+		&cairnerr.Error{Code: wireWorkflowInvalid, Message: `unknown input "surprise"`},
+		&cairnerr.Error{Code: wireWorkflowInvalid, Message: `required input "needed" was not supplied`},
 	}
 
 	rec := env.post(t, prodPrefix+prodToken, []byte(sampleJSON), nil)
@@ -548,7 +550,7 @@ func TestWorkflowInvalidPassesThrough(t *testing.T) {
 	}
 
 	body := decodeErr(t, rec)
-	if body.Error.Code != "workflow.invalid" {
+	if body.Error.Code != wireWorkflowInvalid {
 		t.Errorf("code = %q, want workflow.invalid", body.Error.Code)
 	}
 

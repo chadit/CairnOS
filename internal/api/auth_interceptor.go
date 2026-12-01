@@ -257,7 +257,7 @@ func (g *authGuard) authorize(ctx context.Context, fullMethod string) (principal
 
 	if !auth.HasScope(claims.Scopes, requiredScope) {
 		return anonymous, errorStatus(codes.PermissionDenied,
-			cairnerr.Newf(codeAuthForbidden, "method %s requires the %q scope", fullMethod, requiredScope))
+			&cairnerr.Error{Code: codeAuthForbidden, Message: fmt.Sprintf("method %s requires the %q scope", fullMethod, requiredScope)})
 	}
 
 	return principal{Workspace: claims.Workspace, Subject: claims.Subject, Scopes: claims.Scopes}, nil
@@ -291,7 +291,7 @@ func bearerToken(ctx context.Context) (string, error) {
 	meta, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
 		return "", errorStatus(codes.Unauthenticated,
-			cairnerr.New(codeAuthUnauthenticated, "missing Authorization header"))
+			&cairnerr.Error{Code: codeAuthUnauthenticated, Message: "missing Authorization header"})
 	}
 
 	for _, key := range []string{authorizationKey, gatewayAuthorizationKey} {
@@ -303,7 +303,7 @@ func bearerToken(ctx context.Context) (string, error) {
 	}
 
 	return "", errorStatus(codes.Unauthenticated,
-		cairnerr.New(codeAuthUnauthenticated, "missing or malformed Authorization header: expected Bearer <token>"))
+		&cairnerr.Error{Code: codeAuthUnauthenticated, Message: "missing or malformed Authorization header: expected Bearer <token>"})
 }
 
 // recheckStream wraps a server stream so each send re-verifies the bearer
@@ -364,9 +364,9 @@ func (r *recheckStream) SendMsg(msg any) error {
 func verifyStatus(err error) error {
 	if errors.Is(err, auth.ErrTokenExpired) {
 		return errorStatus(codes.Unauthenticated,
-			cairnerr.New(codeAuthTokenExpired, "token expired: exchange your access key at /v1/login for a fresh one"))
+			&cairnerr.Error{Code: codeAuthTokenExpired, Message: "token expired: exchange your access key at /v1/login for a fresh one"})
 	}
 
 	return errorStatus(codes.Unauthenticated,
-		cairnerr.New(codeAuthUnauthenticated, "invalid token"))
+		&cairnerr.Error{Code: codeAuthUnauthenticated, Message: "invalid token"})
 }

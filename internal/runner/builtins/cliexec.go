@@ -249,8 +249,10 @@ func (c *CLI) guardDashedPrompt(task *runner.Task) error {
 	}
 
 	if strings.HasPrefix(prompt, "-") {
-		return permanentError(c.code("unsafe_prompt"),
-			"prompt begins with a dash and would be read as a flag by %s; place {prompt} after a -- terminator in the args template, or set allow_dashed_prompt = true", c.binary)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: c.code("unsafe_prompt"),
+			Message: fmt.Sprintf("prompt begins with a dash and would be read as a flag by %s; place {prompt} after a -- terminator in the args template, or set allow_dashed_prompt = true", c.binary),
+		}
 	}
 
 	return nil

@@ -255,9 +255,11 @@ func checkOwnerOnly(file *os.File, path string) error {
 	}
 
 	if perm := info.Mode().Perm(); perm&^credentialsPerm != 0 {
-		return fmt.Errorf("check credentials file mode: %w", cairnerr.Newf(CodeCredentials,
-			"%s is mode %04o; it opens a vault and must be %04o or stricter",
-			path, perm, credentialsPerm))
+		return fmt.Errorf("check credentials file mode: %w", &cairnerr.Error{
+			Code: CodeCredentials,
+			Message: fmt.Sprintf("%s is mode %04o; it opens a vault and must be %04o or stricter",
+				path, perm, credentialsPerm),
+		})
 	}
 
 	return nil
@@ -307,8 +309,11 @@ func tomlProblem(err error, path string) error {
 	if decodeErr, isDecode := errors.AsType[*toml.DecodeError](err); isDecode {
 		row, column := decodeErr.Position()
 
-		return fmt.Errorf("decode chezmoi config: %w", cairnerr.Newf(CodeCredentials, "%s cannot be read as a chezmoi config at line %d, column %d",
-			path, row, column))
+		return fmt.Errorf("decode chezmoi config: %w", &cairnerr.Error{
+			Code: CodeCredentials,
+			Message: fmt.Sprintf("%s cannot be read as a chezmoi config at line %d, column %d",
+				path, row, column),
+		})
 	}
 
 	return &cairnerr.Error{Code: CodeCredentials, Message: fmt.Sprintf("read %s: %v", path, err), Cause: err}

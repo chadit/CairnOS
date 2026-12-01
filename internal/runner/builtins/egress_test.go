@@ -4,10 +4,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/nettest"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
@@ -330,5 +333,243 @@ func TestGuardedHTTPClientAllowsLoopbackWhenOptedIn(t *testing.T) {
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+}
+
+// malformedTarget is an address url.Parse refuses, through the %zz escape,
+// with the secret markers in its path and query.
+const malformedTarget = "https://hooks.example.test/services/" + secretPath + "%zz?" + secretQueryKey + "=" + secretQuery
+
+// badAddress is one address the target guard refuses, with the pieces of
+// itself an error could quote or that it carries as secrets.
+type badAddress struct {
+	name      string
+	address   string
+	fragments []string
+}
+
+// badAddresses lists the ways an address fails to parse: an unescaped slash
+// makes url.Parse read user:password as host:port and quote the password, and a
+// stray percent quotes the two characters after it.
+func badAddresses() []badAddress {
+	return []badAddress{
+		{name: "escape in the path", address: malformedTarget, fragments: []string{"%zz"}},
+		{
+			name:      "password holding a slash",
+			address:   "https://" + secretUser + ":" + secretPass + "/word@hooks.example.test/x",
+			fragments: []string{secretUser, secretPass},
+		},
+		{
+			name:      "percent inside a password",
+			address:   "https://" + secretUser + ":" + secretPass + "%QZ@hooks.example.test/x",
+			fragments: []string{secretUser, secretPass, "%QZ"},
+		},
+		{
+			name:    "control character",
+			address: "https://hooks.example.test/services/" + secretPath + "\x7f?" + secretQueryKey + "=" + secretQuery,
+		},
+		{
+			name:      "bad port",
+			address:   "https://hooks.example.test:" + secretHost + "/services/" + secretPath,
+			fragments: []string{secretHost},
+		},
+		{
+			name:      "missing scheme",
+			address:   "://" + secretHost + "/" + secretPath + "?" + secretQueryKey + "=" + secretQuery,
+			fragments: []string{secretHost},
+		},
+	}
+}
+
+// schemelessAddresses lists addresses with no scheme. url.Parse accepts each by
+// reading its first word, the user name or the host, lowercased, as the
+// scheme, so the scheme check refuses them rather than the parse.
+func schemelessAddresses() []badAddress {
+	return []badAddress{
+		{
+			name:      "user and password with no scheme",
+			address:   secretUser + ":" + secretPass + "@hooks.example.test/" + secretPath,
+			fragments: []string{secretUser, strings.ToLower(secretUser), secretPass},
+		},
+		{
+			name:      "host and port with no scheme",
+			address:   secretHost + ".example.test:443/" + secretPath,
+			fragments: []string{secretHost, strings.ToLower(secretHost)},
+		},
+	}
+}
+
+// TestMalformedTargetKeepsTheAddressOutOfTheText covers a target that fails to
+// parse or has no scheme, for each runner that guards its target before
+// building a request. The failure is a permanent blocked_target whose text
+// prints no piece of the address.
+func TestMalformedTargetKeepsTheAddressOutOfTheText(t *testing.T) {
+	t.Parallel()
+
+	client := &http.Client{Timeout: guardTimeout}
+
+	runners := []struct {
+		run  func(t *testing.T, target string) error
+		name string
+	}{
+		{name: builtins.HTTPName, run: func(t *testing.T, target string) error {
+			t.Helper()
+
+			fetch, err := builtins.NewHTTPWithCredentials(nil, client, nil)
+			if err != nil {
+				t.Fatalf("new http: %v", err)
+			}
+
+			_, err = fetch.Execute(t.Context(), httpTask(map[string]any{urlKey: target}))
+
+			return err
+		}},
+		{name: builtins.WebhookName, run: func(t *testing.T, target string) error {
+			t.Helper()
+
+			hook, err := builtins.NewWebhook(nil, client)
+			if err != nil {
+				t.Fatalf("new webhook: %v", err)
+			}
+
+			_, err = hook.Execute(t.Context(), webhookTask(target, "ping"))
+
+			return err
+		}},
+		{name: builtins.MCPClientName, run: func(t *testing.T, target string) error {
+			t.Helper()
+
+			mcpClient, err := builtins.NewMCPClient(map[string]any{serverURLKey: target, toolKey: echoTool}, nil, nil)
+			if err != nil {
+				t.Fatalf("new mcp client: %v", err)
+			}
+
+			_, err = mcpClient.Execute(t.Context(), mcpTask(map[string]any{textKey: echoInput}))
+
+			return err
+		}},
+	}
+
+	for _, bad := range slices.Concat(badAddresses(), schemelessAddresses()) {
+		for _, tt := range runners {
+			t.Run(bad.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				err := tt.run(t, bad.address)
+
+				assertBlocked(t, err)
+				requireOmitsAddressSecrets(t, err, bad.fragments...)
+			})
+		}
+	}
+}
+
+// TestMalformedBaseURLKeepsTheAddressOutOfTheText covers a configured base_url
+// that fails to parse, has no scheme, or names a scheme other than http or
+// https. The failure is a permanent openai.bad_url whose text prints no piece
+// of the address.
+func TestMalformedBaseURLKeepsTheAddressOutOfTheText(t *testing.T) {
+	t.Parallel()
+
+	ftp := badAddress{
+		name:      "ftp scheme",
+		address:   "ftp://" + secretUser + ":" + secretPass + "@hooks.example.test/" + secretPath,
+		fragments: []string{secretUser, secretPass},
+	}
+
+	for _, bad := range slices.Concat(badAddresses(), schemelessAddresses(), []badAddress{ftp}) {
+		t.Run(bad.name, func(t *testing.T) {
+			t.Parallel()
+
+			llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, map[string]any{modelKey: testModel, baseURLKey: bad.address},
+				&http.Client{Timeout: guardTimeout}, keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
+			if err != nil {
+				t.Fatalf("new openai: %v", err)
+			}
+
+			_, err = llm.Execute(t.Context(), llmTask(map[string]any{promptKey: testPrompt}))
+
+			classified := classifiedError(t, err)
+			if classified.Class != runner.ClassPermanent || classified.Code != builtins.OpenAIName+".bad_url" {
+				t.Fatalf("class/code = %v/%q, want permanent %s.bad_url", classified.Class, classified.Code, builtins.OpenAIName)
+			}
+
+			requireOmitsAddressSecrets(t, err, bad.fragments...)
+		})
+	}
+}
+
+// TestBaseURLWithNoSchemeSendsNoRequest covers a base_url with no scheme on the
+// Anthropic call, the OpenAI stream and the embeddings call. Each fails as its
+// own permanent bad_url before any request reaches the server, and its text
+// prints no piece of the address.
+func TestBaseURLWithNoSchemeSendsNoRequest(t *testing.T) {
+	t.Parallel()
+
+	paths := []struct {
+		call     func(t *testing.T, baseURL string, client *http.Client) error
+		name     string
+		wantCode string
+	}{
+		{name: builtins.AnthropicName, wantCode: builtins.AnthropicName + ".bad_url", call: func(t *testing.T, baseURL string, client *http.Client) error {
+			t.Helper()
+
+			llm, err := builtins.NewAnthropicFor(builtins.AnthropicName, map[string]any{modelKey: testModel, baseURLKey: baseURL},
+				client, keyEnv(builtins.AnthropicKeyEnv, testAPIKey))
+			if err != nil {
+				t.Fatalf("new anthropic: %v", err)
+			}
+
+			_, err = llm.Execute(t.Context(), llmTask(map[string]any{promptKey: testPrompt}))
+
+			return err
+		}},
+		{name: builtins.OpenAIName + " stream", wantCode: builtins.OpenAIName + ".bad_url", call: func(t *testing.T, baseURL string, client *http.Client) error {
+			t.Helper()
+
+			llm, err := builtins.NewOpenAIFor(builtins.OpenAIName, map[string]any{modelKey: testModel, baseURLKey: baseURL},
+				client, keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
+			if err != nil {
+				t.Fatalf("new openai: %v", err)
+			}
+
+			_, err = llm.ExecuteStream(t.Context(), llmTask(map[string]any{promptKey: testPrompt}), make(chan runner.Chunk, streamChunkBufferSize))
+
+			return err
+		}},
+		{name: caseEmbeddings, wantCode: builtins.OpenAIName + ".embeddings.bad_url", call: func(t *testing.T, baseURL string, client *http.Client) error {
+			t.Helper()
+
+			_, err := builtins.NewOpenAIEmbedder("", baseURL, client, keyEnv(builtins.OpenAIKeyEnv, testAPIKey)).Embed(t.Context(), testPrompt)
+
+			return err
+		}},
+	}
+
+	for _, bad := range schemelessAddresses() {
+		for _, path := range paths {
+			t.Run(bad.name+"/"+path.name, func(t *testing.T) {
+				t.Parallel()
+
+				var arrivals atomic.Int32
+
+				client := nettest.Client(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					arrivals.Add(1)
+				}))
+
+				err := path.call(t, bad.address, client)
+
+				if got := arrivals.Load(); got != 0 {
+					t.Fatalf("%d requests reached the server, want none", got)
+				}
+
+				classified := classifiedError(t, err)
+				if classified.Class != runner.ClassPermanent || classified.Code != path.wantCode {
+					t.Fatalf("class/code = %v/%q, want permanent %s", classified.Class, classified.Code, path.wantCode)
+				}
+
+				requireOmitsAddressSecrets(t, err, bad.fragments...)
+			})
+		}
 	}
 }

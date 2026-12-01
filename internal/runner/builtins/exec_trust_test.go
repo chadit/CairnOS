@@ -282,6 +282,50 @@ func TestExecTrustCheckFailureIsTransient(t *testing.T) {
 	wantDenied(t, trustedExec(t, execConfig(nil), broken, spec).Validate(task), runner.ClassTransient)
 }
 
+// TestExecGateUnderAnEndedContext covers an unlisted action whose caller's
+// context has already ended. A trusted-source check cut short says nothing
+// about the file, so the run comes back unclassified with the caller's error
+// kept. With no trusted source configured no check runs, so the permanent
+// denial stands.
+func TestExecGateUnderAnEndedContext(t *testing.T) {
+	t.Parallel()
+
+	spec := trustedCheckout(t)
+	task := loadedTask(t, filepath.Join(spec.Dest, filepath.FromSlash(committedRel)))
+
+	cases := []struct {
+		name     string
+		trusted  []source.Spec
+		wantStop bool
+	}{
+		{name: "trusted-source check cut short", trusted: []source.Spec{spec}, wantStop: true},
+		{name: "no trusted source configured"},
+	}
+
+	for _, tt := range cases {
+		exe := trustedExec(t, execConfig(nil), isolatedGit(), tt.trusted...)
+
+		for _, stop := range stopCases() {
+			t.Run(tt.name+"/"+stop.name, func(t *testing.T) {
+				t.Parallel()
+
+				ended := &handEnded{done: make(chan struct{}), err: stop.cause}
+				close(ended.done)
+
+				_, err := exe.Execute(ended, task)
+
+				if tt.wantStop {
+					requireCallerStop(t, err, stop.cause)
+
+					return
+				}
+
+				wantDenied(t, err, runner.ClassPermanent)
+			})
+		}
+	}
+}
+
 // errTreeRead is what the tree-read fixture fails ls-tree with.
 var errTreeRead = errors.New("fatal: the fixture broke ls-tree")
 

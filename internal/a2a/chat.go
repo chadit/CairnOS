@@ -13,6 +13,7 @@ import (
 	a2av1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/a2a/v1"
 	"github.com/chadit/CairnOS/internal/auth"
 	"github.com/chadit/CairnOS/internal/bridge"
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/chat"
 	"github.com/chadit/CairnOS/internal/store"
 )
@@ -147,12 +148,12 @@ func (c *capture) Reply() (string, *chat.Proposal) {
 // answers input-required for the peer to resolve with a later approve or deny.
 func (s *Service) SendMessage(ctx context.Context, req *a2av1.SendMessageRequest) (*a2av1.SendMessageResponse, error) {
 	if s.bridge == nil {
-		return nil, fmt.Errorf("send message: %w", api.WireChatDisabled())
+		return nil, fmt.Errorf("send message: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeChatDisabled, Message: "chat is not enabled on this node; no conversational surface is configured"}))
 	}
 
 	text := strings.TrimSpace(req.GetText())
 	if text == "" {
-		return nil, fmt.Errorf("send message: %w", api.WireInvalidArgument("text is required"))
+		return nil, fmt.Errorf("send message: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeInvalidArgument, Message: "text is required"}))
 	}
 
 	contextID := strings.TrimSpace(req.GetContextId())

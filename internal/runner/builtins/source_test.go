@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/internal/source"
@@ -430,6 +431,122 @@ func TestSourceReconcilesAfterEverySuccessfulSync(t *testing.T) {
 
 			if !slices.Equal(reconciled, want) {
 				t.Fatalf("reconciled %v, want %v", reconciled, want)
+			}
+		})
+	}
+}
+
+// TestSourceSyncTheCallerEndedIsUnclassified covers a sync that fails after its
+// caller's context ended mid-sync. The source package can read a cut-short
+// command as a missing or ambiguous ref, so the run comes back unclassified
+// with the context's error kept rather than with a class that blames the ref.
+func TestSourceSyncTheCallerEndedIsUnclassified(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ended := &handEnded{done: make(chan struct{}), err: tt.cause}
+
+			var end sync.Once
+
+			// The context ends during the sync's first command, after the lock
+			// is taken, so the sync's own failure is what has to come back as
+			// the caller's stop.
+			endThenFail := func(ctx context.Context, dir string, argv ...string) (string, error) {
+				end.Do(func() { close(ended.done) })
+
+				return failingFetch(ctx, dir, argv...)
+			}
+
+			built, err := builtins.SourceFactory([]source.Spec{sourceSpec(true)}, endThenFail, nil, nil, nil)(nil)
+			if err != nil {
+				t.Fatalf("build source runner: %v", err)
+			}
+
+			_, err = built.Execute(ended, sourceTask(sourceSpecName))
+
+			requireCallerStop(t, err, tt.cause)
+		})
+	}
+}
+
+// TestSourceWaiterTheCallerEndedGivesUp covers a caller that ends while another
+// sync holds the source's lock. It stops waiting and comes back as the caller's
+// stop without ever taking the lock, so the holder still finishes and a later
+// sync still runs.
+func TestSourceWaiterTheCallerEndedGivesUp(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			git := &fakeGit{head: headBefore, afterFF: headBefore}
+			arrived := make(chan struct{}, oneShotBufferSize)
+			release := make(chan struct{})
+
+			var hold, unblock sync.Once
+
+			t.Cleanup(func() { unblock.Do(func() { close(release) }) })
+
+			// The first command of the first sync waits for release, so that sync
+			// holds the lock while the case runs.
+			holdFirst := func(ctx context.Context, dir string, argv ...string) (string, error) {
+				hold.Do(func() {
+					signalArrival(arrived)
+					<-release
+				})
+
+				return git.run(ctx, dir, argv...)
+			}
+
+			built, err := builtins.SourceFactory([]source.Spec{sourceSpec(true)}, holdFirst, nil, nil, nil)(nil)
+			if err != nil {
+				t.Fatalf("build source runner: %v", err)
+			}
+
+			execute := func(ctx context.Context) <-chan error {
+				done := make(chan error, oneShotBufferSize)
+
+				go func() {
+					_, execErr := built.Execute(ctx, sourceTask(sourceSpecName))
+					done <- execErr
+				}()
+
+				return done
+			}
+
+			holder := execute(t.Context())
+
+			<-arrived
+
+			ended := &handEnded{done: make(chan struct{}), err: tt.cause}
+			waiter := execute(ended)
+
+			close(ended.done)
+
+			select {
+			case waitErr := <-waiter:
+				requireCallerStop(t, waitErr, tt.cause)
+			case <-time.After(promptStop):
+				t.Fatalf("waiting caller still blocked on the lock %v after its caller ended it", promptStop)
+			}
+
+			unblock.Do(func() { close(release) })
+
+			if holdErr := <-holder; holdErr != nil {
+				t.Fatalf("holding sync: %v", holdErr)
+			}
+
+			select {
+			case laterErr := <-execute(t.Context()):
+				if laterErr != nil {
+					t.Fatalf("later sync: %v", laterErr)
+				}
+			case <-time.After(promptStop):
+				t.Fatalf("later sync still blocked after %v, so the lock was left held", promptStop)
 			}
 		})
 	}

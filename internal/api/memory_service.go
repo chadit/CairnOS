@@ -11,6 +11,8 @@ import (
 	"github.com/chadit/CairnOS/internal/memory"
 )
 
+const msgEntryRequired = "entry is required"
+
 // memoryService implements cairnos.v1.MemoryService over the memory store.
 type memoryService struct {
 	cairnosv1.UnimplementedMemoryServiceServer
@@ -22,7 +24,7 @@ type memoryService struct {
 func (s *memoryService) AddMemory(ctx context.Context, req *cairnosv1.AddMemoryRequest) (*cairnosv1.AddMemoryResponse, error) {
 	if req.GetEntry() == nil {
 		return nil, errorStatus(codes.InvalidArgument,
-			cairnerr.New(codeInvalidArgument, "entry is required"))
+			&cairnerr.Error{Code: CodeInvalidArgument, Message: msgEntryRequired})
 	}
 
 	id, err := s.store.Add(ctx, memoryEntryFromProto(req.GetEntry()))
@@ -47,7 +49,7 @@ func (s *memoryService) GetMemory(ctx context.Context, req *cairnosv1.GetMemoryR
 func (s *memoryService) ReplaceMemory(ctx context.Context, req *cairnosv1.ReplaceMemoryRequest) (*cairnosv1.ReplaceMemoryResponse, error) {
 	if req.GetEntry() == nil {
 		return nil, errorStatus(codes.InvalidArgument,
-			cairnerr.New(codeInvalidArgument, "entry is required"))
+			&cairnerr.Error{Code: CodeInvalidArgument, Message: msgEntryRequired})
 	}
 
 	if err := s.store.Replace(ctx, req.GetId(), memoryEntryFromProto(req.GetEntry())); err != nil {
@@ -96,7 +98,7 @@ func (s *memoryService) SearchMemory(ctx context.Context, req *cairnosv1.SearchM
 // memoryStatus classifies a memory store failure.
 func memoryStatus(err error) error {
 	if errors.Is(err, memory.ErrEntryNotFound) {
-		return errorStatus(codes.NotFound, cairnerr.New(codeMemoryNotFound, err.Error()))
+		return errorStatus(codes.NotFound, &cairnerr.Error{Code: codeMemoryNotFound, Message: err.Error()})
 	}
 
 	return CanonicalStatus(err)

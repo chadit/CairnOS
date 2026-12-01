@@ -23,7 +23,7 @@ type languageRulesService struct {
 func (s *languageRulesService) PutRule(ctx context.Context, req *cairnosv1.PutRuleRequest) (*cairnosv1.PutRuleResponse, error) {
 	if req.GetRule() == nil {
 		return nil, errorStatus(codes.InvalidArgument,
-			cairnerr.New(codeInvalidArgument, "rule is required"))
+			&cairnerr.Error{Code: CodeInvalidArgument, Message: "rule is required"})
 	}
 
 	if err := s.store.PutRule(ctx, ruleFromProto(req.GetRule())); err != nil {
@@ -64,9 +64,9 @@ func (s *languageRulesService) ListLanguages(ctx context.Context, _ *cairnosv1.L
 func rulesStatus(err error) error {
 	switch {
 	case errors.Is(err, rules.ErrUnknownLanguage):
-		return errorStatus(codes.NotFound, cairnerr.New(codeUnknownLanguage, err.Error()))
+		return errorStatus(codes.NotFound, &cairnerr.Error{Code: codeUnknownLanguage, Message: err.Error()})
 	case errors.Is(err, rules.ErrInvalidRule):
-		return errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, err.Error()))
+		return errorStatus(codes.InvalidArgument, &cairnerr.Error{Code: CodeInvalidArgument, Message: err.Error()})
 	default:
 		return CanonicalStatus(err)
 	}

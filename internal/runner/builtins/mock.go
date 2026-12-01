@@ -173,7 +173,10 @@ func (m *Mock) maybeFail(task *runner.Task) error {
 	case mockClassRateLimited:
 		return &runner.Error{Class: runner.ClassRateLimited, Code: "mock.rate_limited", Message: "configured rate limit"}
 	default:
-		return permanentError("mock.permanent", "configured failure %v", classText)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: "mock.permanent",
+			Message: fmt.Sprintf("configured failure %v", classText),
+		}
 	}
 }
 

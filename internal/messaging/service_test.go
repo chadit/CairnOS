@@ -148,7 +148,7 @@ func TestSendMessageMapsSenderFailure(t *testing.T) {
 	// to pass the code through rather than flatten everything to Internal.
 	sender := &fakeSender{
 		identity: messaging.Identity{Name: identityName},
-		sendErr:  cairnerr.New("runner.rate_limited", "mattermost returned 429"),
+		sendErr:  &cairnerr.Error{Code: "runner.rate_limited", Message: "mattermost returned 429"},
 	}
 
 	service, metrics := newServiceFixture(t, sender)

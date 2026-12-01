@@ -40,7 +40,7 @@ func TestIsReauthSeesThroughWrappingAndRejectsOthers(t *testing.T) {
 		t.Error("IsReauth should unwrap to find a wrapped NeedsReauth error")
 	}
 
-	if runner.IsReauth(runner.NewError(runner.ClassPermanent, "p", "bad params")) {
+	if runner.IsReauth(&runner.Error{Class: runner.ClassPermanent, Code: "p", Message: "bad params"}) {
 		t.Error("a permanent error must not read as needs-reauth")
 	}
 

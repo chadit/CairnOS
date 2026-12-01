@@ -25,11 +25,11 @@ func TestEqualComparesTheWireFormOnly(t *testing.T) {
 		want   bool
 	}{
 		{name: "both absent", want: true},
-		{name: "one absent", second: cairnerr.New(code, message)},
+		{name: "one absent", second: &cairnerr.Error{Code: code, Message: message}},
 		{
 			name:   "same code and message",
-			first:  cairnerr.New(code, message),
-			second: cairnerr.New(code, message),
+			first:  &cairnerr.Error{Code: code, Message: message},
+			second: &cairnerr.Error{Code: code, Message: message},
 			want:   true,
 		},
 		{
@@ -38,42 +38,42 @@ func TestEqualComparesTheWireFormOnly(t *testing.T) {
 			// describe the same failure.
 			name:   "same wire form, different cause",
 			first:  &cairnerr.Error{Code: code, Message: message, Cause: errCause},
-			second: cairnerr.New(code, message),
+			second: &cairnerr.Error{Code: code, Message: message},
 			want:   true,
 		},
 		{
 			name:   "different code",
-			first:  cairnerr.New("runner.timeout", message),
-			second: cairnerr.New(code, message),
+			first:  &cairnerr.Error{Code: "runner.timeout", Message: message},
+			second: &cairnerr.Error{Code: code, Message: message},
 		},
 		{
 			name:   "different message",
-			first:  cairnerr.New(code, "first attempt failed"),
-			second: cairnerr.New(code, message),
+			first:  &cairnerr.Error{Code: code, Message: "first attempt failed"},
+			second: &cairnerr.Error{Code: code, Message: message},
 		},
 		{
 			name:   "same details",
-			first:  cairnerr.New(code, message).WithDetail("attempt", "2"),
-			second: cairnerr.New(code, message).WithDetail("attempt", "2"),
+			first:  (&cairnerr.Error{Code: code, Message: message}).WithDetail("attempt", "2"),
+			second: (&cairnerr.Error{Code: code, Message: message}).WithDetail("attempt", "2"),
 			want:   true,
 		},
 		{
 			// A store decodes a number back as whatever its codec chose, so the
 			// details are compared as they read rather than by dynamic type.
 			name:   "a detail that changed type in transit",
-			first:  cairnerr.New(code, message).WithDetail("attempt", 2),
-			second: cairnerr.New(code, message).WithDetail("attempt", "2"),
+			first:  (&cairnerr.Error{Code: code, Message: message}).WithDetail("attempt", 2),
+			second: (&cairnerr.Error{Code: code, Message: message}).WithDetail("attempt", "2"),
 			want:   true,
 		},
 		{
 			name:   "different details",
-			first:  cairnerr.New(code, message).WithDetail("attempt", "2"),
-			second: cairnerr.New(code, message).WithDetail("attempt", "3"),
+			first:  (&cairnerr.Error{Code: code, Message: message}).WithDetail("attempt", "2"),
+			second: (&cairnerr.Error{Code: code, Message: message}).WithDetail("attempt", "3"),
 		},
 		{
 			name:   "a detail the other does not carry",
-			first:  cairnerr.New(code, message).WithDetail("attempt", "2"),
-			second: cairnerr.New(code, message),
+			first:  (&cairnerr.Error{Code: code, Message: message}).WithDetail("attempt", "2"),
+			second: &cairnerr.Error{Code: code, Message: message},
 		},
 	}
 
@@ -89,14 +89,52 @@ func TestEqualComparesTheWireFormOnly(t *testing.T) {
 	}
 }
 
-// TestEqualLeavesTheChainReachable guards the other half of the contract: the
-// cause is ignored for comparison, not dropped, so errors.Is still finds it.
-func TestEqualLeavesTheChainReachable(t *testing.T) {
+// TestUnwrapExposesTheCause proves the cause stays on the chain, so a caller
+// can still match the underlying failure with errors.Is even though Equal
+// leaves the cause out.
+func TestUnwrapExposesTheCause(t *testing.T) {
 	t.Parallel()
 
 	wrapped := &cairnerr.Error{Code: "runner.flaky", Message: "second attempt failed", Cause: errCause}
 
 	if !errors.Is(wrapped, errCause) {
 		t.Fatal("the wrapped cause is no longer reachable with errors.Is")
+	}
+}
+
+// TestErrorTextNamesCodeAndMessage pins the text both error types print, which
+// is what logs and the aggregated API message show a reader.
+func TestErrorTextNamesCodeAndMessage(t *testing.T) {
+	t.Parallel()
+
+	const emptyListText = "no errors"
+
+	first := &cairnerr.Error{Code: "workflow.invalid", Message: "unknown input \"surprise\""}
+	second := &cairnerr.Error{Code: "workflow.cycle", Message: "dependency cycle: a -> b -> a"}
+
+	cases := []struct {
+		err  error
+		name string
+		want string
+	}{
+		{name: "one error", err: first, want: "workflow.invalid: unknown input \"surprise\""},
+		{name: "list of none", err: cairnerr.Errors{}, want: emptyListText},
+		{name: "nil list", err: cairnerr.Errors(nil), want: emptyListText},
+		{name: "list of one", err: cairnerr.Errors{first}, want: "1 error(s): workflow.invalid: unknown input \"surprise\""},
+		{
+			name: "list of several",
+			err:  cairnerr.Errors{first, second},
+			want: "2 error(s): workflow.invalid: unknown input \"surprise\"; workflow.cycle: dependency cycle: a -> b -> a",
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := testCase.err.Error(); got != testCase.want {
+				t.Fatalf("Error() = %q, want %q", got, testCase.want)
+			}
+		})
 	}
 }

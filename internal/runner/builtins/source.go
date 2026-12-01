@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"github.com/chadit/CairnOS/internal/source"
 	"github.com/chadit/CairnOS/pkg/runner"
@@ -62,7 +63,7 @@ type SourceReconciler func(ctx context.Context, name string)
 // Config: none, since the blocks live in [source.<name>]. Params: source.
 type Source struct {
 	specs     map[string]source.Spec
-	locks     map[string]*sync.Mutex
+	locks     map[string]*semaphore.Weighted
 	git       source.Git
 	logger    *slog.Logger
 	observer  SourceObserver
@@ -80,11 +81,11 @@ func SourceFactory(
 	specs []source.Spec, git source.Git, logger *slog.Logger, observer SourceObserver, reconcile SourceReconciler,
 ) runner.Factory {
 	indexed := make(map[string]source.Spec, len(specs))
-	locks := make(map[string]*sync.Mutex, len(specs))
+	locks := make(map[string]*semaphore.Weighted, len(specs))
 
 	for _, spec := range specs {
 		indexed[spec.Name] = spec
-		locks[spec.Name] = &sync.Mutex{}
+		locks[spec.Name] = semaphore.NewWeighted(1)
 	}
 
 	return func(_ map[string]any) (runner.Runner, error) {
@@ -114,7 +115,10 @@ func (s *Source) Validate(task *runner.Task) error {
 	}
 
 	if _, known := s.specs[name]; !known {
-		return permanentError(codeSourceUnknown, unknownSourceFormat, name)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeSourceUnknown,
+			Message: fmt.Sprintf(unknownSourceFormat, name),
+		}
 	}
 
 	return nil
@@ -138,13 +142,24 @@ func (s *Source) Execute(ctx context.Context, task *runner.Task) (runner.Result,
 
 	start := time.Now()
 
-	lock.Lock()
+	// A caller that ends while another sync holds this source stops waiting.
+	// A failed Acquire takes nothing, so only a holder ever releases.
+	if waitErr := lock.Acquire(ctx, 1); waitErr != nil {
+		return runner.Result{}, fmt.Errorf("sync source %s: %w", name, waitErr)
+	}
 
-	defer lock.Unlock()
+	defer lock.Release(1)
 
 	spec := s.specs[name]
 
+	// The source package can read a command the caller cut short as a missing
+	// or ambiguous ref, so a failed sync under an ended context comes back as
+	// the caller's stop. Its own sync timeout leaves ctx live and stays classified.
 	result, err := source.Sync(ctx, s.git, spec)
+	if err != nil && ctx.Err() != nil {
+		return runner.Result{}, fmt.Errorf("sync source %s: %w", name, ctx.Err())
+	}
+
 	if err != nil {
 		return runner.Result{}, fmt.Errorf("sync source %s: %w", name, err)
 	}
@@ -173,13 +188,16 @@ func (s *Source) Execute(ctx context.Context, task *runner.Task) (runner.Result,
 	}, nil
 }
 
-// lockFor returns the mutex guarding one source. Validate lets an unresolved
+// lockFor returns the lock guarding one source. Validate lets an unresolved
 // reference through for the launch-time pass, so a direct caller that never
 // resolved it arrives with a name no block matches and no lock to take.
-func (s *Source) lockFor(name string) (*sync.Mutex, error) {
+func (s *Source) lockFor(name string) (*semaphore.Weighted, error) {
 	lock := s.locks[name]
 	if lock == nil {
-		return nil, permanentError(codeSourceUnknown, unknownSourceFormat, name)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeSourceUnknown,
+			Message: fmt.Sprintf(unknownSourceFormat, name),
+		}
 	}
 
 	return lock, nil

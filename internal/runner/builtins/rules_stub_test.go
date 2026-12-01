@@ -351,3 +351,37 @@ func TestLanguageRulesServiceValidatesWithoutDir(t *testing.T) {
 		t.Fatalf("validate with service and no dir = %v, want nil", vErr)
 	}
 }
+
+// TestUnquoteFlatRuleValue covers the values a hand-written flat rules file
+// holds: a TOML basic string loses its quotes and has its escapes read, and a
+// bare or badly quoted value comes back as written.
+func TestUnquoteFlatRuleValue(t *testing.T) {
+	t.Parallel()
+
+	// unterminated opens a quote it never closes, so it comes back as written.
+	const unterminated = `"open`
+
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "quoted", value: `"tabs"`, want: "tabs"},
+		{name: "quoted with an escape", value: `"say \"hi\""`, want: `say "hi"`},
+		{name: "bare", value: "100", want: "100"},
+		{name: "empty", value: "", want: ""},
+		{name: "a lone quote", value: `"`, want: `"`},
+		{name: "unterminated", value: unterminated, want: unterminated},
+		{name: "quoted empty", value: `""`, want: ""},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := builtins.UnquoteFlatRuleValue(tt.value); got != tt.want {
+				t.Fatalf("UnquoteFlatRuleValue(%q) = %q, want %q", tt.value, got, tt.want)
+			}
+		})
+	}
+}

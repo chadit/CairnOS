@@ -71,9 +71,10 @@ const (
 )
 
 // Stable error codes. requireStringParam emits code.missing_script and
-// code.bad_script; the rest are raised here, code.timeout for a run past its
-// deadline among them. A canceled run comes back unclassified. Every code is
-// ClassPermanent: same script, same inputs, same result, so a retry cannot help.
+// code.bad_script; the rest are raised here, code.timeout for a run past the
+// runner's own timeout among them. A run the caller's deadline or cancel ended
+// comes back unclassified. Every code is ClassPermanent: same script, same
+// inputs, same result, so a retry cannot help.
 const (
 	codeScriptTimeout  = CodeName + ".timeout"
 	codeScriptTooLarge = CodeName + ".script_too_large"
@@ -170,8 +171,10 @@ func (*Code) Validate(task *runner.Task) error {
 	// load and launch, so a launch-time check catches a reference that expands
 	// past the cap even when the literal passed at load.
 	if len(script) > maxScriptBytes {
-		return newCodeError(codeScriptTooLarge,
-			fmt.Sprintf("script is %d bytes, over the %d cap", len(script), maxScriptBytes), nil)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeScriptTooLarge,
+			Message: fmt.Sprintf("script is %d bytes, over the %d cap", len(script), maxScriptBytes),
+		}
 	}
 
 	if !task.Resolved && strings.Contains(script, refOpen) {
@@ -179,7 +182,10 @@ func (*Code) Validate(task *runner.Task) error {
 	}
 
 	if _, err := codeFileOptions().Parse(scriptName(task), script, 0); err != nil {
-		return newCodeError(codeSyntax, "script has a syntax error: "+err.Error(), err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeSyntax,
+			Message: "script has a syntax error: " + err.Error(), Cause: err,
+		}
 	}
 
 	return nil
@@ -202,8 +208,9 @@ func (c *Code) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 	}
 
 	// The backstop deadline catches a script that the engine's ctx left
-	// unbounded; a tighter action or workflow deadline still wins.
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	// unbounded; a tighter action or workflow deadline still wins. Only the
+	// backstop ends the context with errConfigTimeout as its cause.
+	ctx, cancel := context.WithTimeoutCause(ctx, c.timeout, errConfigTimeout)
 	defer cancel()
 
 	var printed printCapture
@@ -215,9 +222,16 @@ func (c *Code) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 	thread.SetMaxExecutionSteps(c.maxSteps)
 
 	// Starlark evaluation is not ctx-aware, so bridge a canceled ctx to
-	// thread.Cancel across goroutines. Either deadline fires this without a
-	// polling watchdog.
-	stop := context.AfterFunc(ctx, func() { thread.Cancel("wall clock cap") })
+	// thread.Cancel across goroutines, without a polling watchdog. The reason
+	// lands in the error text, so it names which side ended the run.
+	stop := context.AfterFunc(ctx, func() {
+		reason := "the caller ended the run"
+		if errors.Is(context.Cause(ctx), errConfigTimeout) {
+			reason = "wall clock cap"
+		}
+
+		thread.Cancel(reason)
+	})
 	defer stop()
 
 	start := time.Now()
@@ -254,22 +268,31 @@ func (c *Code) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 // string is not ours to depend on across upgrades.
 func (c *Code) classifyExecError(ctx context.Context, thread *starlark.Thread, execErr error) error {
 	if thread.ExecutionSteps() >= c.maxSteps {
-		return newCodeError(codeTooManySteps, "script exceeded the step budget: "+execErr.Error(), execErr)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeTooManySteps,
+			Message: "script exceeded the step budget: " + execErr.Error(), Cause: execErr,
+		}
 	}
 
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(context.Cause(ctx), errConfigTimeout) {
 		// A timeout here is permanent too: the same script spends the same budget
 		// and hits the same cap again.
-		return newCodeError(codeScriptTimeout, "script timed out", execErr)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeScriptTimeout,
+			Message: "script timed out", Cause: execErr,
+		}
 	}
 
-	// A cancel carries the context's error for the caller that stopped the run,
-	// and Starlark's own error for how the script ended.
+	// A caller's deadline or cancel carries the context's error for the caller
+	// that stopped the run, and Starlark's own error for how the script ended.
 	if ctx.Err() != nil {
 		return fmt.Errorf("script: %w: %w", ctx.Err(), execErr)
 	}
 
-	return newCodeError(codeFailed, "script failed: "+execErr.Error(), execErr)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: codeFailed,
+		Message: "script failed: " + execErr.Error(), Cause: execErr,
+	}
 }
 
 // checkOutputSize marshals the converted output and rejects it when the JSON
@@ -278,12 +301,17 @@ func (c *Code) classifyExecError(ctx context.Context, thread *starlark.Thread, e
 func checkOutputSize(output any) error {
 	encoded, err := json.Marshal(output)
 	if err != nil {
-		return newCodeError(codeBadOutput, "output is not json-encodable: "+err.Error(), err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeBadOutput,
+			Message: "output is not json-encodable: " + err.Error(), Cause: err,
+		}
 	}
 
 	if len(encoded) > maxCapturedOutput {
-		return newCodeError(codeOutputTooLarge,
-			fmt.Sprintf("output is %d bytes, over the %d cap", len(encoded), maxCapturedOutput), nil)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeOutputTooLarge,
+			Message: fmt.Sprintf("output is %d bytes, over the %d cap", len(encoded), maxCapturedOutput),
+		}
 	}
 
 	return nil
@@ -340,14 +368,20 @@ func (p *printCapture) add(msg string) {
 func buildPredeclared(task *runner.Task) (starlark.StringDict, error) {
 	paramsDict, err := toStarlarkDict(paramsWithoutScript(task.Params))
 	if err != nil {
-		return nil, newCodeError(codeBadParams, "params: "+err.Error(), err)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeBadParams,
+			Message: "params: " + err.Error(), Cause: err,
+		}
 	}
 
 	paramsDict.Freeze()
 
 	inputsDict, err := toStarlarkDict(task.Inputs)
 	if err != nil {
-		return nil, newCodeError(codeBadParams, "inputs: "+err.Error(), err)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeBadParams,
+			Message: "inputs: " + err.Error(), Cause: err,
+		}
 	}
 
 	inputsDict.Freeze()
@@ -364,12 +398,18 @@ func buildPredeclared(task *runner.Task) (starlark.StringDict, error) {
 func readOutput(globals starlark.StringDict) (any, error) {
 	value, assigned := globals[outputGlobal]
 	if !assigned {
-		return nil, newCodeError(codeBadOutput, "script must assign a global named output", nil)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeBadOutput,
+			Message: "script must assign a global named output",
+		}
 	}
 
 	var converted any
 	if err := fromStarlarkValue(value, &converted); err != nil {
-		return nil, newCodeError(codeBadOutput, err.Error(), err)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeBadOutput,
+			Message: err.Error(), Cause: err,
+		}
 	}
 
 	return converted, nil
@@ -395,16 +435,4 @@ func paramsWithoutScript(params map[string]any) map[string]any {
 // positions, tied to the action so a backtrace names its origin.
 func scriptName(task *runner.Task) string {
 	return task.ActionName + ".star"
-}
-
-// newCodeError builds a permanent classified error. All code runner failures
-// are permanent: a retry spends the same budget on the same script and inputs
-// for the same result.
-func newCodeError(code, message string, cause error) *runner.Error {
-	return &runner.Error{
-		Class:   runner.ClassPermanent,
-		Code:    code,
-		Message: message,
-		Cause:   cause,
-	}
 }

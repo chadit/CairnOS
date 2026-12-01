@@ -87,7 +87,7 @@ func (e *OpenAIEmbedder) authHeaders() map[string]string {
 func decodeEmbedding(ctx context.Context, body io.Reader) ([]float64, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxCapturedOutput))
 	if err != nil {
-		return nil, classifyBodyRead(ctx, embeddingsCodePrefix, err)
+		return nil, classifyBodyRead(ctx, embeddingsCodePrefix, "embeddings response", err)
 	}
 
 	var decoded openaiEmbeddingResponse
@@ -99,7 +99,10 @@ func decodeEmbedding(ctx context.Context, body io.Reader) ([]float64, error) {
 	}
 
 	if len(decoded.Data) == 0 || len(decoded.Data[0].Embedding) == 0 {
-		return nil, permanentError(embeddingsCodePrefix+codeSuffixBadResponse, "embeddings response carried no vector")
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: embeddingsCodePrefix + codeSuffixBadResponse,
+			Message: "embeddings response carried no vector",
+		}
 	}
 
 	return decoded.Data[0].Embedding, nil

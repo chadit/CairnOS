@@ -24,7 +24,7 @@ const interruptedCode = "engine.interrupted"
 // Several nodes may each run this concurrently, but it is idempotent: a second
 // pass finds no running runs to reconcile.
 func (s *Store) ReconcileInterrupted(ctx context.Context) (int, error) {
-	interrupted, err := marshalJSON(cairnerr.New(interruptedCode, "run interrupted by engine restart"), false)
+	interrupted, err := marshalJSON(&cairnerr.Error{Code: interruptedCode, Message: "run interrupted by engine restart"}, false)
 	if err != nil {
 		return 0, err
 	}

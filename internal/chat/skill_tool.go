@@ -22,6 +22,10 @@ const (
 	keyBody = "body"
 )
 
+// msgMissingName is what a skill call with no name reads, at validate time and
+// at load time alike.
+const msgMissingName = "skill requires a name"
+
 // SkillTool is the descriptor-plus-runner the driver calls to load a skill by
 // name. Unlike run_workflow it executes for real rather than raising a gate:
 // Execute reads the named skill through the SkillSource and returns its body,
@@ -55,7 +59,10 @@ func (*SkillTool) Validate(task *runner.Task) error {
 	}
 
 	if name, _ := task.Params[argName].(string); name == "" {
-		return fmt.Errorf("validate skill call: %w", runner.NewError(runner.ClassPermanent, SkillToolName+".missing_name", "skill requires a name"))
+		return fmt.Errorf("validate skill call: %w", &runner.Error{
+			Class: runner.ClassPermanent, Code: SkillToolName + ".missing_name",
+			Message: msgMissingName,
+		})
 	}
 
 	return nil
@@ -72,7 +79,10 @@ func (s *SkillTool) Execute(ctx context.Context, task *runner.Task) (runner.Resu
 
 	name, _ := task.Params[argName].(string)
 	if name == "" {
-		return runner.Result{}, fmt.Errorf("load skill: %w", runner.NewError(runner.ClassPermanent, SkillToolName+".missing_name", "skill requires a name"))
+		return runner.Result{}, fmt.Errorf("load skill: %w", &runner.Error{
+			Class: runner.ClassPermanent, Code: SkillToolName + ".missing_name",
+			Message: msgMissingName,
+		})
 	}
 
 	body, err := s.source.Load(name)

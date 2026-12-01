@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -73,15 +74,19 @@ func (s *adminService) ResetBreaker(ctx context.Context, req *cairnosv1.ResetBre
 
 	if s.breakers == nil {
 		return nil, errorStatus(codes.Unimplemented,
-			cairnerr.Newf(codeUnimplemented,
-				"breaker reset is unavailable: this server was wired without engine breaker access; runner %q was not touched", req.GetRunner()))
+			&cairnerr.Error{
+				Code:    codeUnimplemented,
+				Message: fmt.Sprintf("breaker reset is unavailable: this server was wired without engine breaker access; runner %q was not touched", req.GetRunner()),
+			})
 	}
 
 	name := req.GetRunner()
 	if !s.breakers.Reset(name) {
 		return nil, errorStatus(codes.NotFound,
-			cairnerr.Newf(codeBreakerNotFound,
-				"runner %q has no circuit breaker: breakers are created on a runner's first call", name))
+			&cairnerr.Error{
+				Code:    codeBreakerNotFound,
+				Message: fmt.Sprintf("runner %q has no circuit breaker: breakers are created on a runner's first call", name),
+			})
 	}
 
 	return &cairnosv1.ResetBreakerResponse{
@@ -102,8 +107,10 @@ func (s *adminService) RequestRestart(ctx context.Context, req *cairnosv1.Reques
 
 	if s.drain == nil {
 		return nil, errorStatus(codes.Unimplemented,
-			cairnerr.New(codeUnimplemented,
-				"restart is unavailable: this server was wired without a drain, so it cannot exit on request"))
+			&cairnerr.Error{
+				Code:    codeUnimplemented,
+				Message: "restart is unavailable: this server was wired without a drain, so it cannot exit on request",
+			})
 	}
 
 	var inFlight int

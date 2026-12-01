@@ -609,3 +609,71 @@ func TestUsageReportNamesEachFailedLogin(t *testing.T) {
 		})
 	}
 }
+
+// stalledRemoteReport builds a runner whose report lives on buildBox, read
+// through a fake ssh that marks itself running and then blocks, so a case can
+// end the read mid-run. extra adds config keys. It returns the runner and the
+// shim's path.
+func stalledRemoteReport(t *testing.T, extra map[string]any) (*builtins.Usage, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	shim := writeShim(t, dir, "ssh-stall", blockingScript)
+
+	cfg := map[string]any{
+		usageScriptKey:   []any{remoteReportScript, reportOutFlag, outputToken},
+		usageOutputKey:   "~/.cache/" + reportFileName,
+		usageIntervalKey: reportInterval,
+		usageReportHost:  buildBox,
+	}
+	maps.Copy(cfg, extra)
+
+	usage := newUsage(t, cfg, builtins.UsageOptions{
+		Hosts:  map[string]builtins.UsageHost{buildBox: {SSH: buildBoxAlias, Wrapper: remoteWrapper}},
+		Lookup: pathEnv(dir),
+		SSH:    "ssh-stall",
+	})
+
+	return usage, shim
+}
+
+// TestUsageRemoteReportCallerStopIsUnclassified ends the caller's context while
+// the report read over ssh is running. A caller's cancel or deadline says
+// nothing about the host, so the read comes back unclassified with the
+// context's error kept.
+func TestUsageRemoteReportCallerStopIsUnclassified(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			usage, shim := stalledRemoteReport(t, nil)
+			ended := &handEnded{done: make(chan struct{}), err: tt.cause}
+			done := make(chan error, oneShotBufferSize)
+
+			go func() {
+				_, reportErr := usage.Report(ended, usageTask(nil))
+				done <- reportErr
+			}()
+
+			waitForFile(t, shim+".running")
+			close(ended.done)
+
+			requireCallerStop(t, <-done, tt.cause)
+		})
+	}
+}
+
+// TestUsageRemoteReportOwnTimeoutIsTransient lets the block's own timeout end
+// the report read over ssh. That limit is the runner's, so it stays the
+// classified transient usage.unavailable a retry may clear.
+func TestUsageRemoteReportOwnTimeoutIsTransient(t *testing.T) {
+	t.Parallel()
+
+	usage, _ := stalledRemoteReport(t, map[string]any{usageTimeoutKey: int64(1)})
+
+	_, err := usage.Report(t.Context(), usageTask(nil))
+
+	assertSweepFailure(t, err, runner.ClassTransient)
+}

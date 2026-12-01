@@ -13,6 +13,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/api"
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
+	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/messaging"
 )
 
@@ -168,7 +169,7 @@ func TestCanonicalErrorsReachGatewayClientsAsBuilt(t *testing.T) {
 func TestCanonicalErrorsAnswerStatusReaders(t *testing.T) {
 	t.Parallel()
 
-	built := api.WireRunNotManaged(notManagedRun)
+	built := api.CanonicalStatus(&cairnerr.Error{Code: api.CodeRunNotManaged, Message: notManagedMessage})
 
 	cases := []struct {
 		err         error

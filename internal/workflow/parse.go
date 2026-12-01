@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -17,7 +18,7 @@ func ParseInDir(data []byte, dir string) (*Workflow, error) {
 	var raw map[string]any
 
 	if err := toml.Unmarshal(data, &raw); err != nil {
-		return nil, cairnerr.Errors{cairnerr.Newf(CodeInvalid, "not valid TOML: %v", err)}
+		return nil, cairnerr.Errors{&cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("not valid TOML: %v", err)}}
 	}
 
 	bld := &builder{dir: dir}
@@ -42,14 +43,6 @@ type builder struct {
 	errs cairnerr.Errors
 }
 
-func (b *builder) addf(code, format string, args ...any) {
-	b.errs = append(b.errs, cairnerr.Newf(code, format, args...))
-}
-
-func (b *builder) add(err *cairnerr.Error) {
-	b.errs = append(b.errs, err)
-}
-
 const (
 	keyWorkflow = "workflow"
 	keyAction   = "action"
@@ -71,13 +64,13 @@ const (
 func (b *builder) build(raw map[string]any) *Workflow {
 	for key := range raw {
 		if key != keyWorkflow && key != keyAction {
-			b.addf(CodeInvalid, "unknown top-level table %q", key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("unknown top-level table %q", key)})
 		}
 	}
 
 	metaRaw, ok := raw[keyWorkflow].(map[string]any)
 	if !ok {
-		b.addf(CodeInvalid, "missing [workflow] table")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: "missing [workflow] table"})
 
 		return nil
 	}
@@ -123,9 +116,9 @@ func (b *builder) buildMeta(flow *Workflow, metaRaw map[string]any) {
 		case "requires":
 			b.buildRequires(flow, value)
 		case "imports":
-			b.addf(CodeReserved, "workflow key %q is reserved for a future phase", key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeReserved, Message: fmt.Sprintf("workflow key %q is reserved for a future phase", key)})
 		default:
-			b.addf(CodeInvalid, "unknown workflow key %q", key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("unknown workflow key %q", key)})
 		}
 	}
 }
@@ -139,16 +132,16 @@ func (b *builder) buildOnError(flow *Workflow, value any) {
 			flow.OnError = policy
 		}
 	case "rollback":
-		b.addf(CodeReserved, "on_error = %q is reserved for a future phase", policy)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeReserved, Message: fmt.Sprintf("on_error = %q is reserved for a future phase", policy)})
 	default:
-		b.addf(CodeInvalid, "on_error must be %q or %q, got %q", OnErrorHalt, OnErrorContinue, policy)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("on_error must be %q or %q, got %q", OnErrorHalt, OnErrorContinue, policy)})
 	}
 }
 
 func (b *builder) buildInputs(flow *Workflow, value any) {
 	table, ok := value.(map[string]any)
 	if !ok {
-		b.addf(CodeInvalid, "workflow.inputs must be a table")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: "workflow.inputs must be a table"})
 
 		return
 	}
@@ -156,7 +149,7 @@ func (b *builder) buildInputs(flow *Workflow, value any) {
 	for name, declRaw := range table {
 		declTable, isTable := declRaw.(map[string]any)
 		if !isTable {
-			b.addf(CodeInvalid, "input %q must be a table", name)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("input %q must be a table", name)})
 
 			continue
 		}
@@ -180,7 +173,7 @@ func (b *builder) buildInputDecl(name string, declTable map[string]any) InputDec
 		case keyDescription:
 			decl.Description = b.str("input "+name+" description", value)
 		default:
-			b.addf(CodeInvalid, "input %q has unknown key %q", name, key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("input %q has unknown key %q", name, key)})
 		}
 	}
 
@@ -194,7 +187,7 @@ func (b *builder) buildInputDecl(name string, declTable map[string]any) InputDec
 func (b *builder) buildBudget(flow *Workflow, value any) {
 	table, ok := value.(map[string]any)
 	if !ok {
-		b.addf(CodeBadBudget, "workflow.budget must be a table")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadBudget, Message: "workflow.budget must be a table"})
 
 		return
 	}
@@ -210,7 +203,7 @@ func (b *builder) buildBudget(flow *Workflow, value any) {
 		case "on_exceed":
 			b.buildBudgetOnExceed(budget, fieldValue)
 		default:
-			b.addf(CodeBadBudget, "workflow.budget has unknown key %q", key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadBudget, Message: fmt.Sprintf("workflow.budget has unknown key %q", key)})
 		}
 	}
 
@@ -226,8 +219,11 @@ func (b *builder) buildBudgetPeriod(budget *BudgetSpec, value any) {
 		budget.Period = period
 	case "":
 	default:
-		b.addf(CodeBadBudget, "workflow.budget.period must be %q, %q, or %q, got %q",
-			BudgetPeriodDay, BudgetPeriodWeek, BudgetPeriodMonth, period)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeBadBudget,
+			Message: fmt.Sprintf("workflow.budget.period must be %q, %q, or %q, got %q",
+				BudgetPeriodDay, BudgetPeriodWeek, BudgetPeriodMonth, period),
+		})
 	}
 }
 
@@ -240,8 +236,11 @@ func (b *builder) buildBudgetOnExceed(budget *BudgetSpec, value any) {
 		budget.OnExceed = onExceed
 	case "":
 	default:
-		b.addf(CodeBadBudget, "workflow.budget.on_exceed must be %q or %q, got %q",
-			BudgetOnExceedPause, BudgetOnExceedWarn, onExceed)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeBadBudget,
+			Message: fmt.Sprintf("workflow.budget.on_exceed must be %q or %q, got %q",
+				BudgetOnExceedPause, BudgetOnExceedWarn, onExceed),
+		})
 	}
 }
 
@@ -252,7 +251,7 @@ func (b *builder) buildBudgetOnExceed(budget *BudgetSpec, value any) {
 func (b *builder) buildPoll(flow *Workflow, value any) {
 	table, ok := value.(map[string]any)
 	if !ok {
-		b.addf(CodeBadPoll, "workflow.poll must be a table")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadPoll, Message: "workflow.poll must be a table"})
 
 		return
 	}
@@ -266,7 +265,7 @@ func (b *builder) buildPoll(flow *Workflow, value any) {
 		case keyParams:
 			poll.Params = b.table("workflow.poll.params", fieldValue)
 		default:
-			b.addf(CodeBadPoll, "workflow.poll has unknown key %q", key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadPoll, Message: fmt.Sprintf("workflow.poll has unknown key %q", key)})
 		}
 	}
 
@@ -279,7 +278,7 @@ func (b *builder) buildPoll(flow *Workflow, value any) {
 func (b *builder) buildRequires(flow *Workflow, value any) {
 	table, ok := value.(map[string]any)
 	if !ok {
-		b.addf(CodeBadRequires, "workflow.requires must be a table")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadRequires, Message: "workflow.requires must be a table"})
 
 		return
 	}
@@ -293,7 +292,7 @@ func (b *builder) buildRequires(flow *Workflow, value any) {
 		case "vpn":
 			requires.VPN = b.str("workflow.requires.vpn", fieldValue)
 		default:
-			b.addf(CodeBadRequires, "workflow.requires has unknown key %q", key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadRequires, Message: fmt.Sprintf("workflow.requires has unknown key %q", key)})
 		}
 	}
 
@@ -307,7 +306,7 @@ func (b *builder) buildActions(flow *Workflow, actionsRaw any) {
 
 	table, ok := actionsRaw.(map[string]any)
 	if !ok {
-		b.addf(CodeInvalid, "[action] must be a table of tables")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: "[action] must be a table of tables"})
 
 		return
 	}
@@ -315,7 +314,7 @@ func (b *builder) buildActions(flow *Workflow, actionsRaw any) {
 	for name, actionRaw := range table {
 		actionTable, isTable := actionRaw.(map[string]any)
 		if !isTable {
-			b.addf(CodeInvalid, "action %q must be a table", name)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("action %q must be a table", name)})
 
 			continue
 		}
@@ -356,10 +355,10 @@ func (b *builder) buildAction(name string, actionTable map[string]any) *Action {
 		case "foreach":
 			action.Foreach = b.buildForeach(name, value)
 		case keyBudget:
-			b.addf(CodeReserved, "action %q key %q is reserved for a future phase", name, key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeReserved, Message: fmt.Sprintf("action %q key %q is reserved for a future phase", name, key)})
 		default:
 			if !b.buildAgentKey(action, key, value) {
-				b.addf(CodeInvalid, "action %q has unknown key %q", name, key)
+				b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("action %q has unknown key %q", name, key)})
 			}
 		}
 	}
@@ -403,8 +402,11 @@ func (b *builder) buildKind(action *Action, value any) {
 			action.Kind = kind
 		}
 	default:
-		b.addf(CodeInvalid, "action %q kind must be %q, %q, %q, or %q, got %q",
-			action.Name, KindTask, KindAgent, KindWorkflow, KindApproval, kind)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeInvalid,
+			Message: fmt.Sprintf("action %q kind must be %q, %q, %q, or %q, got %q",
+				action.Name, KindTask, KindAgent, KindWorkflow, KindApproval, kind),
+		})
 	}
 }
 
@@ -415,7 +417,7 @@ func (b *builder) buildKind(action *Action, value any) {
 func (b *builder) buildForeach(name string, value any) *ForeachSpec {
 	table, ok := value.(map[string]any)
 	if !ok {
-		b.addf(CodeBadForeach, "action %q foreach must be a table, got %T", name, value)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadForeach, Message: fmt.Sprintf("action %q foreach must be a table, got %T", name, value)})
 
 		return nil
 	}
@@ -429,7 +431,7 @@ func (b *builder) buildForeach(name string, value any) *ForeachSpec {
 		case "max_parallel":
 			spec.MaxParallel = b.integer(name+".foreach.max_parallel", fieldValue)
 		default:
-			b.addf(CodeBadForeach, "action %q foreach has unknown key %q", name, key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadForeach, Message: fmt.Sprintf("action %q foreach has unknown key %q", name, key)})
 		}
 	}
 
@@ -439,7 +441,7 @@ func (b *builder) buildForeach(name string, value any) *ForeachSpec {
 func (b *builder) buildRetry(name string, value any) *RetryPolicy {
 	table, ok := value.(map[string]any)
 	if !ok {
-		b.addf(CodeInvalid, "action %q retry must be a table", name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("action %q retry must be a table", name)})
 
 		return nil
 	}
@@ -461,7 +463,7 @@ func (b *builder) buildRetry(name string, value any) *RetryPolicy {
 		case "jitter":
 			policy.Jitter = b.boolean(name+".retry.jitter", fieldValue)
 		default:
-			b.addf(CodeInvalid, "action %q retry has unknown key %q", name, key)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("action %q retry has unknown key %q", name, key)})
 		}
 	}
 
@@ -477,7 +479,7 @@ func (b *builder) buildBackoff(name string, policy *RetryPolicy, value any) {
 			policy.Backoff = backoff
 		}
 	default:
-		b.addf(CodeInvalid, "action %q retry.backoff must be exponential or constant, got %q", name, backoff)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("action %q retry.backoff must be exponential or constant, got %q", name, backoff)})
 	}
 }
 
@@ -488,7 +490,7 @@ func (b *builder) buildBackoff(name string, policy *RetryPolicy, value any) {
 func (b *builder) str(field string, value any) string {
 	text, ok := value.(string)
 	if !ok {
-		b.addf(CodeInvalid, "%s must be a string, got %T", field, value)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("%s must be a string, got %T", field, value)})
 
 		return ""
 	}
@@ -499,7 +501,7 @@ func (b *builder) str(field string, value any) string {
 func (b *builder) boolean(field string, value any) bool {
 	flag, ok := value.(bool)
 	if !ok {
-		b.addf(CodeInvalid, "%s must be a bool, got %T", field, value)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("%s must be a bool, got %T", field, value)})
 
 		return false
 	}
@@ -510,7 +512,7 @@ func (b *builder) boolean(field string, value any) bool {
 func (b *builder) integer(field string, value any) int {
 	num, ok := value.(int64)
 	if !ok {
-		b.addf(CodeInvalid, "%s must be an integer, got %T", field, value)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("%s must be an integer, got %T", field, value)})
 
 		return 0
 	}
@@ -525,7 +527,7 @@ func (b *builder) number(field string, value any) float64 {
 	case int64:
 		return float64(num)
 	default:
-		b.addf(CodeInvalid, "%s must be a number, got %T", field, value)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("%s must be a number, got %T", field, value)})
 
 		return 0
 	}
@@ -534,7 +536,7 @@ func (b *builder) number(field string, value any) float64 {
 func (b *builder) strSlice(field string, value any) []string {
 	items, ok := value.([]any)
 	if !ok {
-		b.addf(CodeInvalid, "%s must be an array of strings, got %T", field, value)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("%s must be an array of strings, got %T", field, value)})
 
 		return nil
 	}
@@ -544,7 +546,7 @@ func (b *builder) strSlice(field string, value any) []string {
 	for _, item := range items {
 		text, isStr := item.(string)
 		if !isStr {
-			b.addf(CodeInvalid, "%s must contain only strings, found %T", field, item)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("%s must contain only strings, found %T", field, item)})
 
 			continue
 		}
@@ -558,7 +560,7 @@ func (b *builder) strSlice(field string, value any) []string {
 func (b *builder) table(field string, value any) map[string]any {
 	table, ok := value.(map[string]any)
 	if !ok {
-		b.addf(CodeInvalid, "%s must be a table, got %T", field, value)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("%s must be a table, got %T", field, value)})
 
 		return nil
 	}
@@ -569,14 +571,14 @@ func (b *builder) table(field string, value any) map[string]any {
 func (b *builder) duration(field string, value any) time.Duration {
 	text, ok := value.(string)
 	if !ok {
-		b.addf(CodeBadDuration, "%s must be a duration string, got %T", field, value)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadDuration, Message: fmt.Sprintf("%s must be a duration string, got %T", field, value)})
 
 		return 0
 	}
 
 	parsed, err := ParseDuration(text)
 	if err != nil {
-		b.addf(CodeBadDuration, "%s: %v", field, err)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadDuration, Message: fmt.Sprintf("%s: %v", field, err)})
 
 		return 0
 	}

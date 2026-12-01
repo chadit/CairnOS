@@ -358,8 +358,11 @@ func Select(found Item, names []string) (map[string]string, error) {
 	if len(missing) > 0 {
 		slices.Sort(missing)
 
-		return nil, fmt.Errorf("select item fields: %w", cairnerr.Newf(CodeFields, "item %q has no value for %s",
-			found.Name, strings.Join(missing, ", ")))
+		return nil, fmt.Errorf("select item fields: %w", &cairnerr.Error{
+			Code: CodeFields,
+			Message: fmt.Sprintf("item %q has no value for %s",
+				found.Name, strings.Join(missing, ", ")),
+		})
 	}
 
 	return values, nil
@@ -381,7 +384,7 @@ func freePort(ctx context.Context) (int, error) {
 
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
-		return 0, fmt.Errorf("reserve a loopback port: %w", cairnerr.Newf(CodeServe, "loopback listener reported no TCP port"))
+		return 0, fmt.Errorf("reserve a loopback port: %w", &cairnerr.Error{Code: CodeServe, Message: "loopback listener reported no TCP port"})
 	}
 
 	return addr.Port, nil
@@ -691,12 +694,15 @@ func exactMatch(items []item, name string) (*item, error) {
 	}
 
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("find vault item: %w", cairnerr.Newf(CodeItem, "no vault item is named %q", name))
+		return nil, fmt.Errorf("find vault item: %w", &cairnerr.Error{Code: CodeItem, Message: fmt.Sprintf("no vault item is named %q", name)})
 	}
 
 	if len(matches) > 1 {
-		return nil, fmt.Errorf("find vault item: %w", cairnerr.Newf(CodeItem, "%d vault items are named %q; rename all but one",
-			len(matches), name))
+		return nil, fmt.Errorf("find vault item: %w", &cairnerr.Error{
+			Code: CodeItem,
+			Message: fmt.Sprintf("%d vault items are named %q; rename all but one",
+				len(matches), name),
+		})
 	}
 
 	return &matches[0], nil

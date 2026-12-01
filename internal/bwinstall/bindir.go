@@ -38,7 +38,9 @@ func dirTakeoverRisk(dir string, info os.FileInfo) error {
 		return nil
 	}
 
-	return fmt.Errorf("check bin dir mode: %w", cairnerr.Newf(CodeBinDir,
-		"%s is mode %04o, which lets another account replace the binary; "+
-			"tighten it to 0755 or install elsewhere with --bin-dir", dir, mode))
+	return fmt.Errorf("check bin dir mode: %w", &cairnerr.Error{
+		Code: CodeBinDir,
+		Message: fmt.Sprintf("%s is mode %04o, which lets another account replace the binary; "+
+			"tighten it to 0755 or install elsewhere with --bin-dir", dir, mode),
+	})
 }

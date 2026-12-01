@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"github.com/chadit/CairnOS/internal/cairnerr"
 )
 
 // CodeBadInclude marks a stdin_file param that cannot be read into the action:
@@ -107,7 +109,7 @@ func (b *builder) resolveStdinFile(flow *Workflow, action *Action) {
 		}
 	}
 
-	b.addf(CodeBadInclude, "workflow %q action %q: %s: %s", flow.Name, action.Name, paramStdinFile, problem)
+	b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadInclude, Message: fmt.Sprintf("workflow %q action %q: %s: %s", flow.Name, action.Name, paramStdinFile, problem)})
 }
 
 // includePath checks everything about the param that needs no disk access.

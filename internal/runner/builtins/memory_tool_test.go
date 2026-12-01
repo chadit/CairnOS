@@ -24,6 +24,7 @@ const (
 	opSearch     = "search"
 	opAdd        = "add"
 	opLoad       = "load"
+	contentKey   = "content"
 
 	// addedEntryID is the id the fake store assigns every added note.
 	addedEntryID = "mem-1"
@@ -150,7 +151,7 @@ func TestMemoryToolAddBuildsEntry(t *testing.T) {
 
 	result, err := tool.Execute(t.Context(), memoryTask(map[string]any{
 		opKey:        opAdd,
-		"content":    noteContent,
+		contentKey:   noteContent,
 		scopeKey:     scopeProject,
 		"importance": float64(70),
 		tagsKey:      []any{tagOps, 42, queryDeploy},
@@ -267,5 +268,37 @@ func TestMemoryToolDescribeOmitsScope(t *testing.T) {
 	required, _ := spec.InputSchema["required"].([]string)
 	if !reflect.DeepEqual(required, []string{opKey}) {
 		t.Fatalf("required = %#v, want op only", spec.InputSchema["required"])
+	}
+}
+
+// TestMemoryToolStoreTheCallerEndedIsUnclassified covers each store call
+// failing because the caller's context ended. The caller already knows why it
+// stopped, so the run comes back unclassified with the context's error kept,
+// not as a permanent memory.store.
+func TestMemoryToolStoreTheCallerEndedIsUnclassified(t *testing.T) {
+	t.Parallel()
+
+	ops := []struct {
+		params map[string]any
+		name   string
+	}{
+		{name: opSearch, params: map[string]any{opKey: opSearch, queryKey: queryDeploy}},
+		{name: opAdd, params: map[string]any{opKey: opAdd, contentKey: noteContent}},
+		{name: opLoad, params: map[string]any{opKey: opLoad}},
+	}
+
+	for _, operation := range ops {
+		for _, stop := range stopCases() {
+			t.Run(operation.name+"/"+stop.name, func(t *testing.T) {
+				t.Parallel()
+
+				ended := &handEnded{done: make(chan struct{}), err: stop.cause}
+				close(ended.done)
+
+				_, err := builtins.NewMemoryTool(&fakeMemoryStore{failWith: stop.cause}).Execute(ended, memoryTask(operation.params))
+
+				requireCallerStop(t, err, stop.cause)
+			})
+		}
 	}
 }

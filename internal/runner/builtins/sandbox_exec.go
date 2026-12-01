@@ -151,27 +151,21 @@ type SandboxExec struct {
 }
 
 // SandboxProbe supplies the host-environment lookups runtime detection needs.
-// NewSandboxExec wires the real os/exec calls; NewSandboxExecWithProbe injects
-// fakes so the detection precedence matrix is testable without a container
-// runtime installed. A nil field falls back to the real lookup.
+// A zero probe uses the real lookups, and tests pass fakes so the detection
+// precedence matrix is testable without a container runtime installed. A nil
+// field falls back to the real lookup.
 type SandboxProbe struct {
 	LookPath   func(string) (string, error)
 	Env        environ.Lookup
 	StatSocket func(string) bool
 }
 
-// NewSandboxExec decodes the runner config block with the real host probe. An
-// empty block still builds (the registry constructs every built-in at startup);
-// Validate reports the deny-by-default gate and a missing image when a workflow
-// references it, and runtime detection is deferred to first Execute so BuildAll
-// on a runtime-less host stays green.
-func NewSandboxExec(cfg map[string]any) (*SandboxExec, error) {
-	return NewSandboxExecWithProbe(cfg, SandboxProbe{})
-}
-
-// NewSandboxExecWithProbe is NewSandboxExec with an injectable detection probe,
-// the seam the detection tests drive.
-func NewSandboxExecWithProbe(cfg map[string]any, probe SandboxProbe) (*SandboxExec, error) {
+// NewSandboxExec decodes the runner config block. An empty block still builds
+// (the registry constructs every built-in at startup); Validate reports the
+// deny-by-default gate and a missing image when a workflow references it, and
+// runtime detection is deferred to first Execute so BuildAll on a runtime-less
+// host stays green. A zero probe uses the real host lookups.
+func NewSandboxExec(cfg map[string]any, probe SandboxProbe) (*SandboxExec, error) {
 	allowList, err := configStrings(cfg, cfgKeyAllowActions)
 	if err != nil {
 		return nil, fmt.Errorf(configFailureFormat, SandboxExecName, err)
@@ -231,9 +225,12 @@ func NewSandboxExecWithProbe(cfg map[string]any, probe SandboxProbe) (*SandboxEx
 	return sandbox, nil
 }
 
-// SandboxExecFactory adapts the runner to the registry contract.
+// SandboxExecFactory adapts the runner to the registry contract, with the real
+// host probe.
 func SandboxExecFactory() runner.Factory {
-	return asFactory(NewSandboxExec)
+	return asFactory(func(cfg map[string]any) (*SandboxExec, error) {
+		return NewSandboxExec(cfg, SandboxProbe{})
+	})
 }
 
 // sandboxLimits is the decoded set of value-typed caps and the runtime override.
@@ -467,8 +464,10 @@ func (s *SandboxExec) Validate(task *runner.Task) error {
 	}
 
 	if s.image == "" {
-		return permanentError(codeSandboxNotConfigured,
-			"runner config must set image to run %s", task.ActionName)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeSandboxNotConfigured,
+			Message: "runner config must set image to run " + task.ActionName,
+		}
 	}
 
 	if err := requireStringParam(task, paramCommand, SandboxExecName); err != nil {
@@ -584,8 +583,10 @@ func (s *SandboxExec) gate(task *runner.Task) error {
 		return nil
 	}
 
-	return permanentError(codeSandboxDenied,
-		"action %s is not in sandbox_exec allow_actions", task.ActionName)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: codeSandboxDenied,
+		Message: fmt.Sprintf("action %s is not in sandbox_exec allow_actions", task.ActionName),
+	}
 }
 
 // runContext derives the effective deadline: Task.Deadline when set, else
@@ -803,8 +804,10 @@ func (s *SandboxExec) resolveRuntime() (string, string, error) {
 		return runtimeDocker, dockerPath, nil
 	}
 
-	return "", "", permanentError(codeSandboxNoRuntime,
-		"no container runtime found: install podman or docker")
+	return "", "", &runner.Error{
+		Class: runner.ClassPermanent, Code: codeSandboxNoRuntime,
+		Message: "no container runtime found: install podman or docker",
+	}
 }
 
 // onPath resolves binary through the instance's lookPath hook, reporting the

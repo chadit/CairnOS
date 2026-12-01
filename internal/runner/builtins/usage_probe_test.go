@@ -2,6 +2,7 @@ package builtins_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -280,18 +281,84 @@ func TestUsageReportsACancellationRatherThanATimeout(t *testing.T) {
 	cancel()
 
 	err := <-done
-	assertSweepFailure(t, err, runner.ClassTransient)
+	requireCallerStop(t, err, context.Canceled)
 
 	// A run somebody stopped says nothing about the CLI, so it must not read as
 	// the CLI being slow, and the launcher's own stderr still has to survive.
-	message := err.Error()
-	if !strings.Contains(message, "canceled") || strings.Contains(message, "timed out") {
-		t.Fatalf("error = %v, want it to report the cancellation", err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want no timeout in its chain", err)
 	}
 
+	message := err.Error()
 	if !strings.Contains(message, "wrapper is still waiting on the vpn") {
 		t.Fatalf("error = %v, want the launcher's stderr tail in it", err)
 	}
+}
+
+// TestUsageCallerDeadlineIsNotACLITimeout ends the caller's context with a
+// passed deadline mid-probe. The caller's limit says nothing about the CLI, so
+// the run comes back unclassified with the deadline kept, and its text names
+// the caller's deadline rather than a CLI timeout. errors.Is cannot tell those
+// two apart, so the wording is read.
+func TestUsageCallerDeadlineIsNotACLITimeout(t *testing.T) {
+	dir := t.TempDir()
+	shim := writeShim(t, dir, claudeLauncher, blockingScript)
+
+	t.Parallel()
+
+	usage := newUsage(t, map[string]any{
+		claudeConfigKey: []any{claudeLauncher},
+		codexConfigKey:  []any{},
+	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
+
+	ended := &handEnded{done: make(chan struct{}), err: context.DeadlineExceeded}
+	done := make(chan error, oneShotBufferSize)
+
+	go func() {
+		_, execErr := usage.Execute(ended, usageTask(nil))
+		done <- execErr
+	}()
+
+	waitForFile(t, shim+".running")
+	close(ended.done)
+
+	err := <-done
+	requireCallerStop(t, err, context.DeadlineExceeded)
+
+	message := err.Error()
+	if strings.Contains(message, "timed out") || !strings.Contains(message, "caller's deadline") {
+		t.Fatalf("error = %v, want it to name the caller's deadline, not a CLI timeout", err)
+	}
+}
+
+// TestUsageCancelAfterOneLoginAnsweredIsNotASuccess cancels the sweep after the
+// claude login answered and while the codex probe runs. The caller ended the
+// run, so the partial report is no success: the run comes back as the caller's
+// stop.
+func TestUsageCancelAfterOneLoginAnsweredIsNotASuccess(t *testing.T) {
+	dir := t.TempDir()
+	writeShim(t, dir, claudeLauncher, claudeScript)
+	shim := writeShim(t, dir, codexLauncher, blockingScript)
+
+	t.Parallel()
+
+	usage := newUsage(t, map[string]any{
+		claudeConfigKey: []any{claudeLauncher},
+		codexConfigKey:  []any{codexLauncher},
+	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, oneShotBufferSize)
+
+	go func() {
+		_, execErr := usage.Execute(ctx, usageTask(nil))
+		done <- execErr
+	}()
+
+	waitForFile(t, shim+".running")
+	cancel()
+
+	requireCallerStop(t, <-done, context.Canceled)
 }
 
 func TestUsageTimeoutKeepsTheStderrTail(t *testing.T) {
@@ -309,12 +376,45 @@ func TestUsageTimeoutKeepsTheStderrTail(t *testing.T) {
 	_, err := usage.Execute(t.Context(), usageTask(nil))
 	assertSweepFailure(t, err, runner.ClassTransient)
 
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want the timeout in its chain", err)
+	}
+
+	// Only the runner's own limit may read as the CLI timing out, and errors.Is
+	// cannot tell it from a caller's deadline, so the wording is read.
 	message := err.Error()
-	if !strings.Contains(message, "timed out") {
-		t.Fatalf("error = %v, want it to name the timeout", err)
+	if !strings.Contains(message, "cli timed out") {
+		t.Fatalf("error = %v, want it to say the CLI timed out", err)
 	}
 
 	if !strings.Contains(message, "wrapper is still waiting on the vpn") {
 		t.Fatalf("error = %v, want the launcher's stderr tail in it", err)
+	}
+}
+
+// TestUsageStartFailureNamesTheLauncherOnce ends the run before the launcher
+// starts, so the probe fails at start. The sweep puts the launcher in front of
+// each reason, so the text names it once. errors.Is cannot count names, so the
+// text is read.
+func TestUsageStartFailureNamesTheLauncherOnce(t *testing.T) {
+	dir := t.TempDir()
+	writeShim(t, dir, claudeLauncher, blockingScript)
+
+	t.Parallel()
+
+	usage := newUsage(t, map[string]any{
+		claudeConfigKey: []any{claudeLauncher},
+		codexConfigKey:  []any{},
+	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := usage.Execute(ctx, usageTask(nil))
+	requireCallerStop(t, err, context.Canceled)
+
+	message := err.Error()
+	if count := strings.Count(message, claudeLauncher); count != 1 {
+		t.Fatalf("error = %v names %s %d times, want once", err, claudeLauncher, count)
 	}
 }

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -32,13 +33,13 @@ func (b *builder) validate(flow *Workflow) {
 
 func (b *builder) checkWorkflowName(flow *Workflow) {
 	if flow.Name == "" {
-		b.addf(CodeBadName, "workflow.name is required")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadName, Message: "workflow.name is required"})
 
 		return
 	}
 
 	if !ValidName(flow.Name) {
-		b.addf(CodeBadName, "workflow.name %q must match a lowercase identifier", flow.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadName, Message: fmt.Sprintf("workflow.name %q must match a lowercase identifier", flow.Name)})
 	}
 }
 
@@ -53,13 +54,13 @@ func (b *builder) checkErrorWorkflow(flow *Workflow) {
 	}
 
 	if !ValidName(flow.ErrorWorkflow) {
-		b.addf(CodeBadName, "workflow.error_workflow %q must match a lowercase identifier", flow.ErrorWorkflow)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadName, Message: fmt.Sprintf("workflow.error_workflow %q must match a lowercase identifier", flow.ErrorWorkflow)})
 
 		return
 	}
 
 	if flow.ErrorWorkflow == flow.Name {
-		b.addf(CodeInvalid, "workflow.error_workflow cannot reference the workflow itself")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: "workflow.error_workflow cannot reference the workflow itself"})
 	}
 }
 
@@ -83,16 +84,18 @@ func (b *builder) checkSchedule(flow *Workflow) {
 		case "@hourly", "@daily", "@weekly", "@monthly":
 			return
 		default:
-			b.addf(CodeInvalid, "schedule shorthand %q is not supported", schedule)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("schedule shorthand %q is not supported", schedule)})
 
 			return
 		}
 	}
 
 	if fields := len(strings.Fields(schedule)); fields != cronFieldCount && fields != cronSecondsFieldCt {
-		b.addf(CodeInvalid,
-			"schedule %q must be a 5-field cron expression, a 6-field one led by seconds, or an @-shorthand",
-			schedule)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeInvalid,
+			Message: fmt.Sprintf("schedule %q must be a 5-field cron expression, a 6-field one led by seconds, or an @-shorthand",
+				schedule),
+		})
 	}
 }
 
@@ -101,13 +104,13 @@ func (b *builder) checkInputs(flow *Workflow) {
 		decl := flow.Inputs[name]
 
 		if !inputTypeKnown(decl.Type) {
-			b.addf(CodeInvalid, "input %q type %q is not supported", name, decl.Type)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("input %q type %q is not supported", name, decl.Type)})
 
 			continue
 		}
 
 		if decl.HasDefault && !inputTypeMatches(decl.Type, decl.Default) {
-			b.addf(CodeBadDefault, "input %q default %v does not match type %q", name, decl.Default, decl.Type)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadDefault, Message: fmt.Sprintf("input %q default %v does not match type %q", name, decl.Default, decl.Type)})
 		}
 	}
 }
@@ -122,17 +125,23 @@ func (b *builder) checkBudget(flow *Workflow) {
 	}
 
 	if flow.Budget.Period == "" {
-		b.addf(CodeBadBudget, "workflow.budget.period is required (%q, %q, or %q)",
-			BudgetPeriodDay, BudgetPeriodWeek, BudgetPeriodMonth)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeBadBudget,
+			Message: fmt.Sprintf("workflow.budget.period is required (%q, %q, or %q)",
+				BudgetPeriodDay, BudgetPeriodWeek, BudgetPeriodMonth),
+		})
 	}
 
 	if flow.Budget.LimitUSD <= 0 {
-		b.addf(CodeBadBudget, "workflow.budget.limit_usd must be greater than zero, got %v", flow.Budget.LimitUSD)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadBudget, Message: fmt.Sprintf("workflow.budget.limit_usd must be greater than zero, got %v", flow.Budget.LimitUSD)})
 	}
 
 	if flow.Budget.OnExceed == "" {
-		b.addf(CodeBadBudget, "workflow.budget.on_exceed is required (%q or %q)",
-			BudgetOnExceedPause, BudgetOnExceedWarn)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeBadBudget,
+			Message: fmt.Sprintf("workflow.budget.on_exceed is required (%q or %q)",
+				BudgetOnExceedPause, BudgetOnExceedWarn),
+		})
 	}
 }
 
@@ -146,11 +155,11 @@ func (b *builder) checkPoll(flow *Workflow) {
 	}
 
 	if flow.Poll.Source == "" {
-		b.addf(CodeBadPoll, "workflow.poll.source is required")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadPoll, Message: "workflow.poll.source is required"})
 	}
 
 	if flow.Schedule == "" {
-		b.addf(CodeBadPoll, "workflow.poll needs a schedule; a poll with no cadence never fires")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadPoll, Message: "workflow.poll needs a schedule; a poll with no cadence never fires"})
 	}
 }
 
@@ -165,13 +174,13 @@ func (b *builder) checkRequires(flow *Workflow) {
 	}
 
 	if len(flow.Requires.URLs) == 0 {
-		b.addf(CodeBadRequires, "workflow.requires.urls needs at least one URL")
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadRequires, Message: "workflow.requires.urls needs at least one URL"})
 	}
 
 	for _, raw := range flow.Requires.URLs {
 		parsed, err := url.Parse(raw)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			b.addf(CodeBadRequires, "workflow.requires.urls entry %q must be an absolute http or https URL", raw)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadRequires, Message: fmt.Sprintf("workflow.requires.urls entry %q must be an absolute http or https URL", raw)})
 		}
 	}
 }
@@ -232,12 +241,12 @@ func matchesStringSlice(value any) bool {
 
 func (b *builder) checkAction(flow *Workflow, action *Action) {
 	if !ValidName(action.Name) {
-		b.addf(CodeBadName, "action name %q must match a lowercase identifier", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadName, Message: fmt.Sprintf("action name %q must match a lowercase identifier", action.Name)})
 	}
 
 	for _, dep := range action.DependsOn {
 		if _, exists := flow.Actions[dep]; !exists {
-			b.addf(CodeUnknownDependency, "action %q depends on unknown action %q", action.Name, dep)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeUnknownDependency, Message: fmt.Sprintf("action %q depends on unknown action %q", action.Name, dep)})
 		}
 	}
 
@@ -258,7 +267,7 @@ func (b *builder) checkAction(flow *Workflow, action *Action) {
 	}
 
 	if action.Kind != KindApproval && action.Message != "" {
-		b.addf(CodeInvalid, "action %q sets message, which belongs to an approval action", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("action %q sets message, which belongs to an approval action", action.Name)})
 	}
 
 	b.checkCondition(action)
@@ -278,25 +287,37 @@ func (b *builder) checkRetry(action *Action) {
 	}
 
 	if action.Retry.MaxAttempts < 1 {
-		b.addf(CodeInvalid, "action %q retry.max_attempts must be at least 1, got %d",
-			action.Name, action.Retry.MaxAttempts)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeInvalid,
+			Message: fmt.Sprintf("action %q retry.max_attempts must be at least 1, got %d",
+				action.Name, action.Retry.MaxAttempts),
+		})
 	}
 
 	if action.Retry.BaseDelay < 0 {
-		b.addf(CodeInvalid, "action %q retry.base_delay cannot be negative, got %s",
-			action.Name, action.Retry.BaseDelay)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeInvalid,
+			Message: fmt.Sprintf("action %q retry.base_delay cannot be negative, got %s",
+				action.Name, action.Retry.BaseDelay),
+		})
 	}
 
 	if action.Retry.MaxDelay < 0 {
-		b.addf(CodeInvalid, "action %q retry.max_delay cannot be negative, got %s",
-			action.Name, action.Retry.MaxDelay)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeInvalid,
+			Message: fmt.Sprintf("action %q retry.max_delay cannot be negative, got %s",
+				action.Name, action.Retry.MaxDelay),
+		})
 	}
 
 	// A zero max_delay means uncapped, so the ordering rule only applies to a
 	// cap the file actually set.
 	if action.Retry.MaxDelay > 0 && action.Retry.MaxDelay < action.Retry.BaseDelay {
-		b.addf(CodeInvalid, "action %q retry.max_delay %s is below retry.base_delay %s, so every wait would be capped at the smaller value",
-			action.Name, action.Retry.MaxDelay, action.Retry.BaseDelay)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeInvalid,
+			Message: fmt.Sprintf("action %q retry.max_delay %s is below retry.base_delay %s, so every wait would be capped at the smaller value",
+				action.Name, action.Retry.MaxDelay, action.Retry.BaseDelay),
+		})
 	}
 }
 
@@ -307,22 +328,24 @@ func (b *builder) checkRetry(action *Action) {
 func (b *builder) checkWorkflowAction(flow *Workflow, action *Action) {
 	switch {
 	case action.Workflow == "":
-		b.addf(CodeInvalid, "workflow-call action %q is missing its workflow", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("workflow-call action %q is missing its workflow", action.Name)})
 	case !ValidName(action.Workflow):
-		b.addf(CodeBadName, "workflow-call action %q workflow %q must match a lowercase identifier", action.Name, action.Workflow)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadName, Message: fmt.Sprintf("workflow-call action %q workflow %q must match a lowercase identifier", action.Name, action.Workflow)})
 	}
 
 	if action.Runner != "" || action.Params != nil || len(action.Fallback) > 0 {
-		b.addf(CodeInvalid, "workflow-call action %q cannot use runner, params, or fallback; those belong to task actions", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("workflow-call action %q cannot use runner, params, or fallback; those belong to task actions", action.Name)})
 	}
 
 	agentOnly := action.Driver != "" || action.Goal != "" || action.HasTools ||
 		action.BudgetUSD != 0 || action.MaxIterations != 0 ||
 		action.SystemPrompt != "" || action.MemoryScope != ""
 	if agentOnly {
-		b.addf(CodeAgentFields,
-			"workflow-call action %q cannot use driver, goal, tools, max_iterations, budget_usd, system_prompt, or memory_scope; those are agent-only",
-			action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeAgentFields,
+			Message: fmt.Sprintf("workflow-call action %q cannot use driver, goal, tools, max_iterations, budget_usd, system_prompt, or memory_scope; those are agent-only",
+				action.Name),
+		})
 	}
 
 	b.checkWorkflowCallInputs(flow, action)
@@ -337,14 +360,16 @@ func (b *builder) checkWorkflowCallInputs(flow *Workflow, action *Action) {
 		refs, refErrs := ExtractRefs(text)
 
 		for _, err := range refErrs {
-			b.addf(CodeBadReference, "action %q: %v", action.Name, err)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadReference, Message: fmt.Sprintf("action %q: %v", action.Name, err)})
 		}
 
 		for _, ref := range refs {
 			if ref.Kind == RefSecret {
-				b.addf(CodeSecretNotAllowed,
-					"action %q inputs read %s: secret refs are not allowed in workflow-call inputs; the child workflow resolves its own secrets",
-					action.Name, ref.Raw)
+				b.errs = append(b.errs, &cairnerr.Error{
+					Code: CodeSecretNotAllowed,
+					Message: fmt.Sprintf("action %q inputs read %s: secret refs are not allowed in workflow-call inputs; the child workflow resolves its own secrets",
+						action.Name, ref.Raw),
+				})
 
 				continue
 			}
@@ -361,20 +386,22 @@ func (b *builder) checkWorkflowCallInputs(flow *Workflow, action *Action) {
 // rejects a non-task foreach for every kind.
 func (b *builder) checkApprovalAction(flow *Workflow, action *Action) {
 	if action.Runner != "" || action.Params != nil || len(action.Fallback) > 0 {
-		b.addf(CodeInvalid, "approval action %q cannot use runner, params, or fallback; those belong to task actions", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("approval action %q cannot use runner, params, or fallback; those belong to task actions", action.Name)})
 	}
 
 	agentOnly := action.Driver != "" || action.Goal != "" || action.HasTools ||
 		action.BudgetUSD != 0 || action.MaxIterations != 0 ||
 		action.SystemPrompt != "" || action.MemoryScope != ""
 	if agentOnly {
-		b.addf(CodeAgentFields,
-			"approval action %q cannot use driver, goal, tools, max_iterations, budget_usd, system_prompt, or memory_scope; those are agent-only",
-			action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeAgentFields,
+			Message: fmt.Sprintf("approval action %q cannot use driver, goal, tools, max_iterations, budget_usd, system_prompt, or memory_scope; those are agent-only",
+				action.Name),
+		})
 	}
 
 	if action.Workflow != "" || action.Inputs != nil {
-		b.addf(CodeInvalid, "approval action %q cannot use workflow or inputs; those belong to a workflow-call action", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("approval action %q cannot use workflow or inputs; those belong to a workflow-call action", action.Name)})
 	}
 
 	b.checkApprovalMessage(flow, action)
@@ -388,14 +415,16 @@ func (b *builder) checkApprovalMessage(flow *Workflow, action *Action) {
 	refs, refErrs := ExtractRefs(action.Message)
 
 	for _, err := range refErrs {
-		b.addf(CodeBadReference, "action %q: %v", action.Name, err)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadReference, Message: fmt.Sprintf("action %q: %v", action.Name, err)})
 	}
 
 	for _, ref := range refs {
 		if ref.Kind == RefSecret {
-			b.addf(CodeSecretNotAllowed,
-				"action %q message reads %s: secret refs are not allowed in an approval message; it is persisted to the approval record",
-				action.Name, ref.Raw)
+			b.errs = append(b.errs, &cairnerr.Error{
+				Code: CodeSecretNotAllowed,
+				Message: fmt.Sprintf("action %q message reads %s: secret refs are not allowed in an approval message; it is persisted to the approval record",
+					action.Name, ref.Raw),
+			})
 
 			continue
 		}
@@ -413,11 +442,11 @@ func (b *builder) checkForeach(flow *Workflow, action *Action) {
 	}
 
 	if action.Kind != KindTask {
-		b.addf(CodeBadForeach, "action %q is kind %q; foreach is only valid on a task action", action.Name, action.Kind)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadForeach, Message: fmt.Sprintf("action %q is kind %q; foreach is only valid on a task action", action.Name, action.Kind)})
 	}
 
 	if action.Foreach.MaxParallel < 1 {
-		b.addf(CodeBadForeach, "action %q foreach max_parallel must be >= 1, got %d", action.Name, action.Foreach.MaxParallel)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadForeach, Message: fmt.Sprintf("action %q foreach max_parallel must be >= 1, got %d", action.Name, action.Foreach.MaxParallel)})
 	}
 
 	b.checkForeachItems(flow, action)
@@ -431,8 +460,10 @@ func (b *builder) checkForeachItems(flow *Workflow, action *Action) {
 	case string:
 		ref, whole := WholeRef(items)
 		if !whole {
-			b.addf(CodeBadForeach,
-				"action %q foreach items must be exactly one ${{ }} reference or a literal array", action.Name)
+			b.errs = append(b.errs, &cairnerr.Error{
+				Code:    CodeBadForeach,
+				Message: fmt.Sprintf("action %q foreach items must be exactly one ${{ }} reference or a literal array", action.Name),
+			})
 
 			return
 		}
@@ -443,10 +474,12 @@ func (b *builder) checkForeachItems(flow *Workflow, action *Action) {
 		// resolve at launch through the same resolver as params, so a bad ref
 		// there surfaces as a precondition failure rather than a load error.
 	case nil:
-		b.addf(CodeBadForeach, "action %q foreach is missing its items", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadForeach, Message: fmt.Sprintf("action %q foreach is missing its items", action.Name)})
 	default:
-		b.addf(CodeBadForeach,
-			"action %q foreach items must be a ${{ }} reference or a literal array, got %T", action.Name, items)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code:    CodeBadForeach,
+			Message: fmt.Sprintf("action %q foreach items must be a ${{ }} reference or a literal array, got %T", action.Name, items),
+		})
 	}
 }
 
@@ -460,10 +493,10 @@ func (b *builder) checkForeachItemsRef(flow *Workflow, action *Action, ref Ref) 
 		b.checkActionOutputRef(flow, action, ref)
 	case RefInput:
 		if _, declared := flow.Inputs[ref.Target]; !declared {
-			b.addf(CodeUnknownInput, "action %q foreach items references undeclared input %q", action.Name, ref.Target)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeUnknownInput, Message: fmt.Sprintf("action %q foreach items references undeclared input %q", action.Name, ref.Target)})
 		}
 	case RefItem, RefIndex:
-		b.addf(CodeBadForeach, "action %q foreach items cannot reference %s", action.Name, ref.Raw)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadForeach, Message: fmt.Sprintf("action %q foreach items cannot reference %s", action.Name, ref.Raw)})
 	case RefSystem:
 		b.checkSystemRef(action, ref)
 	case RefEnv, RefSecret:
@@ -475,20 +508,22 @@ func (b *builder) checkForeachItemsRef(flow *Workflow, action *Action, ref Ref) 
 // and params, never the agent fields.
 func (b *builder) checkTaskAction(action *Action) {
 	if action.Runner == "" {
-		b.addf(CodeInvalid, "action %q is missing its runner", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("action %q is missing its runner", action.Name)})
 	}
 
 	agentOnly := action.Driver != "" || action.Goal != "" || action.HasTools ||
 		action.BudgetUSD != 0 || action.MaxIterations != 0 ||
 		action.SystemPrompt != "" || action.MemoryScope != ""
 	if agentOnly {
-		b.addf(CodeAgentFields,
-			"action %q is a task action; driver, goal, tools, max_iterations, budget_usd, system_prompt, and memory_scope are agent-only",
-			action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeAgentFields,
+			Message: fmt.Sprintf("action %q is a task action; driver, goal, tools, max_iterations, budget_usd, system_prompt, and memory_scope are agent-only",
+				action.Name),
+		})
 	}
 
 	if action.Workflow != "" || action.Inputs != nil {
-		b.addf(CodeInvalid, "action %q is a task action; workflow and inputs belong to a workflow-call action", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeInvalid, Message: fmt.Sprintf("action %q is a task action; workflow and inputs belong to a workflow-call action", action.Name)})
 	}
 }
 
@@ -496,31 +531,31 @@ func (b *builder) checkTaskAction(action *Action) {
 // tools must be declared, and the task fields are forbidden.
 func (b *builder) checkAgentAction(action *Action) {
 	if action.Driver == "" {
-		b.addf(CodeAgentFields, "agent action %q is missing its driver", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeAgentFields, Message: fmt.Sprintf("agent action %q is missing its driver", action.Name)})
 	}
 
 	if action.Goal == "" {
-		b.addf(CodeAgentFields, "agent action %q is missing its goal", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeAgentFields, Message: fmt.Sprintf("agent action %q is missing its goal", action.Name)})
 	}
 
 	if action.BudgetUSD <= 0 {
-		b.addf(CodeAgentFields, "agent action %q needs budget_usd > 0; there is no unlimited mode", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeAgentFields, Message: fmt.Sprintf("agent action %q needs budget_usd > 0; there is no unlimited mode", action.Name)})
 	}
 
 	if !action.HasTools {
-		b.addf(CodeAgentFields, "agent action %q must declare tools (an empty list means reasoning only)", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeAgentFields, Message: fmt.Sprintf("agent action %q must declare tools (an empty list means reasoning only)", action.Name)})
 	}
 
 	if action.Runner != "" || action.Params != nil || len(action.Fallback) > 0 {
-		b.addf(CodeAgentFields, "agent action %q cannot use runner, params, or fallback; those belong to task actions", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeAgentFields, Message: fmt.Sprintf("agent action %q cannot use runner, params, or fallback; those belong to task actions", action.Name)})
 	}
 
 	if action.Workflow != "" || action.Inputs != nil {
-		b.addf(CodeAgentFields, "agent action %q cannot use workflow or inputs; those belong to a workflow-call action", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeAgentFields, Message: fmt.Sprintf("agent action %q cannot use workflow or inputs; those belong to a workflow-call action", action.Name)})
 	}
 
 	if action.MaxIterations < 0 {
-		b.addf(CodeAgentFields, "agent action %q max_iterations cannot be negative", action.Name)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeAgentFields, Message: fmt.Sprintf("agent action %q max_iterations cannot be negative", action.Name)})
 	}
 
 	if action.MaxIterations == 0 {
@@ -535,7 +570,7 @@ func (b *builder) checkCondition(action *Action) {
 
 	expr, err := ParseCondition(action.Condition)
 	if err != nil {
-		b.addf(CodeBadCondition, "action %q condition: %v", action.Name, err)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadCondition, Message: fmt.Sprintf("action %q condition: %v", action.Name, err)})
 
 		return
 	}
@@ -554,7 +589,7 @@ func (b *builder) checkActionRefs(flow *Workflow, action *Action) {
 		refs, refErrs := ExtractRefs(text)
 
 		for _, err := range refErrs {
-			b.addf(CodeBadReference, "action %q: %v", action.Name, err)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadReference, Message: fmt.Sprintf("action %q: %v", action.Name, err)})
 		}
 
 		for _, ref := range refs {
@@ -601,13 +636,13 @@ func (b *builder) checkRef(flow *Workflow, action *Action, ref Ref) {
 		b.checkActionOutputRef(flow, action, ref)
 	case RefInput:
 		if _, declared := flow.Inputs[ref.Target]; !declared {
-			b.addf(CodeUnknownInput, "action %q references undeclared input %q", action.Name, ref.Target)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeUnknownInput, Message: fmt.Sprintf("action %q references undeclared input %q", action.Name, ref.Target)})
 		}
 	case RefItem, RefIndex:
 		// item and index only mean something inside a fan-out, so a reference
 		// to either from an action with no foreach is a load-time error.
 		if action.Foreach == nil {
-			b.addf(CodeBadForeach, "action %q reads %s but declares no foreach", action.Name, ref.Raw)
+			b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadForeach, Message: fmt.Sprintf("action %q reads %s but declares no foreach", action.Name, ref.Raw)})
 		}
 	case RefSystem:
 		b.checkSystemRef(action, ref)
@@ -621,22 +656,27 @@ func (b *builder) checkRef(flow *Workflow, action *Action, ref Ref) {
 // fails at load like an undeclared input instead of at the first scheduled run.
 func (b *builder) checkSystemRef(action *Action, ref Ref) {
 	if ref.Target != SystemHostname {
-		b.addf(CodeBadReference, "action %q references unknown system value %s; only system.%s exists",
-			action.Name, ref.Raw, SystemHostname)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeBadReference,
+			Message: fmt.Sprintf("action %q references unknown system value %s; only system.%s exists",
+				action.Name, ref.Raw, SystemHostname),
+		})
 	}
 }
 
 func (b *builder) checkActionOutputRef(flow *Workflow, action *Action, ref Ref) {
 	if _, exists := flow.Actions[ref.Target]; !exists {
-		b.addf(CodeBadReference, "action %q references unknown action %q", action.Name, ref.Target)
+		b.errs = append(b.errs, &cairnerr.Error{Code: CodeBadReference, Message: fmt.Sprintf("action %q references unknown action %q", action.Name, ref.Target)})
 
 		return
 	}
 
 	if !slices.Contains(action.DependsOn, ref.Target) {
-		b.addf(CodeBadReference,
-			"action %q reads %s but does not declare %q in depends_on",
-			action.Name, ref.Raw, ref.Target)
+		b.errs = append(b.errs, &cairnerr.Error{
+			Code: CodeBadReference,
+			Message: fmt.Sprintf("action %q reads %s but does not declare %q in depends_on",
+				action.Name, ref.Raw, ref.Target),
+		})
 	}
 }
 
@@ -689,8 +729,8 @@ func (b *builder) checkCycles(flow *Workflow) {
 		}
 
 		if cycle := visit(name); cycle != nil {
-			err := cairnerr.Newf(CodeCycleDetected, "dependency cycle: %s", strings.Join(cycle, " -> "))
-			b.add(err.WithDetail("cycle", cycle))
+			err := &cairnerr.Error{Code: CodeCycleDetected, Message: "dependency cycle: " + strings.Join(cycle, " -> ")}
+			b.errs = append(b.errs, err.WithDetail("cycle", cycle))
 
 			return
 		}

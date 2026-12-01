@@ -10,6 +10,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/api"
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
+	"github.com/chadit/CairnOS/internal/cairnerr"
 )
 
 // Send outcome labels for cairnos_messaging_sends_total. Only attempted sends
@@ -55,7 +56,7 @@ func (s *Service) SendMessage(
 
 	sender, known := s.registry.Get(identity)
 	if !known {
-		return nil, fmt.Errorf("send message: %w", api.WireIdentityNotFound(identity))
+		return nil, fmt.Errorf("send message: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeIdentityNotFound, Message: fmt.Sprintf("no messaging identity named %q is configured", identity)}))
 	}
 
 	ref, err := sender.Send(ctx, target, req.GetText(), req.GetThreadId())
@@ -106,16 +107,16 @@ func (s *Service) ListIdentities(
 func parseSendRequest(req *cairnosv1.MessagingServiceSendMessageRequest) (string, Target, error) {
 	identity := strings.TrimSpace(req.GetIdentity())
 	if identity == "" {
-		return "", Target{}, fmt.Errorf("parse send request: %w", api.WireInvalidArgument("identity is required"))
+		return "", Target{}, fmt.Errorf("parse send request: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeInvalidArgument, Message: "identity is required"}))
 	}
 
 	if strings.TrimSpace(req.GetText()) == "" {
-		return "", Target{}, fmt.Errorf("parse send request: %w", api.WireInvalidArgument("text is required"))
+		return "", Target{}, fmt.Errorf("parse send request: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeInvalidArgument, Message: "text is required"}))
 	}
 
 	target, err := ParseTarget(req.GetTo())
 	if err != nil {
-		return "", Target{}, fmt.Errorf("parse send request: %w", api.WireInvalidArgument("%s", err.Error()))
+		return "", Target{}, fmt.Errorf("parse send request: %w", api.CanonicalStatus(&cairnerr.Error{Code: api.CodeInvalidArgument, Message: err.Error()}))
 	}
 
 	return identity, target, nil

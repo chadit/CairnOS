@@ -312,10 +312,19 @@ func TestResumeProbeRoutesReachKeysToTheMonitor(t *testing.T) {
 	}
 }
 
+// codexReauthCode is the re-auth code the hold cases hand the gate.
+const codexReauthCode = "codex.needs_reauth"
+
+// codexLoginHint is the message of the re-auth error the reach-hold case posts.
+const codexLoginHint = "login"
+
 func TestHoldableStillCoversReauth(t *testing.T) {
 	t.Parallel()
 
-	reauth := runner.NewError(runner.ClassNeedsReauth, "codex.needs_reauth", "run codex login")
+	reauth := &runner.Error{
+		Class: runner.ClassNeedsReauth, Code: codexReauthCode,
+		Message: "run codex login",
+	}
 	if !cli.Holdable(reauth) || cli.HoldKey(reauth) != "codex" {
 		t.Fatalf("holdable = %v, key = %q for a re-auth error", cli.Holdable(reauth), cli.HoldKey(reauth))
 	}
@@ -334,7 +343,10 @@ func TestReachHoldsPostNothingFromTheWorker(t *testing.T) {
 		t.Fatal("a reach hold reached the re-auth alert")
 	}
 
-	onHold(t.Context(), &scheduler.WorkItem{}, runner.NewError(runner.ClassNeedsReauth, "codex.needs_reauth", "login"))
+	onHold(t.Context(), &scheduler.WorkItem{}, &runner.Error{
+		Class: runner.ClassNeedsReauth, Code: codexReauthCode,
+		Message: codexLoginHint,
+	})
 
 	if innerCalls != 1 {
 		t.Fatal("a re-auth hold must still alert")

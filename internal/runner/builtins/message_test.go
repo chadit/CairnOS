@@ -23,6 +23,11 @@ const (
 	testRootID     = "root-7"
 	threadKeyParam = "thread_key"
 	testThreadKey  = "usage:build_box"
+
+	// codeIdentityNotFound and msgNoSuchIdentity are the seam failure the
+	// classification cases hand the runner.
+	codeIdentityNotFound = "message.identity_not_found"
+	msgNoSuchIdentity    = "no such identity"
 )
 
 // errMessageTransport is what recordingSender returns once a test makes the
@@ -253,9 +258,12 @@ func TestMessageKeepsSeamClassification(t *testing.T) {
 		wantClass runner.ErrorClass
 	}{
 		{
-			name:      "seam classification passes through",
-			fail:      runner.NewError(runner.ClassPermanent, "message.identity_not_found", "no such identity"),
-			wantCode:  "message.identity_not_found",
+			name: "seam classification passes through",
+			fail: &runner.Error{
+				Class: runner.ClassPermanent, Code: codeIdentityNotFound,
+				Message: msgNoSuchIdentity,
+			},
+			wantCode:  codeIdentityNotFound,
 			wantClass: runner.ClassPermanent,
 		},
 		{
@@ -293,9 +301,11 @@ func TestMessageKeepsSeamClassification(t *testing.T) {
 }
 
 // threadStore is an in-memory builtins.MessageThreads keyed the way the run
-// store keys its rows, answering a miss with the store's own sentinel.
+// store keys its rows, answering a miss with the store's own sentinel. A set
+// bindErr fails every bind with it.
 type threadStore struct {
-	roots map[string]string
+	bindErr error
+	roots   map[string]string
 }
 
 // threadRow joins the three parts a root is remembered under.
@@ -315,6 +325,10 @@ func (s *threadStore) LookupMessageThread(_ context.Context, thread store.Messag
 
 // BindMessageThread remembers one root, replacing any earlier one.
 func (s *threadStore) BindMessageThread(_ context.Context, thread store.MessageThread, rootID string) error {
+	if s.bindErr != nil {
+		return s.bindErr
+	}
+
 	s.roots[threadRow(thread.Identity, thread.Target, thread.Key)] = rootID
 
 	return nil
@@ -388,7 +402,10 @@ func TestMessageThreadKeyReplacesAMissingRoot(t *testing.T) {
 func TestMessageKeepsTheWrapAroundASeamClassification(t *testing.T) {
 	t.Parallel()
 
-	seam := runner.NewError(runner.ClassPermanent, "message.identity_not_found", "no such identity")
+	seam := &runner.Error{
+		Class: runner.ClassPermanent, Code: codeIdentityNotFound,
+		Message: msgNoSuchIdentity,
+	}
 
 	built, err := builtins.MessageFactory(&recordingSender{fail: seam}, nil)(nil)
 	if err != nil {
@@ -431,5 +448,71 @@ func TestMessageThreadKeyKeepsOtherSendFailures(t *testing.T) {
 
 	if len(sender.sent) != 1 {
 		t.Fatalf("sends = %+v, want one reply and no fresh root after an unrelated failure", sender.sent)
+	}
+}
+
+// TestMessageSendTheCallerEndedIsUnclassified covers a send that fails because
+// the caller's context ended. The caller already knows why it stopped, so the
+// run comes back unclassified with the context's error kept, not as a
+// transient message.send.
+func TestMessageSendTheCallerEndedIsUnclassified(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			built, err := builtins.MessageFactory(&recordingSender{fail: tt.cause}, nil)(nil)
+			if err != nil {
+				t.Fatalf("build message runner: %v", err)
+			}
+
+			ended := &handEnded{done: make(chan struct{}), err: tt.cause}
+			close(ended.done)
+
+			_, err = built.Execute(ended, messageTask(map[string]any{identityKey: testIdentity, toKey: testChannel, textKey: testBody}))
+
+			requireCallerStop(t, err, tt.cause)
+		})
+	}
+}
+
+// TestMessageBindFailureAfterThePostKeepsThePostedID covers a thread_key post
+// that went out, followed by a bind that failed because the caller's context
+// ended, the way a store honoring the context fails. The message is already
+// out, so the failure stays the permanent posted-but-not-remembered error with
+// the posted id an operator needs, not the caller's stop.
+func TestMessageBindFailureAfterThePostKeepsThePostedID(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			threads := &threadStore{roots: map[string]string{}, bindErr: tt.cause}
+
+			built, err := builtins.MessageFactory(&recordingSender{postID: testMessagePID}, threads)(nil)
+			if err != nil {
+				t.Fatalf("build message runner: %v", err)
+			}
+
+			ended := &handEnded{done: make(chan struct{}), err: tt.cause}
+			close(ended.done)
+
+			_, err = built.Execute(ended, messageTask(map[string]any{
+				identityKey: testIdentity, toKey: testChannel, textKey: testBody, threadKeyParam: testThreadKey,
+			}))
+
+			classified := classifiedError(t, err)
+			if classified.Class != runner.ClassPermanent || classified.Code != builtins.MessageName+".thread_store" {
+				t.Fatalf("class/code = %v/%q, want permanent message.thread_store (%v)", classified.Class, classified.Code, err)
+			}
+
+			// The posted id is what lets an operator find the message that went
+			// out, and only the text carries it.
+			if message := classified.Message; !strings.Contains(message, testMessagePID) {
+				t.Fatalf("error %q does not name the posted message %s", message, testMessagePID)
+			}
+		})
 	}
 }

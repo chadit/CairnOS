@@ -137,11 +137,11 @@ func (s *workflowService) CancelRun(ctx context.Context, req *cairnosv1.CancelRu
 
 	if run.Status == store.RunSucceeded || run.Status == store.RunFailed || run.Status == store.RunCanceled {
 		return nil, errorStatus(codes.FailedPrecondition,
-			cairnerr.Newf(codeRunFinished, "run %s already finished as %s", runID, run.Status))
+			&cairnerr.Error{Code: CodeRunFinished, Message: fmt.Sprintf("run %s already finished as %s", runID, run.Status)})
 	}
 
 	return nil, errorStatus(codes.FailedPrecondition,
-		cairnerr.Newf(codeRunNotManaged, "run %s was not started by this server; cancel it where it was started", runID))
+		&cairnerr.Error{Code: CodeRunNotManaged, Message: fmt.Sprintf("run %s was not started by this server; cancel it where it was started", runID)})
 }
 
 // ReplayRun reruns a prior run from its first failed action and streams the new
@@ -168,9 +168,11 @@ func (s *workflowService) ReplayRun(req *cairnosv1.ReplayRunRequest, stream cair
 	}
 
 	if !req.GetForce() && flow.Hash != prior.WorkflowHash {
-		return errorStatus(codes.FailedPrecondition, cairnerr.Newf(codeReplayHashMismatch,
-			"workflow %q changed since run %s (stored hash %s, current %s); replay with force to override",
-			prior.WorkflowName, prior.ID, prior.WorkflowHash, flow.Hash))
+		return errorStatus(codes.FailedPrecondition, &cairnerr.Error{
+			Code: codeReplayHashMismatch,
+			Message: fmt.Sprintf("workflow %q changed since run %s (stored hash %s, current %s); replay with force to override",
+				prior.WorkflowName, prior.ID, prior.WorkflowHash, flow.Hash),
+		})
 	}
 
 	handle, err := s.manager.StartReplay(ctx, prior, results, flow)
@@ -231,7 +233,7 @@ func (s *workflowService) SaveWorkflow(ctx context.Context, req *cairnosv1.SaveW
 	}
 
 	if writeFileErr := os.WriteFile(path, req.GetToml(), savedFilePerm); writeFileErr != nil {
-		return nil, errorStatus(codes.Internal, cairnerr.Newf(codeInternal, "write workflow %q: %v", name, writeFileErr))
+		return nil, errorStatus(codes.Internal, &cairnerr.Error{Code: codeInternal, Message: fmt.Sprintf("write workflow %q: %v", name, writeFileErr)})
 	}
 
 	// Reloading proves the written file loads and returns the stamped hash the
@@ -265,8 +267,10 @@ func (s *workflowService) ApproveRun(ctx context.Context, req *cairnosv1.Approve
 	// left the gate behind while the run finalized. Deciding that orphaned
 	// gate must not resurrect the terminal run, so refuse before touching it.
 	if held.Status != store.RunHeld {
-		return nil, errorStatus(codes.FailedPrecondition, cairnerr.Newf(codeRunNotHeld,
-			"run %s is not awaiting approval (status %s)", held.ID, held.Status))
+		return nil, errorStatus(codes.FailedPrecondition, &cairnerr.Error{
+			Code:    codeRunNotHeld,
+			Message: fmt.Sprintf("run %s is not awaiting approval (status %s)", held.ID, held.Status),
+		})
 	}
 
 	actionName, err := s.resolveApprovalAction(ctx, held.ID, req.GetActionName())
@@ -322,14 +326,18 @@ func (s *workflowService) resolveApprovalAction(ctx context.Context, runID, acti
 
 	switch len(pending) {
 	case 0:
-		return "", errorStatus(codes.FailedPrecondition, cairnerr.Newf(codeNoPendingApproval,
-			"run %s has no pending approvals", runID))
+		return "", errorStatus(codes.FailedPrecondition, &cairnerr.Error{
+			Code:    codeNoPendingApproval,
+			Message: fmt.Sprintf("run %s has no pending approvals", runID),
+		})
 	case 1:
 		return pending[0].ActionName, nil
 	default:
-		return "", errorStatus(codes.FailedPrecondition, cairnerr.Newf(codeApprovalAmbiguous,
-			"run %s has %d pending approvals; rerun naming one of: %s",
-			runID, len(pending), strings.Join(approvalActionNames(pending), ", ")))
+		return "", errorStatus(codes.FailedPrecondition, &cairnerr.Error{
+			Code: codeApprovalAmbiguous,
+			Message: fmt.Sprintf("run %s has %d pending approvals; rerun naming one of: %s",
+				runID, len(pending), strings.Join(approvalActionNames(pending), ", ")),
+		})
 	}
 }
 
@@ -475,7 +483,7 @@ func (s *workflowService) captureRollbackPoint(ctx context.Context, name string)
 	priorBytes, err := os.ReadFile(path) // #nosec G304 -- path comes from the workflows directory scan, not external input
 	if err != nil {
 		return "", "", false, errorStatus(codes.Internal,
-			cairnerr.Newf(codeInternal, "read prior workflow %q: %v", name, err))
+			&cairnerr.Error{Code: codeInternal, Message: fmt.Sprintf("read prior workflow %q: %v", name, err)})
 	}
 
 	// Saving the same (hash, workflow) twice is a store-level no-op, so
@@ -503,8 +511,10 @@ func (s *workflowService) parseNamedDefinition(toml []byte, name string) (*workf
 	}
 
 	if flow.Name != name {
-		return nil, errorStatus(codes.InvalidArgument, cairnerr.Newf(codeWorkflowNameMismatch,
-			"definition name %q does not match workflow name %q in the request path", flow.Name, name))
+		return nil, errorStatus(codes.InvalidArgument, &cairnerr.Error{
+			Code:    codeWorkflowNameMismatch,
+			Message: fmt.Sprintf("definition name %q does not match workflow name %q in the request path", flow.Name, name),
+		})
 	}
 
 	return flow, nil
@@ -559,9 +569,11 @@ func (*workflowService) sendFinished(handle *RunHandle, stream cairnosv1.Workflo
 // this the caller's own mistake would surface as INTERNAL.
 func approvalDecisionStatus(runID, actionName string, err error) error {
 	if errors.Is(err, store.ErrApprovalNotFound) {
-		return errorStatus(codes.NotFound, cairnerr.Newf(codeApprovalNotFound,
-			"run %s has no pending approval %q: the action is not an approval gate, or the gate is already decided",
-			runID, actionName))
+		return errorStatus(codes.NotFound, &cairnerr.Error{
+			Code: codeApprovalNotFound,
+			Message: fmt.Sprintf("run %s has no pending approval %q: the action is not an approval gate, or the gate is already decided",
+				runID, actionName),
+		})
 	}
 
 	return CanonicalStatus(err)
@@ -572,7 +584,7 @@ func approvalDecisionStatus(runID, actionName string, err error) error {
 // CanonicalStatus.
 func RunLookupStatus(runID string, err error) error {
 	if errors.Is(err, store.ErrRunNotFound) {
-		return errorStatus(codes.NotFound, cairnerr.Newf(codeRunNotFound, "no run %s", runID))
+		return errorStatus(codes.NotFound, &cairnerr.Error{Code: codeRunNotFound, Message: "no run " + runID})
 	}
 
 	return CanonicalStatus(err)

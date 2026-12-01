@@ -161,7 +161,7 @@ func TestSecretsInstallBWReportsAnInstallerFailureWithItsCode(t *testing.T) {
 	t.Parallel()
 
 	installer := newFakeInstaller(t)
-	installer.refusal = cairnerr.New(bwinstall.CodeExisting, "a binary the pin does not vouch for is in the way")
+	installer.refusal = &cairnerr.Error{Code: bwinstall.CodeExisting, Message: "a binary the pin does not vouch for is in the way"}
 
 	code, _, stderr := runInstallBW(t, installer, nil, flagBinDirArg, t.TempDir())
 	if code != cli.ExitFailure {

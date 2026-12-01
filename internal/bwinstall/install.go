@@ -211,7 +211,7 @@ func Install(ctx context.Context, opts *Options) (Result, error) {
 // to https as well.
 func checkSource(source string) error {
 	if !releaseURL.MatchString(source) {
-		return fmt.Errorf("check download source: %w", cairnerr.Newf(CodeSource, "the download URL %s is not a Bitwarden CLI release archive", source))
+		return fmt.Errorf("check download source: %w", &cairnerr.Error{Code: CodeSource, Message: fmt.Sprintf("the download URL %s is not a Bitwarden CLI release archive", source)})
 	}
 
 	return nil
@@ -254,9 +254,11 @@ func existingBinary(opts *Options) (bool, string, error) {
 		return false, sum, nil
 	}
 
-	return false, "", fmt.Errorf("check existing binary: %w", cairnerr.Newf(CodeExisting,
-		"%s has sha256 %s; the pinned version %s has sha256 %s; re-run with --force to replace it",
-		opts.Dest, sum, opts.Version, opts.BinarySHA256))
+	return false, "", fmt.Errorf("check existing binary: %w", &cairnerr.Error{
+		Code: CodeExisting,
+		Message: fmt.Sprintf("%s has sha256 %s; the pinned version %s has sha256 %s; re-run with --force to replace it",
+			opts.Dest, sum, opts.Version, opts.BinarySHA256),
+	})
 }
 
 // sidecarPath is where the digest of the installed binary is recorded, beside
@@ -432,8 +434,10 @@ func download(ctx context.Context, opts *Options, dir string) (string, error) {
 	if !strings.EqualFold(sum, opts.ArchiveSHA256) {
 		removeTemp(temp.Name(), opts.log())
 
-		return "", fmt.Errorf("verify archive checksum: %w", cairnerr.Newf(CodeChecksum,
-			"%s has sha256 %s, want the pinned %s", opts.URL, sum, opts.ArchiveSHA256))
+		return "", fmt.Errorf("verify archive checksum: %w", &cairnerr.Error{
+			Code:    CodeChecksum,
+			Message: fmt.Sprintf("%s has sha256 %s, want the pinned %s", opts.URL, sum, opts.ArchiveSHA256),
+		})
 	}
 
 	return temp.Name(), nil
@@ -459,7 +463,7 @@ func open(ctx context.Context, opts *Options) (io.ReadCloser, error) {
 	if response.StatusCode != http.StatusOK {
 		_ = response.Body.Close()
 
-		return nil, fmt.Errorf("open download: %w", cairnerr.Newf(CodeDownload, "%s answered HTTP %d", opts.URL, response.StatusCode))
+		return nil, fmt.Errorf("open download: %w", &cairnerr.Error{Code: CodeDownload, Message: fmt.Sprintf("%s answered HTTP %d", opts.URL, response.StatusCode)})
 	}
 
 	return response.Body, nil
@@ -486,7 +490,7 @@ func copyChecked(file *os.File, source io.Reader, limit int64) (string, error) {
 	}
 
 	if written > limit {
-		return "", fmt.Errorf("copy download: %w", cairnerr.Newf(CodeDownload, "the download is larger than the %d byte limit", limit))
+		return "", fmt.Errorf("copy download: %w", &cairnerr.Error{Code: CodeDownload, Message: fmt.Sprintf("the download is larger than the %d byte limit", limit)})
 	}
 
 	return hex.EncodeToString(digest.Sum(nil)), nil
@@ -537,15 +541,19 @@ func findEntry(reader *zip.ReadCloser) (*zip.File, error) {
 		}
 
 		if !file.Mode().IsRegular() {
-			return nil, fmt.Errorf("find archive entry: %w", cairnerr.Newf(CodeArchive,
-				"the %q entry is mode %s, not a regular file", entryName, file.Mode()))
+			return nil, fmt.Errorf("find archive entry: %w", &cairnerr.Error{
+				Code:    CodeArchive,
+				Message: fmt.Sprintf("the %q entry is mode %s, not a regular file", entryName, file.Mode()),
+			})
 		}
 
 		return file, nil
 	}
 
-	return nil, fmt.Errorf("find archive entry: %w", cairnerr.Newf(CodeArchive,
-		"the archive holds no entry named %q; it holds %s", entryName, entryNames(reader)))
+	return nil, fmt.Errorf("find archive entry: %w", &cairnerr.Error{
+		Code:    CodeArchive,
+		Message: fmt.Sprintf("the archive holds no entry named %q; it holds %s", entryName, entryNames(reader)),
+	})
 }
 
 // entryNames lists what the archive did hold, so a refusal says what arrived.
@@ -619,12 +627,14 @@ func fill(temp *os.File, source io.Reader, opts *Options) (err error) {
 	}
 
 	if written > limit {
-		return fmt.Errorf("copy binary: %w", cairnerr.Newf(CodeInstall, "the binary is larger than the %d byte limit", limit))
+		return fmt.Errorf("copy binary: %w", &cairnerr.Error{Code: CodeInstall, Message: fmt.Sprintf("the binary is larger than the %d byte limit", limit)})
 	}
 
 	if sum := hex.EncodeToString(digest.Sum(nil)); !strings.EqualFold(sum, opts.BinarySHA256) {
-		return fmt.Errorf("verify binary checksum: %w", cairnerr.Newf(CodeChecksum,
-			"the binary inside the archive has sha256 %s, want the pinned %s", sum, opts.BinarySHA256))
+		return fmt.Errorf("verify binary checksum: %w", &cairnerr.Error{
+			Code:    CodeChecksum,
+			Message: fmt.Sprintf("the binary inside the archive has sha256 %s, want the pinned %s", sum, opts.BinarySHA256),
+		})
 	}
 
 	if err := temp.Chmod(binaryPerm); err != nil {
@@ -665,12 +675,15 @@ func client(opts *Options) *http.Client {
 // standard library's own hop limit.
 func refuseDowngrade(request *http.Request, via []*http.Request) error {
 	if request.URL.Scheme != httpsScheme {
-		return fmt.Errorf("follow redirect: %w", cairnerr.Newf(CodeSource, "the download was redirected to %q, which is not https",
-			request.URL.Scheme))
+		return fmt.Errorf("follow redirect: %w", &cairnerr.Error{
+			Code: CodeSource,
+			Message: fmt.Sprintf("the download was redirected to %q, which is not https",
+				request.URL.Scheme),
+		})
 	}
 
 	if len(via) >= maxRedirects {
-		return fmt.Errorf("follow redirect: %w", cairnerr.Newf(CodeDownload, "the download was redirected %d times", len(via)))
+		return fmt.Errorf("follow redirect: %w", &cairnerr.Error{Code: CodeDownload, Message: fmt.Sprintf("the download was redirected %d times", len(via))})
 	}
 
 	return nil

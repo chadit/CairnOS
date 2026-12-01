@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -555,34 +556,56 @@ func TestFalseConditionSkipsDownstreamAndRunSucceeds(t *testing.T) {
 var errPlainBoom = errors.New("plain boom")
 
 // plainFailTOML runs one local_fn action whose function fails unclassified.
+// The %s slot takes the action's fallback line, empty for none.
 const plainFailTOML = `
 [workflow]
 name = "plain_fail"
 [action.fail]
 runner = "local_fn"
+%s
 params = { fn = "fail_plain" }
 `
 
 // TestUnclassifiedRunnerFailureRecordText pins the action record for a runner
-// error with no class: the permanent code and the whole message, so a change to
-// any wrap between the runner and the record shows up here.
+// error with no class: the permanent code, and a message that names each
+// provider once. A one-provider action carries no fallback framing; a chain of
+// two names the runner on each failure it joins.
 func TestUnclassifiedRunnerFailureRecordText(t *testing.T) {
 	t.Parallel()
 
-	eng, db := newTestEngine(t, baseConfig(), map[string]builtins.Func{
-		"fail_plain": func(context.Context, *runner.Task) (any, error) { return nil, errPlainBoom },
-	})
+	const failure = `runner "local_fn": execute: function "fail_plain": plain boom`
 
-	run := mustRun(t, eng, parseFlow(t, plainFailTOML), nil)
+	cases := []struct {
+		name     string
+		fallback string
+		want     string
+	}{
+		{name: "one provider", want: `action "fail" failed: ` + failure},
+		{
+			name:     "two providers",
+			fallback: `fallback = ["local_fn"]`,
+			want:     `action "fail" failed: all fallback providers failed: ` + failure + "\n" + failure,
+		},
+	}
 
-	wantRunStatus(t, run, store.RunFailed)
-	wantErrCode(t, run.Error, engine.CodeRunnerPermanent)
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	failed := db.wantActionStatus(t, run.ID, "fail", store.ActionFailed)
+			eng, db := newTestEngine(t, baseConfig(), map[string]builtins.Func{
+				"fail_plain": func(context.Context, *runner.Task) (any, error) { return nil, errPlainBoom },
+			})
 
-	want := `action "fail" failed: all fallback providers failed: provider "local_fn": runner "local_fn": execute: function "fail_plain": plain boom`
-	if failed.Error.Message != want {
-		t.Fatalf("action error = %q, want %q", failed.Error.Message, want)
+			run := mustRun(t, eng, parseFlow(t, fmt.Sprintf(plainFailTOML, tt.fallback)), nil)
+
+			wantRunStatus(t, run, store.RunFailed)
+			wantErrCode(t, run.Error, engine.CodeRunnerPermanent)
+
+			failed := db.wantActionStatus(t, run.ID, "fail", store.ActionFailed)
+			if failed.Error.Message != tt.want {
+				t.Fatalf("action error = %q, want %q", failed.Error.Message, tt.want)
+			}
+		})
 	}
 }
 

@@ -389,7 +389,7 @@ func testRunActionRoundTrip[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 			Retries:      1,
 		},
 		Meta:       map[string]string{"model": "mock-1", "request_id": "req-9"},
-		Error:      cairnerr.New("runner.flaky", "second attempt failed").WithDetail("attempt", "2"),
+		Error:      (&cairnerr.Error{Code: "runner.flaky", Message: "second attempt failed"}).WithDetail("attempt", "2"),
 		StartedAt:  created.Add(time.Second),
 		FinishedAt: created.Add(twoUnits * time.Second),
 	}
@@ -564,7 +564,9 @@ func testUpdateRunStatusStampsTimestamps[S runSuite](t *testing.T, openFn OpenFu
 		t.Errorf("second running transition moved started_at from %v to %v", firstStart, run.StartedAt)
 	}
 
-	failure := cairnerr.New("runner.boom", "exploded")
+	const failureCode = "runner.boom"
+
+	failure := &cairnerr.Error{Code: failureCode, Message: "exploded"}
 	if updateRunStatusErr := db.UpdateRunStatus(ctx, runID, store.RunFailed, failure); updateRunStatusErr != nil {
 		t.Fatalf("transition to failed: %v", updateRunStatusErr)
 	}
@@ -578,7 +580,7 @@ func testUpdateRunStatusStampsTimestamps[S runSuite](t *testing.T, openFn OpenFu
 		t.Errorf("terminal run = %s finished=%v, want failed with stamp", run.Status, run.FinishedAt)
 	}
 
-	if run.Error == nil || run.Error.Code != "runner.boom" {
+	if run.Error == nil || run.Error.Code != failureCode {
 		t.Errorf("run error = %#v, want code runner.boom", run.Error)
 	}
 }

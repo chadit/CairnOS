@@ -94,14 +94,9 @@ func resolveItemRef(ref workflow.Ref, item any) (any, error) {
 	return value, nil
 }
 
-// resolveParams interpolates every reference in an action's params at launch
-// time, after upstream results are persisted.
-func (e *Engine) resolveParams(ctx context.Context, params, inputs, outputs map[string]any) (map[string]any, error) {
-	return resolveParamsWith(params, e.resolver(ctx, inputs, outputs))
-}
-
-// resolveParamsWith interpolates params against a supplied resolver, so a
-// foreach item can reuse the same walk with item and index bound on top.
+// resolveParamsWith interpolates every reference in params at launch time,
+// after upstream results are persisted. The resolver is supplied, so a foreach
+// item reuses the same walk with item and index bound on top.
 func resolveParamsWith(params map[string]any, resolve workflow.Resolver) (map[string]any, error) {
 	resolved := make(map[string]any, len(params))
 

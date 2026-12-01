@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 
 	"golang.org/x/oauth2"
@@ -215,6 +216,13 @@ func mapTokenError(name string, err error) error {
 		}
 
 		return fmt.Errorf("%w: credential %q, status %d, error %q", ErrTokenEndpoint, name, status, retrieve.ErrorCode)
+	}
+
+	// x/oauth2 hands back the token request's *url.Error unchanged, and its
+	// text holds the whole token endpoint address, so only the error under it
+	// is kept.
+	if urlErr, isURL := errors.AsType[*url.Error](err); isURL {
+		err = urlErr.Err
 	}
 
 	return fmt.Errorf("token for credential %q: %w", name, err)

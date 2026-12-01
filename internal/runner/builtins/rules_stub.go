@@ -98,8 +98,10 @@ func (*LanguageRules) Name() string {
 // fall back to the files.
 func (l *LanguageRules) Validate(task *runner.Task) error {
 	if l.service == nil && l.dir == "" {
-		return permanentError(codePrefixRules+".not_configured",
-			"runner needs a rules service or a configured dir")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codePrefixRules + ".not_configured",
+			Message: "runner needs a rules service or a configured dir",
+		}
 	}
 
 	if err := requireStringParam(task, paramLanguage, codePrefixRules); err != nil {
@@ -176,8 +178,10 @@ func (l *LanguageRules) resolveRules(ctx context.Context, language, project stri
 		return l.loadRules(language, project)
 	}
 
-	return nil, permanentError(codePrefixRules+".unknown_language",
-		"no rules for language %q", language)
+	return nil, &runner.Error{
+		Class: runner.ClassPermanent, Code: codePrefixRules + ".unknown_language",
+		Message: fmt.Sprintf("no rules for language %q", language),
+	}
 }
 
 // loadRules reads the base language file and overlays the optional project
@@ -185,8 +189,10 @@ func (l *LanguageRules) resolveRules(ctx context.Context, language, project stri
 func (l *LanguageRules) loadRules(language, project string) (map[string]string, error) {
 	rules, err := readFlatRules(filepath.Join(l.dir, language+rulesExt))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, permanentError(codePrefixRules+".unknown_language",
-			"no rules file for language %q", language)
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: codePrefixRules + ".unknown_language",
+			Message: fmt.Sprintf("no rules file for language %q", language),
+		}
 	}
 
 	if err != nil {
@@ -279,15 +285,17 @@ func readFlatRules(path string) (map[string]string, error) {
 				ErrMalformedRules, filepath.Base(path), lineNo+1)
 		}
 
-		rules[strings.TrimSpace(key)] = unquoteValue(strings.TrimSpace(value))
+		rules[strings.TrimSpace(key)] = UnquoteFlatRuleValue(strings.TrimSpace(value))
 	}
 
 	return rules, nil
 }
 
-// unquoteValue strips TOML basic-string quoting, tolerating bare values so
-// hand-written files stay forgiving.
-func unquoteValue(value string) string {
+// UnquoteFlatRuleValue strips TOML basic-string quoting from a value in a flat
+// key = "value" rules file. A bare or badly quoted value comes back as written,
+// so hand-written files stay forgiving. The CLI's import reader shares it from
+// here, because this runner does not import the rules store package.
+func UnquoteFlatRuleValue(value string) string {
 	if len(value) >= 2 && strings.HasPrefix(value, `"`) {
 		if unquoted, err := strconv.Unquote(value); err == nil {
 			return unquoted

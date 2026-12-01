@@ -200,6 +200,8 @@ func TestWrapRunFailedFanoutEmitsOnFailedFinish(t *testing.T) {
 	const (
 		succeededRunID = "r-1"
 		failedRunID    = "r-2"
+		failedRunCode  = "action.timeout"
+		failedRunText  = "boom"
 	)
 
 	// A start and a successful finish dispatch but emit nothing.
@@ -210,12 +212,12 @@ func TestWrapRunFailedFanoutEmitsOnFailedFinish(t *testing.T) {
 		RunID:  failedRunID,
 		Type:   engine.EventRunFinished,
 		Status: string(store.RunFailed),
-		Err:    cairnerr.New("action.timeout", "boom"),
+		Err:    &cairnerr.Error{Code: failedRunCode, Message: failedRunText},
 	})
 
 	select {
 	case got := <-bodies:
-		for _, want := range []string{failedRunID, "action.timeout", "boom"} {
+		for _, want := range []string{failedRunID, failedRunCode, failedRunText} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("run_failed line %q missing %q", got, want)
 			}
@@ -302,7 +304,7 @@ func TestNewDeadLetterFanoutEmitsWhenSelected(t *testing.T) {
 	}
 
 	item := &scheduler.WorkItem{ID: "wi-2", DedupKey: "sched-3|fire", Deliveries: 5}
-	onDeadLetter(ctx, item, cairnerr.New("action.failed", "gave up"))
+	onDeadLetter(ctx, item, &cairnerr.Error{Code: "action.failed", Message: "gave up"})
 
 	select {
 	case got := <-bodies:

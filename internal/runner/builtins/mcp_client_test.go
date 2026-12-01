@@ -2,11 +2,18 @@ package builtins_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/chadit/CairnOS/internal/nettest"
@@ -237,8 +244,12 @@ func TestMCPClientUnreachableServerIsTransient(t *testing.T) {
 	t.Parallel()
 
 	// A transport that never reaches the host is the transport-failure case,
-	// and it needs no port that has to stay closed.
-	cfg := map[string]any{serverURLKey: nettest.BaseURL, toolKey: echoTool}
+	// and it needs no port that has to stay closed. The secret markers check
+	// that the server address stays out of the text.
+	cfg := map[string]any{
+		serverURLKey: nettest.BaseURL + "/mcp/" + secretPath + "?" + secretQueryKey + "=" + secretQuery,
+		toolKey:      echoTool,
+	}
 
 	client, err := builtins.NewMCPClient(cfg, nil, nettest.Unreachable(errNoRoute))
 	if err != nil {
@@ -255,28 +266,117 @@ func TestMCPClientUnreachableServerIsTransient(t *testing.T) {
 	if classified.Class != runner.ClassTransient {
 		t.Fatalf("class = %v, want transient", classified.Class)
 	}
+
+	requireOmitsAddressSecrets(t, err)
 }
 
-// TestMCPClientDescribePastItsOwnLimitIsATransientTimeout covers a server that
-// never answers the schema fetch. That fetch runs under the runner's own limit,
-// not a caller's, so the runner names the ending and the description says the
-// call timed out. The bubble's clock waits out the limit without real time.
-func TestMCPClientDescribePastItsOwnLimitIsATransientTimeout(t *testing.T) {
+// TestMCPClientDescribePastItsOwnLimitSaysTimedOut covers a server that never
+// answers the schema fetch. That fetch runs under the runner's own limit, not a
+// caller's, so the description says the call timed out and then gives the
+// fetch's own error, with no piece of the address. The bubble's clock waits out
+// the limit without real time.
+func TestMCPClientDescribePastItsOwnLimitSaysTimedOut(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		cfg := map[string]any{serverURLKey: nettest.BaseURL, toolKey: echoTool}
+		cfg := map[string]any{
+			serverURLKey: nettest.BaseURL + "/mcp/" + secretPath + "?" + secretQueryKey + "=" + secretQuery,
+			toolKey:      echoTool,
+		}
 
 		client, err := builtins.NewMCPClient(cfg, nil, nettest.Transport(stallUntilStopped(nil)))
 		if err != nil {
 			t.Fatalf("new mcp client: %v", err)
 		}
 
-		want := "remote MCP tool (schema fetch failed: call mcp_client timed out)"
+		want := "remote MCP tool (schema fetch failed: timed out: call mcp_client: context deadline exceeded)"
 		if got := client.Describe().Description; got != want {
 			t.Fatalf("description = %q, want %q", got, want)
 		}
 	})
+}
+
+// caseToolWithoutEndpoint names a block that sets a tool but neither server_url
+// nor command, which both the Validate and the Describe tests cover.
+const caseToolWithoutEndpoint = "tool without endpoint"
+
+// TestMCPClientDescribeRefusesAConfigWithoutAnEndpoint covers Describe on a
+// block Validate refuses: an empty one, and one naming a tool with neither
+// server_url nor command, which once panicked in connect. The description has
+// to carry Validate's own refusal. Describe returns no error, so its text is
+// what the test reads.
+func TestMCPClientDescribeRefusesAConfigWithoutAnEndpoint(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		cfg  map[string]any
+		name string
+	}{
+		{name: "empty block", cfg: map[string]any{}},
+		{name: caseToolWithoutEndpoint, cfg: map[string]any{toolKey: echoTool}},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client, err := builtins.NewMCPClient(tt.cfg, nil, nil)
+			if err != nil {
+				t.Fatalf("new mcp client: %v", err)
+			}
+
+			validateErr := client.Validate(mcpTask(nil))
+
+			refusal, refused := errors.AsType[*runner.Error](validateErr)
+			if !refused || refusal.Code != builtins.MCPClientName+".not_configured" {
+				t.Fatalf("validate = %v, want an mcp_client.not_configured refusal", validateErr)
+			}
+
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					t.Fatalf("describe panicked: %v", recovered)
+				}
+			}()
+
+			want := "remote MCP tool (schema fetch failed: " + refusal.Message + ")"
+			if got := client.Describe().Description; got != want {
+				t.Fatalf("description = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestMCPClientDescribeKeepsTheAddressOutOfTheDescription covers a schema fetch
+// that fails on a malformed server_url or an unreachable server. The agent loop
+// and chat send the description to the model provider, so it must print no
+// piece of the address. errors.Is cannot answer what a description prints.
+func TestMCPClientDescribeKeepsTheAddressOutOfTheDescription(t *testing.T) {
+	t.Parallel()
+
+	cases := slices.Concat(badAddresses(), schemelessAddresses(), []badAddress{{
+		name:      "unreachable server",
+		address:   "https://" + secretUser + ":" + secretPass + "@hooks.example.test/mcp/" + secretPath + "?" + secretQueryKey + "=" + secretQuery,
+		fragments: []string{secretUser, secretPass},
+	}})
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client, err := builtins.NewMCPClient(map[string]any{serverURLKey: tt.address, toolKey: echoTool}, nil, nettest.Unreachable(errNoRoute))
+			if err != nil {
+				t.Fatalf("new mcp client: %v", err)
+			}
+
+			description := client.Describe().Description
+
+			for _, marker := range append([]string{secretPath, secretQuery}, tt.fragments...) {
+				if strings.Contains(description, marker) {
+					t.Fatalf("description %q prints %s from the server address", description, marker)
+				}
+			}
+		})
+	}
 }
 
 // TestMCPClientLeavesACallItsCallerEndedUnclassified covers a tool call whose
@@ -309,7 +409,7 @@ func TestMCPClientValidate(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "empty config", cfg: nil, wantErr: true},
-		{name: "tool without endpoint", cfg: map[string]any{toolKey: echoTool}, wantErr: true},
+		{name: caseToolWithoutEndpoint, cfg: map[string]any{toolKey: echoTool}, wantErr: true},
 		{name: "endpoint without tool", cfg: map[string]any{serverURLKey: exampleMCP}, wantErr: true},
 		{name: "server url and tool", cfg: map[string]any{serverURLKey: exampleMCP, toolKey: echoTool}, wantErr: false},
 		{name: "command and tool", cfg: map[string]any{commandKey: []any{stubCommand}, toolKey: echoTool}, wantErr: false},
@@ -346,6 +446,31 @@ func TestMCPClientRejectsConflictingEndpoints(t *testing.T) {
 	}
 }
 
+// notABool is an allow_private_targets value of the wrong type, which the MCP
+// client's config decoding rejects.
+const notABool = "yes"
+
+// TestMCPClientFactoryFailedBuildReturnsNilRunner covers a config the factory
+// cannot build. The registry gets the config error and a runner.Runner that is
+// nil, not a non-nil interface around a nil *MCPClient that would pass a nil
+// check and panic on first use.
+func TestMCPClientFactoryFailedBuildReturnsNilRunner(t *testing.T) {
+	t.Parallel()
+
+	built, err := builtins.MCPClientFactoryWithCredentials(nil, nil)(map[string]any{
+		serverURLKey:    exampleMCP,
+		toolKey:         echoTool,
+		allowPrivateKey: notABool,
+	})
+	if !errors.Is(err, builtins.ErrConfigValue) {
+		t.Fatalf("error = %v, want ErrConfigValue", err)
+	}
+
+	if built != nil {
+		t.Fatalf("runner = %#v, want nil beside the build error", built)
+	}
+}
+
 // TestMCPClientRejectsNonBoolAllowPrivateTargets pins the config contract: a
 // mistyped opt-out fails the build instead of silently keeping the guard on,
 // which would make the typo invisible until an internal call is refused.
@@ -355,7 +480,7 @@ func TestMCPClientRejectsNonBoolAllowPrivateTargets(t *testing.T) {
 	_, err := builtins.NewMCPClient(map[string]any{
 		serverURLKey:    exampleMCP,
 		toolKey:         echoTool,
-		allowPrivateKey: "yes",
+		allowPrivateKey: notABool,
 	}, nil, nil)
 	if !errors.Is(err, builtins.ErrConfigValue) {
 		t.Fatalf("error = %v, want ErrConfigValue", err)
@@ -427,5 +552,254 @@ func TestMCPClientStdioWithCredentialRejected(t *testing.T) {
 	}, lookup, nil)
 	if !errors.Is(err, builtins.ErrConfigValue) {
 		t.Fatalf("error = %v, want ErrConfigValue", err)
+	}
+}
+
+// sessionMarker stands in for the session ID a server hands out, which the
+// SDK's flattened failure text quotes. methodInitialize is the MCP handshake
+// request the fixture server always answers.
+const (
+	sessionMarker    = "SECRETSESSIONMARKER"
+	methodInitialize = "initialize"
+)
+
+// olderProtocolServer answers MCP requests at protocol 2025-06-18, older than
+// the SDK's latest, which keeps the SDK's standalone GET stream on, and hands
+// out sessionMarker as the session ID. A non-nil failWith answers tools/list
+// and tools/call with that JSON-RPC error. A GET gets 405, the answer of a
+// server that offers no standalone stream; other non-POST requests get 200.
+func olderProtocolServer(t *testing.T, failWith *jsonrpc.Error) http.Handler {
+	t.Helper()
+
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		var message struct {
+			Method string          `json:"method"`
+			ID     json.RawMessage `json:"id"`
+		}
+
+		if request.Method == http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+
+			return
+		}
+
+		if request.Method != http.MethodPost {
+			return
+		}
+
+		if err := json.NewDecoder(request.Body).Decode(&message); err != nil {
+			t.Errorf("decode mcp request: %v", err)
+		}
+
+		if message.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+
+			return
+		}
+
+		result := `{"content":[{"type":"text","text":"` + echoInput + `"}]}`
+
+		switch message.Method {
+		case methodInitialize:
+			w.Header().Set("Mcp-Session-Id", sessionMarker)
+
+			result = `{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"older","version":"1"}}`
+		case "tools/list":
+			result = `{"tools":[{"name":"` + echoTool + `","inputSchema":{"type":"object"}}]}`
+		}
+
+		outcome := `"result":` + result
+		if failWith != nil && message.Method != methodInitialize {
+			outcome = `"error":{"code":` + strconv.FormatInt(failWith.Code, 10) + `,"message":` + strconv.Quote(failWith.Message) + `}`
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		writeBody(t, w, `{"jsonrpc":"2.0","id":`+string(message.ID)+`,`+outcome+`}`)
+	})
+}
+
+// failedStream fails every GET, which is the SDK's standalone stream request,
+// at the transport level, and hands every other request to inner.
+type failedStream struct {
+	inner http.RoundTripper
+}
+
+func (f failedStream) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Method == http.MethodGet {
+		return nil, errNoRoute
+	}
+
+	return f.inner.RoundTrip(request)
+}
+
+// TestMCPClientFailedStreamKeepsTheAddressOut covers a server on an older
+// protocol whose standalone GET stream fails at the transport level. The SDK
+// flattens that failure into text holding the whole address and the session
+// ID. Execute reports a transient mcp_client.network, not rate limited when the
+// address holds 429, and neither its error nor the description prints the
+// address or the session.
+func TestMCPClientFailedStreamKeepsTheAddressOut(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		query string
+	}{
+		{name: "address markers", query: secretQuery},
+		{name: "429 in the query", query: secretQuery + "429"},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				cfg := map[string]any{
+					serverURLKey: nettest.BaseURL + "/mcp/" + secretPath + "?" + secretQueryKey + "=" + tt.query,
+					toolKey:      echoTool,
+				}
+
+				client, err := builtins.NewMCPClient(cfg, nil, failedStream{inner: nettest.Transport(olderProtocolServer(t, nil))})
+				if err != nil {
+					t.Fatalf("new mcp client: %v", err)
+				}
+
+				_, err = client.Execute(t.Context(), mcpTask(map[string]any{textKey: echoInput}))
+
+				classified := classifiedError(t, err)
+				if classified.Class != runner.ClassTransient || classified.Code != builtins.MCPClientName+".network" {
+					t.Fatalf("class/code = %v/%q, want transient mcp_client.network (%v)", classified.Class, classified.Code, err)
+				}
+
+				requireOmitsAddressSecrets(t, err, sessionMarker)
+
+				// Describe returns no error, so its text shows whether the schema
+				// fetch took the same failure.
+				description := client.Describe().Description
+				if want := "remote MCP tool (schema fetch failed: " + classified.Message + ")"; description != want {
+					t.Fatalf("description = %q, want %q", description, want)
+				}
+
+				for _, marker := range []string{secretPath, secretQuery, sessionMarker} {
+					if strings.Contains(description, marker) {
+						t.Fatalf("description %q prints %s", description, marker)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestMCPClientStdioLaunchFailureKeepsItsText covers a stdio client whose
+// command does not exist. Only the HTTP transport can put the server address
+// into SDK text, so the stdio failure keeps the launch error an operator needs,
+// as a transient mcp_client.network with the cause in its chain. The text is
+// read because it is what the operator sees.
+func TestMCPClientStdioLaunchFailureKeepsItsText(t *testing.T) {
+	t.Parallel()
+
+	missing := filepath.Join(t.TempDir(), "missing-mcp-server")
+
+	client, err := builtins.NewMCPClient(map[string]any{commandKey: []any{missing}, toolKey: echoTool}, nil, nil)
+	if err != nil {
+		t.Fatalf("new mcp client: %v", err)
+	}
+
+	_, err = client.Execute(t.Context(), mcpTask(map[string]any{textKey: echoInput}))
+
+	classified := classifiedError(t, err)
+	if classified.Class != runner.ClassTransient || classified.Code != builtins.MCPClientName+".network" {
+		t.Fatalf("class/code = %v/%q, want transient mcp_client.network (%v)", classified.Class, classified.Code, err)
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("errors.Is(%v, fs.ErrNotExist) = false, want the launch failure kept", err)
+	}
+
+	launch, isPath := errors.AsType[*fs.PathError](err)
+	if !isPath {
+		t.Fatalf("error %v carries no *fs.PathError from the launch", err)
+	}
+
+	want := "call " + builtins.MCPClientName + ": " + launch.Error()
+	if message := err.Error(); message != want {
+		t.Fatalf("error = %q, want %q", message, want)
+	}
+
+	if description := client.Describe().Description; description != "remote MCP tool (schema fetch failed: "+want+")" {
+		t.Fatalf("description = %q, want the launch failure %q in it", description, want)
+	}
+}
+
+// TestMCPClientWireErrorKeepsTheServersAnswerApart covers a server answering
+// tools/list and tools/call with a JSON-RPC error. A code servers send, such
+// as MCP's resource-not-found -32002, keeps the server's own message. A code
+// only go-sdk's client produces, -32005 or -32001, reads as the fixed
+// transport text, even when its message holds the whole address.
+func TestMCPClientWireErrorKeepsTheServersAnswerApart(t *testing.T) {
+	t.Parallel()
+
+	address := nettest.BaseURL + "/mcp/" + secretPath + "?" + secretQueryKey + "=" + secretQuery
+	quotesAddress := `upstream: Get "` + address + `": refused`
+	connectionFailed := "call " + builtins.MCPClientName + ": the connection to the server failed"
+
+	const resourceNotFound = "resource not found: memo://notes"
+
+	cases := []struct {
+		name        string
+		message     string
+		wantCode    string
+		wantMessage string
+		code        int64
+		wantClass   runner.ErrorClass
+	}{
+		{
+			name: "server code -32002", code: -32002, message: resourceNotFound,
+			wantClass: runner.ClassPermanent, wantCode: builtins.MCPClientName + ".remote", wantMessage: resourceNotFound,
+		},
+		{
+			name: "client code -32005", code: -32005, message: quotesAddress,
+			wantClass: runner.ClassTransient, wantCode: builtins.MCPClientName + ".network", wantMessage: connectionFailed,
+		},
+		{
+			name: "client code -32001", code: -32001, message: quotesAddress,
+			wantClass: runner.ClassTransient, wantCode: builtins.MCPClientName + ".network", wantMessage: connectionFailed,
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := olderProtocolServer(t, &jsonrpc.Error{Code: tt.code, Message: tt.message})
+
+			client, err := builtins.NewMCPClient(map[string]any{serverURLKey: address, toolKey: echoTool}, nil, nettest.Transport(server))
+			if err != nil {
+				t.Fatalf("new mcp client: %v", err)
+			}
+
+			_, err = client.Execute(t.Context(), mcpTask(map[string]any{textKey: echoInput}))
+
+			classified := classifiedError(t, err)
+			if classified.Class != tt.wantClass || classified.Code != tt.wantCode {
+				t.Fatalf("class/code = %v/%q, want %v/%q (%v)", classified.Class, classified.Code, tt.wantClass, tt.wantCode, err)
+			}
+
+			if wire, isWire := errors.AsType[*jsonrpc.Error](err); !isWire || wire.Code != tt.code {
+				t.Fatalf("error %v does not keep the wire code %d in its chain", err, tt.code)
+			}
+
+			requireOmitsAddressSecrets(t, err)
+
+			// The message and the description are what an operator and the model
+			// provider read, so their text is the behavior under test.
+			if classified.Message != tt.wantMessage {
+				t.Fatalf("message = %q, want %q", classified.Message, tt.wantMessage)
+			}
+
+			if description := client.Describe().Description; description != "remote MCP tool (schema fetch failed: "+tt.wantMessage+")" {
+				t.Fatalf("description = %q, want it to carry %q", description, tt.wantMessage)
+			}
+		})
 	}
 }

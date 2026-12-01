@@ -209,6 +209,14 @@ func (e *Exec) gate(ctx context.Context, task *runner.Task) error {
 		return nil
 	}
 
+	// A failed check the caller's cancel or deadline cut short says nothing about
+	// the file, and the source package can read a cut-short git call as a missing
+	// ref, so the caller's own error comes back instead of a denial. A denial
+	// that needed no check stays a denial.
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("check trusted source: %w", ctx.Err())
+	}
+
 	// A failed git read says nothing about the file, and the next attempt may
 	// get an answer, so it is the one denial a retry can clear.
 	if err != nil {
@@ -220,8 +228,10 @@ func (e *Exec) gate(ctx context.Context, task *runner.Task) error {
 		}
 	}
 
-	return permanentError(codeExecDenied,
-		"action %s is not in %s allow_actions", task.ActionName, ExecName)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: codeExecDenied,
+		Message: fmt.Sprintf("action %s is not in %s allow_actions", task.ActionName, ExecName),
+	}
 }
 
 // runContext derives the effective deadline: the config timeout as the
@@ -371,8 +381,10 @@ func validateExecArgs(task *runner.Task) error {
 func checkArgvStrings(items []any) error {
 	for index, item := range items {
 		if _, isString := item.(string); !isString {
-			return permanentError(codeExecBadArgs,
-				"%s[%d] must be a string, got %T", paramArgs, index, item)
+			return &runner.Error{
+				Class: runner.ClassPermanent, Code: codeExecBadArgs,
+				Message: fmt.Sprintf("%s[%d] must be a string, got %T", paramArgs, index, item),
+			}
 		}
 	}
 

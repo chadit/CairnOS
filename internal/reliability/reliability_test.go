@@ -45,12 +45,15 @@ func TestRetryNeverRetriesUnsafeFailures(t *testing.T) {
 		{
 			name:       "permanent error on idempotent action",
 			idempotent: true,
-			failure:    runner.NewError(runner.ClassPermanent, "test.permanent", "bad params"),
+			failure: &runner.Error{
+				Class: runner.ClassPermanent, Code: "test.permanent",
+				Message: "bad params",
+			},
 		},
 		{
 			name:       "transient error on non-idempotent action",
 			idempotent: false,
-			failure:    runner.NewError(runner.ClassTransient, codeTransient, msgBlip),
+			failure:    &runner.Error{Class: runner.ClassTransient, Code: codeTransient, Message: msgBlip},
 		},
 		{
 			name:       "plain unclassified error on idempotent action",
@@ -83,7 +86,10 @@ func TestRetryTransientRetriesThenSucceeds(t *testing.T) {
 	t.Parallel()
 
 	policy := reliability.Policy{MaxAttempts: 5, Backoff: reliability.BackoffConstant, BaseDelay: time.Millisecond}
-	call, calls := flakyCall(2, runner.NewError(runner.ClassTransient, codeTransient, msgBlip))
+	call, calls := flakyCall(2, &runner.Error{
+		Class: runner.ClassTransient, Code: codeTransient,
+		Message: msgBlip,
+	})
 
 	result, attempts, err := reliability.Retry(t.Context(), policy, true, call)
 	if err != nil {
@@ -102,7 +108,10 @@ func TestRetryTransientRetriesThenSucceeds(t *testing.T) {
 func TestRetryStopsAtMaxAttempts(t *testing.T) {
 	t.Parallel()
 
-	failure := runner.NewError(runner.ClassTransient, codeTransient, "always failing")
+	failure := &runner.Error{
+		Class: runner.ClassTransient, Code: codeTransient,
+		Message: "always failing",
+	}
 	policy := reliability.Policy{MaxAttempts: 3, Backoff: reliability.BackoffConstant, BaseDelay: time.Millisecond}
 	call, calls := flakyCall(99, failure)
 
@@ -196,7 +205,7 @@ func TestRetryRateLimitedRetriesNonIdempotentAction(t *testing.T) {
 func TestRetryExponentialBackoffWaitsFullDelayWithoutJitter(t *testing.T) {
 	t.Parallel()
 
-	failure := runner.NewError(runner.ClassTransient, codeTransient, msgBlip)
+	failure := &runner.Error{Class: runner.ClassTransient, Code: codeTransient, Message: msgBlip}
 	policy := reliability.Policy{
 		MaxAttempts: 4,
 		Backoff:     reliability.BackoffExponential,
@@ -221,7 +230,7 @@ func TestRetryExponentialBackoffWaitsFullDelayWithoutJitter(t *testing.T) {
 func TestRetryJitterKeepsDelaysWithinCeiling(t *testing.T) {
 	t.Parallel()
 
-	failure := runner.NewError(runner.ClassTransient, codeTransient, msgBlip)
+	failure := &runner.Error{Class: runner.ClassTransient, Code: codeTransient, Message: msgBlip}
 	policy := reliability.Policy{
 		MaxAttempts: 4,
 		Backoff:     reliability.BackoffExponential,
@@ -256,7 +265,7 @@ const doneContextRounds = 64
 func TestRetryZeroDelayOnADoneContextMakesOneAttempt(t *testing.T) {
 	t.Parallel()
 
-	failure := runner.NewError(runner.ClassTransient, codeTransient, msgBlip)
+	failure := &runner.Error{Class: runner.ClassTransient, Code: codeTransient, Message: msgBlip}
 	policy := reliability.Policy{MaxAttempts: 5, Backoff: reliability.BackoffConstant}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -280,7 +289,7 @@ func TestRetryZeroDelayOnADoneContextMakesOneAttempt(t *testing.T) {
 func TestRetryCancellationDuringWaitReturnsPromptly(t *testing.T) {
 	t.Parallel()
 
-	failure := runner.NewError(runner.ClassTransient, codeTransient, msgBlip)
+	failure := &runner.Error{Class: runner.ClassTransient, Code: codeTransient, Message: msgBlip}
 	policy := reliability.Policy{MaxAttempts: 3, Backoff: reliability.BackoffConstant, BaseDelay: 5 * time.Second}
 	call, calls := flakyCall(99, failure)
 

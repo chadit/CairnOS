@@ -2,6 +2,7 @@ package builtins
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/vault"
@@ -93,8 +94,15 @@ func (v *VaultQuery) Execute(ctx context.Context, task *runner.Task) (runner.Res
 	query := v.queryFrom(task)
 
 	result, err := v.store.Query(ctx, &query)
+	if err != nil && ctx.Err() != nil {
+		return runner.Result{}, fmt.Errorf("query vault: %w", ctx.Err())
+	}
+
 	if err != nil {
-		return runner.Result{}, storeFailure("query vault", err)
+		return runner.Result{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMemoryStore,
+			Message: "query vault: " + err.Error(), Cause: err,
+		}
 	}
 
 	return runner.Result{

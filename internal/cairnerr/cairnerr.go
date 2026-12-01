@@ -23,20 +23,9 @@ type Error struct {
 	Message string `json:"message"`
 }
 
-// New builds an Error with a canonical code and a plain message.
-func New(code, message string) *Error {
-	return &Error{Code: code, Message: message}
-}
-
-// Newf builds an Error with a formatted message.
-func Newf(code, format string, args ...any) *Error {
-	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
-}
-
 // Unwrap exposes Cause to errors.Is and errors.As, so a caller can still match
-// an underlying error such as a context deadline or fs.ErrNotExist. It is nil
-// for an Error built by New or Newf, which is the shape for a failure this
-// process decided on its own.
+// an underlying error such as a context deadline or fs.ErrNotExist. Cause is
+// nil for a failure this process decided on its own.
 func (e *Error) Unwrap() error {
 	return e.Cause
 }

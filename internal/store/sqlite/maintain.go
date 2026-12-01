@@ -20,7 +20,7 @@ const interruptedCode = "engine.interrupted"
 // once at startup because CairnOS never silently resumes a runner call it
 // cannot prove is still alive. It returns the number of runs reconciled.
 func (s *Store) ReconcileInterrupted(ctx context.Context) (int, error) {
-	interrupted, err := marshalJSON(cairnerr.New(interruptedCode, "run interrupted by engine restart"), false)
+	interrupted, err := marshalJSON(&cairnerr.Error{Code: interruptedCode, Message: "run interrupted by engine restart"}, false)
 	if err != nil {
 		return 0, err
 	}

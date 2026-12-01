@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/chadit/CairnOS/internal/rules"
+	"github.com/chadit/CairnOS/internal/runner/builtins"
 )
 
 const rulesUsage = `usage: cairnos rules <set|get|import> ...
@@ -289,20 +289,8 @@ func readFlatRuleFile(path string) (map[string]string, error) {
 			continue
 		}
 
-		pairs[strings.TrimSpace(key)] = unquoteRuleValue(strings.TrimSpace(value))
+		pairs[strings.TrimSpace(key)] = builtins.UnquoteFlatRuleValue(strings.TrimSpace(value))
 	}
 
 	return pairs, nil
-}
-
-// unquoteRuleValue strips TOML basic-string quoting, tolerating bare values so
-// hand-written files stay forgiving.
-func unquoteRuleValue(value string) string {
-	if len(value) >= 2 && strings.HasPrefix(value, `"`) {
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			return unquoted
-		}
-	}
-
-	return value
 }

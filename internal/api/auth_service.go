@@ -49,7 +49,7 @@ type loginService struct {
 func (s *loginService) Login(ctx context.Context, req *cairnosv1.LoginRequest) (*cairnosv1.LoginResponse, error) {
 	if s.authenticator == nil {
 		return nil, errorStatus(codes.FailedPrecondition,
-			cairnerr.New(codeAuthDisabled, "auth is disabled on this server; there is nothing to log in to"))
+			&cairnerr.Error{Code: codeAuthDisabled, Message: "auth is disabled on this server; there is nothing to log in to"})
 	}
 
 	// Admit through the login limiter before the argon2id work runs, so a flood is
@@ -96,13 +96,13 @@ func peerIP(ctx context.Context) string {
 func (s *loginService) Revoke(ctx context.Context, req *cairnosv1.RevokeRequest) (*cairnosv1.RevokeResponse, error) {
 	if s.authenticator == nil {
 		return nil, errorStatus(codes.FailedPrecondition,
-			cairnerr.New(codeAuthDisabled, "auth is disabled on this server; there are no tokens to revoke"))
+			&cairnerr.Error{Code: codeAuthDisabled, Message: "auth is disabled on this server; there are no tokens to revoke"})
 	}
 
 	jti, keyID := req.GetJti(), req.GetKeyId()
 	if (jti == "") == (keyID == "") {
 		return nil, errorStatus(codes.InvalidArgument,
-			cairnerr.New(codeInvalidArgument, "set exactly one of jti or key_id"))
+			&cairnerr.Error{Code: CodeInvalidArgument, Message: "set exactly one of jti or key_id"})
 	}
 
 	if jti != "" {
@@ -131,16 +131,16 @@ func (s *loginService) loginStatus(err error) error {
 		s.resolveLogger().Debug("login rejected", "error", err)
 
 		return errorStatus(codes.Unauthenticated,
-			cairnerr.New(codeAuthUnauthenticated, "invalid or disabled access key"))
+			&cairnerr.Error{Code: codeAuthUnauthenticated, Message: "invalid or disabled access key"})
 	case errors.Is(err, auth.ErrTooManyLogins):
 		s.resolveLogger().Warn("login rate limited", "error", err)
 
 		return errorStatus(codes.ResourceExhausted,
-			cairnerr.New(codeAuthTooManyLogins, "too many login attempts; slow down and retry"))
+			&cairnerr.Error{Code: codeAuthTooManyLogins, Message: "too many login attempts; slow down and retry"})
 	default:
 		s.resolveLogger().Error("login failed", "error", err)
 
-		return errorStatus(codes.Internal, cairnerr.New(codeInternal, "login failed"))
+		return errorStatus(codes.Internal, &cairnerr.Error{Code: codeInternal, Message: "login failed"})
 	}
 }
 

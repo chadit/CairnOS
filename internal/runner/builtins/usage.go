@@ -264,9 +264,9 @@ func NewUsage(cfg map[string]any, opts UsageOptions) (*Usage, error) {
 // UsageFactory adapts the runner to the registry contract, closing over the
 // wiring seams so BuildAll can hand the factory nothing but the config block.
 func UsageFactory(opts UsageOptions) runner.Factory {
-	return func(cfg map[string]any) (runner.Runner, error) {
+	return asFactory(func(cfg map[string]any) (*Usage, error) {
 		return NewUsage(cfg, opts)
-	}
+	})
 }
 
 // Name implements runner.Runner.
@@ -318,9 +318,10 @@ func (u *Usage) Execute(ctx context.Context, task *runner.Task) (runner.Result, 
 }
 
 // Report probes every selected launcher in turn. A launcher that fails is
-// recorded in its own Error rather than failing the whole probe: a box where
-// only codex is logged in should still report codex. `cairnos usage` calls this
-// directly, so it renders the struct rather than the map Execute returns.
+// recorded in its own Error rather than failing the whole probe, so a box where
+// only codex is logged in still reports codex, unless the caller ended the
+// sweep. `cairnos usage` calls this directly, so it renders the struct rather
+// than the map Execute returns.
 func (u *Usage) Report(ctx context.Context, task *runner.Task) (UsageReport, error) {
 	if err := u.Validate(task); err != nil {
 		return UsageReport{}, err
@@ -341,7 +342,7 @@ func (u *Usage) Report(ctx context.Context, task *runner.Task) (UsageReport, err
 
 	report.finish(u.resetDue, u.now())
 
-	return report, usageOutcome(probes)
+	return report, usageOutcome(ctx, probes)
 }
 
 // ClaudeGap reports the wait between two Claude probes and how many of the
@@ -687,19 +688,25 @@ func (u *Usage) validateHost(task *runner.Task) error {
 	}
 
 	if u.script != nil && name != u.script.host {
-		return permanentError(codeUsageUnknownHost,
-			"[runner.%s] reads its report from %s, so it has none for host %s", UsageName, u.script.where(), name)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeUsageUnknownHost,
+			Message: fmt.Sprintf("[runner.%s] reads its report from %s, so it has none for host %s", UsageName, u.script.where(), name),
+		}
 	}
 
 	host, known := u.hosts[name]
 	if !known {
-		return permanentError(codeUsageUnknownHost,
-			"no [host.%s] block is configured", name)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeUsageUnknownHost,
+			Message: fmt.Sprintf("no [host.%s] block is configured", name),
+		}
 	}
 
 	if host.SSH == "" {
-		return permanentError(codeUsageHostNoSSH,
-			"host %s has no ssh alias, so %s cannot reach it", name, UsageName)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeUsageHostNoSSH,
+			Message: fmt.Sprintf("host %s has no ssh alias, so %s cannot reach it", name, UsageName),
+		}
 	}
 
 	return nil
@@ -732,8 +739,10 @@ func (u *Usage) validateLaunchers(task *runner.Task) error {
 	for index, item := range items {
 		name, isString := item.(string)
 		if !isString {
-			return permanentError(codeUsageBadLaunchers,
-				"%s[%d] must be a string, got %T", paramUsageLaunchers, index, item)
+			return &runner.Error{
+				Class: runner.ClassPermanent, Code: codeUsageBadLaunchers,
+				Message: fmt.Sprintf("%s[%d] must be a string, got %T", paramUsageLaunchers, index, item),
+			}
 		}
 
 		if err := u.checkKnownLauncher(task, name); err != nil {
@@ -756,8 +765,10 @@ func (u *Usage) checkKnownLauncher(task *runner.Task, name string) error {
 		return nil
 	}
 
-	return permanentError(codeUsageUnknownLauncher,
-		"launcher %s is not listed in [runner.%s]", name, UsageName)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: codeUsageUnknownLauncher,
+		Message: fmt.Sprintf("launcher %s is not listed in [runner.%s]", name, UsageName),
+	}
 }
 
 // selected narrows the configured launchers to the ones the task asked for,
@@ -792,6 +803,9 @@ func (u *Usage) selected(task *runner.Task) []usageLauncher {
 // whether another run could ever do better: a missing binary and a login the
 // CLI itself turned down are both settled, a timeout or a broken hop is not.
 type usageProbe struct {
+	// err is the failure behind login.Error, kept so the sweep failure can carry
+	// it as a cause a reader matches with errors.Is.
+	err      error
 	login    UsageLogin
 	notFound bool
 	refused  bool
@@ -850,7 +864,7 @@ func unprobed(launchers []usageLauncher) []usageProbe {
 	probes := make([]usageProbe, 0, len(launchers))
 
 	for _, launcher := range launchers {
-		probes = append(probes, usageProbe{login: UsageLogin{
+		probes = append(probes, usageProbe{err: errUsageUnprobed, login: UsageLogin{
 			Launcher: launcher.name,
 			Protocol: launcher.protocol,
 			Error:    errUsageUnprobed.Error(),
@@ -869,7 +883,7 @@ func (u *Usage) probe(ctx context.Context, task *runner.Task, host string, launc
 	if err != nil {
 		login.Error = err.Error()
 
-		return usageProbe{login: login, refused: true}
+		return usageProbe{err: err, login: login, refused: true}
 	}
 
 	runCtx, cancel := u.runContext(ctx, task)
@@ -879,7 +893,7 @@ func (u *Usage) probe(ctx context.Context, task *runner.Task, host string, launc
 	if err != nil {
 		login.Error = err.Error()
 
-		return usageProbe{login: login, notFound: isMissingCommand(err), refused: isRefusal(err)}
+		return usageProbe{err: err, login: login, notFound: isMissingCommand(err), refused: isRefusal(err)}
 	}
 
 	login.Plan = detail.plan
@@ -890,41 +904,62 @@ func (u *Usage) probe(ctx context.Context, task *runner.Task, host string, launc
 }
 
 // runContext derives the effective deadline: the config timeout as the
-// backstop, Task.Deadline when the engine set an earlier one.
+// backstop, Task.Deadline when the engine set an earlier one. Only the config
+// timeout ends the context with errConfigTimeout as its cause, so a probe can
+// tell its own limit from the caller's deadline.
 func (u *Usage) runContext(ctx context.Context, task *runner.Task) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(u.timeout)
 
 	if !task.Deadline.IsZero() && task.Deadline.Before(deadline) {
-		deadline = task.Deadline
+		return context.WithDeadline(ctx, task.Deadline)
 	}
 
-	return context.WithDeadline(ctx, deadline)
+	return context.WithDeadlineCause(ctx, deadline, errConfigTimeout)
 }
 
-// usageOutcome decides the action's own result. A report with one live login is
-// a success; only a clean sweep of failures is an error, and it is permanent
-// when no retry could ever find the binaries.
-func usageOutcome(probes []usageProbe) error {
+// usageOutcome decides the action's own result. If the caller's context ended
+// while a probe failed or was skipped, the error is unclassified and wraps the
+// context's error. Otherwise one live login is a success, and only a clean
+// sweep of failures is an error, permanent when no retry could find the
+// binaries, with each probe's error as its cause.
+func usageOutcome(ctx context.Context, probes []usageProbe) error {
 	if len(probes) == 0 {
-		return permanentError(codeUsageUnavailable,
-			"no launchers are configured for %s", UsageName)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeUsageUnavailable,
+			Message: "no launchers are configured for " + UsageName,
+		}
 	}
 
 	reasons := make([]string, 0, len(probes))
+	causes := make([]error, 0, len(probes))
 	settled := true
+
+	var answered bool
 
 	for index := range probes {
 		probe := &probes[index]
 		if probe.login.Error == "" {
-			return nil
+			answered = true
+
+			continue
 		}
 
 		reasons = append(reasons, probe.login.Launcher+": "+probe.login.Error)
+		causes = append(causes, probe.err)
 
 		// A binary that is not there and a login the CLI turned down are both
 		// facts another run would meet again. A timeout, a broken ssh hop, or
 		// any other start failure is about the environment, so it is worth one.
 		settled = settled && (probe.notFound || probe.refused)
+	}
+
+	switch {
+	case len(reasons) == 0:
+		return nil
+	case ctx.Err() != nil:
+		return fmt.Errorf("probe usage: %s: %w", strings.Join(reasons, "; "), ctx.Err())
+	case answered:
+		return nil
 	}
 
 	class := runner.ClassTransient
@@ -935,6 +970,7 @@ func usageOutcome(probes []usageProbe) error {
 	return &runner.Error{
 		Class: class, Code: codeUsageUnavailable,
 		Message: "no login reported usage: " + strings.Join(reasons, "; "),
+		Cause:   errors.Join(causes...),
 	}
 }
 

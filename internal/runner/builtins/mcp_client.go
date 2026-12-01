@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"sync"
@@ -42,13 +43,13 @@ const (
 	mcpClientVersion = "0.1.0"
 )
 
-// The SDK reports transport- and session-level failures (connection refused,
-// peer closing, session header mismatch) as wire errors in this
-// implementation-defined band rather than as plain Go errors, so the band
-// classifies as transport trouble, not a server verdict.
+// The JSON-RPC codes go-sdk's client produces itself for a failed connection,
+// so they read as the connection failing rather than the server answering.
+// Every other code, -32002 and -32004 included, is the server's answer.
 const (
-	mcpTransportCodeMin = -32005 // rejected by transport
-	mcpTransportCodeMax = -32001 // unknown error / header mismatch
+	mcpCodeRejected      = -32005 // the client transport refused or failed to send the request
+	mcpCodeClientClosing = -32003 // the call started while the client connection was closing
+	mcpCodeUnknown       = -32001 // the client connection shut down once it went idle
 )
 
 // MCPClient calls one tool on a remote MCP server. One runner type covers every
@@ -159,9 +160,9 @@ func NewMCPClient(cfg map[string]any, lookup TokenLookup, transport http.RoundTr
 // Authorization: Bearer over the streamable HTTP transport. A nil transport
 // keeps the guarded default; a test passes one that answers in the process.
 func MCPClientFactoryWithCredentials(lookup TokenLookup, transport http.RoundTripper) runner.Factory {
-	return func(cfg map[string]any) (runner.Runner, error) {
+	return asFactory(func(cfg map[string]any) (*MCPClient, error) {
 		return NewMCPClient(cfg, lookup, transport)
-	}
+	})
 }
 
 // MCPClientFactoryForWithCredentials builds MCP client instances registered
@@ -194,25 +195,7 @@ func (m *MCPClient) Name() string {
 // pass through to the remote tool, which owns the contract, so only the
 // runner's own config is checkable.
 func (m *MCPClient) Validate(_ *runner.Task) error {
-	if m.tool == "" {
-		return permanentError(codeMCPNotConfigured,
-			"runner config must set tool")
-	}
-
-	if m.serverURL == "" && len(m.command) == 0 {
-		return permanentError(codeMCPNotConfigured,
-			"runner config must set server_url or command")
-	}
-
-	// The scheme allowlist runs here so a file:// or gopher:// endpoint
-	// fails as a permanent blocked_target before any dial happens.
-	if m.serverURL != "" {
-		if err := guardTarget(MCPClientName, m.serverURL); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return m.validateConfig()
 }
 
 // Execute implements runner.Runner: connect, call the configured tool with
@@ -233,7 +216,7 @@ func (m *MCPClient) Execute(ctx context.Context, task *runner.Task) (runner.Resu
 
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: m.tool, Arguments: task.Params})
 	if err != nil {
-		return runner.Result{}, classifyMCPError(ctx, err)
+		return runner.Result{}, m.classifyMCPError(ctx, err)
 	}
 
 	if result.IsError {
@@ -272,28 +255,56 @@ func (m *MCPClient) Describe() runner.ToolSpec {
 	return spec
 }
 
+// validateConfig checks the runner's own config and needs no task, so the
+// schema fetch, which has none, runs the same checks Validate does.
+func (m *MCPClient) validateConfig() error {
+	if m.tool == "" {
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMCPNotConfigured,
+			Message: "runner config must set tool",
+		}
+	}
+
+	if m.serverURL == "" && len(m.command) == 0 {
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeMCPNotConfigured,
+			Message: "runner config must set server_url or command",
+		}
+	}
+
+	// The scheme allowlist runs here so a file:// or gopher:// endpoint
+	// fails as a permanent blocked_target before any dial happens.
+	if m.serverURL != "" {
+		if err := guardTarget(MCPClientName, m.serverURL); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // connect opens one session over streamable HTTP for server_url or stdio for
 // command. The HTTP path rides the guarded client so every dial, including
 // redirect hops, passes the egress checks. Connection failures classify as
 // transport errors, since an unreachable server is the retryable case.
 func (m *MCPClient) connect(ctx context.Context) (*mcp.ClientSession, error) {
 	if m.serverURL != "" {
-		return openSession(ctx, &mcp.StreamableClientTransport{Endpoint: m.serverURL, HTTPClient: m.httpClient})
+		return m.openSession(ctx, &mcp.StreamableClientTransport{Endpoint: m.serverURL, HTTPClient: m.httpClient})
 	}
 
 	// #nosec G204 -- the argv array comes from the operator's own runner
 	// config block, not from workflow params or network input.
-	return openSession(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, m.command[0], m.command[1:]...)})
+	return m.openSession(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, m.command[0], m.command[1:]...)})
 }
 
 // openSession runs the MCP handshake over transport, whichever kind connect
 // picked, so both paths classify a failed connect the same way.
-func openSession(ctx context.Context, transport mcp.Transport) (*mcp.ClientSession, error) {
+func (m *MCPClient) openSession(ctx context.Context, transport mcp.Transport) (*mcp.ClientSession, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: clientName, Version: mcpClientVersion}, nil)
 
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
-		return nil, classifyMCPError(ctx, err)
+		return nil, m.classifyMCPError(ctx, err)
 	}
 
 	return session, nil
@@ -302,19 +313,20 @@ func openSession(ctx context.Context, transport mcp.Transport) (*mcp.ClientSessi
 // fetchSpec fetches the configured tool's spec. The Describer contract carries
 // no context, so the fetch runs under its own bounded one.
 func (m *MCPClient) fetchSpec() (runner.ToolSpec, error) {
+	// Describe has no Validate of its own. The config checks refuse a
+	// server_url the SDK would print whole, and a block with neither server_url
+	// nor command, which connect would slice past.
+	if err := m.validateConfig(); err != nil {
+		return runner.ToolSpec{}, err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), describeTimeout)
 	defer cancel()
 
 	spec, err := m.listSpec(ctx)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		// The limit is this runner's own, so only it can name the ending. It stays
-		// transient because a fetch under a fresh limit can pass.
-		return runner.ToolSpec{}, &runner.Error{
-			Class:   runner.ClassTransient,
-			Code:    MCPClientName + ".timeout",
-			Message: "call " + MCPClientName + " timed out",
-			Cause:   err,
-		}
+		// The limit is this runner's own, so only it can name the ending.
+		return runner.ToolSpec{}, fmt.Errorf("%w: %w", errDescribeTimeout, err)
 	}
 
 	return spec, err
@@ -331,7 +343,7 @@ func (m *MCPClient) listSpec(ctx context.Context) (runner.ToolSpec, error) {
 
 	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
-			return runner.ToolSpec{}, classifyMCPError(ctx, err)
+			return runner.ToolSpec{}, m.classifyMCPError(ctx, err)
 		}
 
 		if tool.Name == m.tool {
@@ -343,8 +355,10 @@ func (m *MCPClient) listSpec(ctx context.Context) (runner.ToolSpec, error) {
 		}
 	}
 
-	return runner.ToolSpec{}, permanentError(MCPClientName+".unknown_tool",
-		"server does not list tool %q", m.tool)
+	return runner.ToolSpec{}, &runner.Error{
+		Class: runner.ClassPermanent, Code: MCPClientName + ".unknown_tool",
+		Message: fmt.Sprintf("server does not list tool %q", m.tool),
+	}
 }
 
 // schemaMap normalizes a tool's input schema. The SDK documents the
@@ -392,12 +406,16 @@ func joinMCPText(blocks []mcp.Content) string {
 	return strings.Join(texts, "\n")
 }
 
-// classifyMCPError maps a protocol-level failure. A dial the egress guard
-// refused is permanent and checked first. Wire errors came from the
-// server, so retrying only helps when the message signals throttling;
-// -32602 is the spec's invalid-params code. Everything else is transport,
-// classified by the shared network/timeout rules.
-func classifyMCPError(ctx context.Context, err error) error {
+// classifyMCPError maps a protocol-level failure. A call its caller ended comes
+// back unclassified with the context's error. A dial the egress guard refused
+// is permanent. Wire errors came from the server, so retrying only helps when
+// the server's own message signals throttling; -32602 is the spec's
+// invalid-params code. Everything else is transport.
+func (m *MCPClient) classifyMCPError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("call %s: %w", MCPClientName, ctx.Err())
+	}
+
 	// The guard's refused dial rides under the SDK's "rejected by
 	// transport" wire error (-32005), so the blocked-dial check has to run
 	// before the wire split or it would classify as a retryable transport
@@ -407,15 +425,20 @@ func classifyMCPError(ctx context.Context, err error) error {
 	}
 
 	wireErr, isWire := errors.AsType[*jsonrpc.Error](err)
-	if !isWire {
-		if looksRateLimited(err.Error()) {
-			return &runner.Error{
-				Class: runner.ClassRateLimited, Code: MCPClientName + codeSuffixRateLimited,
-				Message: err.Error(), Cause: err,
-			}
+	clientSide := isWire && (wireErr.Code == mcpCodeRejected || wireErr.Code == mcpCodeClientClosing || wireErr.Code == mcpCodeUnknown)
+
+	if !isWire || clientSide {
+		// Only the HTTP transport can flatten the server address or a session
+		// ID into SDK text, such as a failed standalone stream, so a stdio
+		// client keeps its own text, such as why its command did not start.
+		if _, hasURL := errors.AsType[*url.Error](err); hasURL || m.serverURL == "" {
+			return classifyAPITransport(ctx, MCPClientName, err)
 		}
 
-		return classifyAPITransport(ctx, MCPClientName, err)
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: MCPClientName + ".network",
+			Message: "call " + MCPClientName + ": the connection to the server failed", Cause: err,
+		}
 	}
 
 	switch {
@@ -424,8 +447,6 @@ func classifyMCPError(ctx context.Context, err error) error {
 			Class: runner.ClassPermanent, Code: MCPClientName + ".invalid_params",
 			Message: wireErr.Message, Cause: err,
 		}
-	case wireErr.Code >= mcpTransportCodeMin && wireErr.Code <= mcpTransportCodeMax:
-		return classifyAPITransport(ctx, MCPClientName, err)
 	case looksRateLimited(wireErr.Message):
 		return &runner.Error{
 			Class: runner.ClassRateLimited, Code: MCPClientName + codeSuffixRateLimited,
@@ -447,7 +468,10 @@ func classifyMCPToolError(message string) error {
 		return &runner.Error{Class: runner.ClassRateLimited, Code: MCPClientName + codeSuffixRateLimited, Message: message}
 	}
 
-	return permanentError(MCPClientName+".tool_error", "%s", message)
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: MCPClientName + ".tool_error",
+		Message: message,
+	}
 }
 
 // looksRateLimited spots throttling language in a remote error message. MCP

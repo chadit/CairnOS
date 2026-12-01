@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -17,7 +18,8 @@ import (
 // Actor fallbacks when no authenticated subject is available: a request that
 // carried no bearer token is recorded as "local".
 const (
-	actorLocal = "local"
+	actorLocal              = "local"
+	msgWorkflowNameRequired = "workflow_name is required"
 )
 
 // governanceService implements cairnos.v1.GovernanceService over the pause,
@@ -45,7 +47,7 @@ type governanceService struct {
 func (s *governanceService) GetWorkflowBudgetState(ctx context.Context, req *cairnosv1.GetWorkflowBudgetStateRequest) (*cairnosv1.GetWorkflowBudgetStateResponse, error) {
 	name := req.GetWorkflowName()
 	if name == "" {
-		return nil, errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, "workflow_name is required"))
+		return nil, errorStatus(codes.InvalidArgument, &cairnerr.Error{Code: CodeInvalidArgument, Message: msgWorkflowNameRequired})
 	}
 
 	_, paused, err := s.pauses.GetWorkflowPause(ctx, name)
@@ -91,7 +93,7 @@ func (s *governanceService) GetWorkflowBudgetState(ctx context.Context, req *cai
 func (s *governanceService) PauseWorkflow(ctx context.Context, req *cairnosv1.PauseWorkflowRequest) (*cairnosv1.PauseWorkflowResponse, error) {
 	name := req.GetWorkflowName()
 	if name == "" {
-		return nil, errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, "workflow_name is required"))
+		return nil, errorStatus(codes.InvalidArgument, &cairnerr.Error{Code: CodeInvalidArgument, Message: msgWorkflowNameRequired})
 	}
 
 	actor := actorFromContext(ctx, s.authenticator)
@@ -111,7 +113,7 @@ func (s *governanceService) PauseWorkflow(ctx context.Context, req *cairnosv1.Pa
 func (s *governanceService) ResumeWorkflow(ctx context.Context, req *cairnosv1.ResumeWorkflowRequest) (*cairnosv1.ResumeWorkflowResponse, error) {
 	name := req.GetWorkflowName()
 	if name == "" {
-		return nil, errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, "workflow_name is required"))
+		return nil, errorStatus(codes.InvalidArgument, &cairnerr.Error{Code: CodeInvalidArgument, Message: msgWorkflowNameRequired})
 	}
 
 	actor := actorFromContext(ctx, s.authenticator)
@@ -132,12 +134,12 @@ func (s *governanceService) ResumeWorkflow(ctx context.Context, req *cairnosv1.R
 func (s *governanceService) TerminateRun(ctx context.Context, req *cairnosv1.TerminateRunRequest) (*cairnosv1.TerminateRunResponse, error) {
 	runID := req.GetRunId()
 	if runID == "" {
-		return nil, errorStatus(codes.InvalidArgument, cairnerr.New(codeInvalidArgument, "run_id is required"))
+		return nil, errorStatus(codes.InvalidArgument, &cairnerr.Error{Code: CodeInvalidArgument, Message: "run_id is required"})
 	}
 
 	if !s.manager.Cancel(ctx, runID) {
 		return nil, errorStatus(codes.FailedPrecondition,
-			cairnerr.Newf(codeRunNotManaged, "run %s is not active on this server; terminate it where it was started", runID))
+			&cairnerr.Error{Code: CodeRunNotManaged, Message: fmt.Sprintf("run %s is not active on this server; terminate it where it was started", runID)})
 	}
 
 	s.audit(ctx, &store.AuditEntry{Actor: actorFromContext(ctx, s.authenticator), Action: store.AuditActionTerminate, Target: runID})

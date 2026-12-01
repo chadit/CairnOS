@@ -3,10 +3,12 @@ package builtins
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +46,11 @@ const (
 const (
 	codeEmailAddress = EmailName + ".address"
 	codeEmailSend    = EmailName + ".send"
+
+	// smtpTransientMin and smtpPermanentMin bound the 4yz replies, which SMTP
+	// (RFC 5321) defines as a refusal a later attempt may clear.
+	smtpTransientMin = 400
+	smtpPermanentMin = 500
 )
 
 // crlf is the line terminator RFC 5322 message headers require.
@@ -101,9 +108,9 @@ func NewEmail(cfg map[string]any, lookup environ.Lookup) (*Email, error) {
 
 // EmailFactory adapts NewEmail to the registry contract.
 func EmailFactory(lookup environ.Lookup) runner.Factory {
-	return func(cfg map[string]any) (runner.Runner, error) {
+	return asFactory(func(cfg map[string]any) (*Email, error) {
 		return NewEmail(cfg, lookup)
-	}
+	})
 }
 
 // Name implements runner.Runner.
@@ -115,8 +122,10 @@ func (*Email) Name() string {
 // params must carry string to and body values (subject optional).
 func (e *Email) Validate(task *runner.Task) error {
 	if e.host == "" || e.from == "" {
-		return permanentError(EmailName+".not_configured",
-			"runner config must set host and from")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: EmailName + ".not_configured",
+			Message: "runner config must set host and from",
+		}
 	}
 
 	if err := requireStringParam(task, paramTo, EmailName); err != nil {
@@ -143,8 +152,10 @@ func (e *Email) Execute(ctx context.Context, task *runner.Task) (runner.Result, 
 	// Line breaks in header values would let a workflow param smuggle extra
 	// headers (Bcc, a second To) into the message.
 	if strings.ContainsAny(recipient+subject, crlf) {
-		return runner.Result{}, permanentError(EmailName+".bad_params",
-			"to and subject must not contain line breaks")
+		return runner.Result{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: EmailName + ".bad_params",
+			Message: "to and subject must not contain line breaks",
+		}
 	}
 
 	start := time.Now()
@@ -168,16 +179,32 @@ func (e *Email) send(ctx context.Context, recipient, subject, body string) error
 
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(e.host, e.port))
 	if err != nil {
+		// A dial the caller's cancel or deadline cut short says nothing about
+		// the server, so it comes back unclassified.
+		if ctx.Err() != nil {
+			return fmt.Errorf("dial %s: %w", e.host, ctx.Err())
+		}
+
 		return &runner.Error{
 			Class: runner.ClassTransient, Code: EmailName + ".dial",
 			Message: "dial " + e.host + ": " + err.Error(), Cause: err,
 		}
 	}
 
+	// net/smtp takes no context, so closing the connection when the caller's
+	// context ends is what unblocks a stalled exchange. Stopping the watch when
+	// the conversation ends keeps a later cancel away from it.
+	stopWatching := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopWatching()
+
 	client, err := smtp.NewClient(conn, e.host)
 	if err != nil {
 		// Closing the raw conn directly: the client never took ownership.
 		_ = conn.Close()
+
+		if ctx.Err() != nil {
+			return fmt.Errorf("smtp greeting: %w", ctx.Err())
+		}
 
 		return &runner.Error{
 			Class: runner.ClassTransient, Code: EmailName + ".greeting",
@@ -190,10 +217,18 @@ func (e *Email) send(ctx context.Context, recipient, subject, body string) error
 	defer func() { _ = client.Close() }()
 
 	if err := e.handshake(client); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("smtp handshake: %w", ctx.Err())
+		}
+
 		return err
 	}
 
 	if err := submitMessage(client, mailMessage{from: e.from, to: recipient, subject: subject, body: body}); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("submit message: %w", ctx.Err())
+		}
+
 		return err
 	}
 
@@ -245,28 +280,46 @@ type mailMessage struct {
 	body    string
 }
 
-// submitMessage runs the MAIL/RCPT/DATA sequence. Addressing rejections are
-// permanent; an interrupted DATA exchange is transient because the
-// connection, not the message, failed.
+// submitMessage runs the MAIL/RCPT/DATA sequence. A refusing reply at any
+// step is transient when it is a 4yz, since the server asks for a later try,
+// and permanent otherwise. A step that fails with no reply, such as a dropped
+// connection or an interrupted body, is transient, because the connection,
+// not the message, failed.
 func submitMessage(client *smtp.Client, msg mailMessage) error {
 	if err := client.Mail(msg.from); err != nil {
+		if class, replied := smtpReplyClass(err); replied {
+			return &runner.Error{
+				Class: class, Code: codeEmailAddress,
+				Message: "sender rejected: " + err.Error(), Cause: err,
+			}
+		}
+
 		return &runner.Error{
-			Class: runner.ClassPermanent, Code: codeEmailAddress,
-			Message: "sender rejected: " + err.Error(), Cause: err,
+			Class: runner.ClassTransient, Code: codeEmailSend,
+			Message: "send MAIL command: " + err.Error(), Cause: err,
 		}
 	}
 
 	if err := client.Rcpt(msg.to); err != nil {
+		if class, replied := smtpReplyClass(err); replied {
+			return &runner.Error{
+				Class: class, Code: codeEmailAddress,
+				Message: "recipient rejected: " + err.Error(), Cause: err,
+			}
+		}
+
 		return &runner.Error{
-			Class: runner.ClassPermanent, Code: codeEmailAddress,
-			Message: "recipient rejected: " + err.Error(), Cause: err,
+			Class: runner.ClassTransient, Code: codeEmailSend,
+			Message: "send RCPT command: " + err.Error(), Cause: err,
 		}
 	}
 
 	writer, err := client.Data()
 	if err != nil {
+		class, _ := smtpReplyClass(err)
+
 		return &runner.Error{
-			Class: runner.ClassTransient, Code: codeEmailSend,
+			Class: class, Code: codeEmailSend,
 			Message: "open data: " + err.Error(), Cause: err,
 		}
 	}
@@ -281,13 +334,31 @@ func submitMessage(client *smtp.Client, msg mailMessage) error {
 	}
 
 	if err := writer.Close(); err != nil {
+		class, _ := smtpReplyClass(err)
+
 		return &runner.Error{
-			Class: runner.ClassTransient, Code: codeEmailSend,
+			Class: class, Code: codeEmailSend,
 			Message: "finish message: " + err.Error(), Cause: err,
 		}
 	}
 
 	return nil
+}
+
+// smtpReplyClass reports whether err carries an SMTP reply, and the class the
+// failure calls for: transient for a 4yz reply or for no reply at all, which
+// means the connection failed, and permanent for any other reply.
+func smtpReplyClass(err error) (runner.ErrorClass, bool) {
+	reply, replied := errors.AsType[*textproto.Error](err)
+	if !replied {
+		return runner.ClassTransient, false
+	}
+
+	if reply.Code >= smtpTransientMin && reply.Code < smtpPermanentMin {
+		return runner.ClassTransient, true
+	}
+
+	return runner.ClassPermanent, true
 }
 
 // compose assembles a minimal RFC 5322 message.

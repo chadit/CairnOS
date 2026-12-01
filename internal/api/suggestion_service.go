@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"google.golang.org/grpc/codes"
 
@@ -28,7 +29,7 @@ func (s *suggestionService) ListSuggestions(ctx context.Context, req *cairnosv1.
 	status, valid := suggestionStatusFromWire(req.GetStatus())
 	if !valid {
 		return nil, errorStatus(codes.InvalidArgument,
-			cairnerr.Newf(codeInvalidArgument, "status %q is not one of open, approved, rejected, applied", req.GetStatus()))
+			&cairnerr.Error{Code: CodeInvalidArgument, Message: fmt.Sprintf("status %q is not one of open, approved, rejected, applied", req.GetStatus())})
 	}
 
 	limit := int(req.GetLimit())
@@ -78,7 +79,7 @@ func (s *suggestionService) RejectSuggestion(ctx context.Context, req *cairnosv1
 func (s *suggestionService) review(ctx context.Context, id string, status store.SuggestionStatus) (*store.Suggestion, error) {
 	if id == "" {
 		return nil, errorStatus(codes.InvalidArgument,
-			cairnerr.New(codeInvalidArgument, "id is required"))
+			&cairnerr.Error{Code: CodeInvalidArgument, Message: "id is required"})
 	}
 
 	if err := s.store.UpdateSuggestionStatus(ctx, id, status); err != nil {
@@ -109,7 +110,7 @@ func suggestionStatusFromWire(raw string) (store.SuggestionStatus, bool) {
 // suggestionStatus classifies a suggestion store failure.
 func suggestionStatus(err error) error {
 	if errors.Is(err, store.ErrSuggestionNotFound) {
-		return errorStatus(codes.NotFound, cairnerr.New(codeSuggestionNotFound, err.Error()))
+		return errorStatus(codes.NotFound, &cairnerr.Error{Code: codeSuggestionNotFound, Message: err.Error()})
 	}
 
 	return CanonicalStatus(err)

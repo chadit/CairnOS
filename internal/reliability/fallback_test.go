@@ -88,6 +88,52 @@ func TestFallbackJoinsErrorsAndPreservesClass(t *testing.T) {
 	}
 }
 
+// errProviderA and errProviderB are what each provider in the failure-text
+// cases fails with. Each names its provider, as the engine's errors do.
+var (
+	errProviderA = errors.New(`runner "a": down`)
+	errProviderB = errors.New(`runner "b": down`)
+)
+
+// TestFallbackFailureNamesEachProviderOnce covers the error Fallback returns
+// when every provider fails. A one-provider chain returns that provider's own
+// error with no fallback framing. A longer chain joins every provider's error
+// under one framing line and adds no label, because each error already names
+// its provider.
+func TestFallbackFailureNamesEachProviderOnce(t *testing.T) {
+	t.Parallel()
+
+	failures := map[string]error{"a": errProviderA, "b": errProviderB}
+
+	cases := []struct {
+		name      string
+		want      string
+		providers []string
+	}{
+		{name: "one provider", providers: []string{"a"}, want: `runner "a": down`},
+		{name: "two providers", providers: []string{"a", "b"}, want: "all fallback providers failed: runner \"a\": down\nrunner \"b\": down"},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := reliability.Fallback(t.Context(), tt.providers,
+				func(_ context.Context, provider string) (runner.Result, error) {
+					return runner.Result{}, failures[provider]
+				})
+			if !errors.Is(err, errProviderA) {
+				t.Fatalf("errors.Is(%v, errProviderA) = false, want the first provider's error kept", err)
+			}
+
+			// The record text is the behavior here, which errors.Is cannot answer.
+			if text := err.Error(); text != tt.want {
+				t.Fatalf("error = %q, want %q", text, tt.want)
+			}
+		})
+	}
+}
+
 func TestFallbackEmptyChainIsWiringError(t *testing.T) {
 	t.Parallel()
 

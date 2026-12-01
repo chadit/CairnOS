@@ -73,7 +73,10 @@ func (*Webhook) Name() string {
 // URL must come from either params or config.
 func (w *Webhook) Validate(task *runner.Task) error {
 	if _, exists := task.Params[paramBody]; !exists {
-		return permanentError(WebhookName+".missing_body", "params must include body")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: WebhookName + ".missing_body",
+			Message: "params must include body",
+		}
 	}
 
 	if err := optionalStringParam(task, paramURL, WebhookName); err != nil {
@@ -82,8 +85,10 @@ func (w *Webhook) Validate(task *runner.Task) error {
 
 	target, _ := task.Params[paramURL].(string)
 	if target == "" && w.url == "" {
-		return permanentError(WebhookName+".missing_url",
-			"set url in params or in the runner config")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: WebhookName + ".missing_url",
+			Message: "set url in params or in the runner config",
+		}
 	}
 
 	return nil
@@ -136,7 +141,7 @@ func (w *Webhook) Execute(ctx context.Context, task *runner.Task) (runner.Result
 	// bounded so a misbehaving endpoint cannot balloon run storage.
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxCapturedOutput))
 	if err != nil {
-		return runner.Result{}, classifyBodyRead(ctx, WebhookName, err)
+		return runner.Result{}, classifyBodyRead(ctx, WebhookName, bodyResponse, err)
 	}
 
 	if err := classifyStatus(response); err != nil {

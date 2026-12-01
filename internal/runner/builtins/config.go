@@ -114,7 +114,10 @@ const refOpen = "${{"
 func requireStringParam(task *runner.Task, key, codePrefix string) error {
 	raw, exists := task.Params[key]
 	if !exists {
-		return permanentError(codePrefix+".missing_"+key, "params must include %s", key)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codePrefix + ".missing_" + key,
+			Message: "params must include " + key,
+		}
 	}
 
 	if _, isString := raw.(string); !isString {

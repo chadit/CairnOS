@@ -68,7 +68,10 @@ func (*DelegateTool) Validate(task *runner.Task) error {
 
 	goal, _ := task.Params[argGoal].(string)
 	if goal == "" {
-		return fmt.Errorf("validate delegate call: %w", runner.NewError(runner.ClassPermanent, DelegateToolName+".missing_goal", "delegate requires a non-empty goal"))
+		return fmt.Errorf("validate delegate call: %w", &runner.Error{
+			Class: runner.ClassPermanent, Code: DelegateToolName + ".missing_goal",
+			Message: "delegate requires a non-empty goal",
+		})
 	}
 
 	return nil
@@ -83,8 +86,10 @@ func (*DelegateTool) Execute(ctx context.Context, _ *runner.Task) (runner.Result
 		return runner.Result{}, fmt.Errorf("execute delegate: %w", err)
 	}
 
-	return runner.Result{}, fmt.Errorf("execute delegate: %w", runner.NewError(runner.ClassPermanent, CodeDelegateBypassed,
-		"delegate must go through the agent loop's interception; direct execution is refused"))
+	return runner.Result{}, fmt.Errorf("execute delegate: %w", &runner.Error{
+		Class: runner.ClassPermanent, Code: CodeDelegateBypassed,
+		Message: "delegate must go through the agent loop's interception; direct execution is refused",
+	})
 }
 
 // Describe implements runner.Describer. The description tells the driver the

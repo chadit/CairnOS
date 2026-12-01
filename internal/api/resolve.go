@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -49,7 +50,7 @@ func (r *WorkflowResolver) ResolvePath(name string) (string, *workflow.Workflow,
 	entries, err := os.ReadDir(r.dir)
 	if err != nil {
 		return "", nil, errorStatus(codes.NotFound,
-			cairnerr.Newf(codeWorkflowNotFound, "no workflow named %q: workflows directory unreadable: %v", name, err))
+			&cairnerr.Error{Code: codeWorkflowNotFound, Message: fmt.Sprintf("no workflow named %q: workflows directory unreadable: %v", name, err)})
 	}
 
 	for _, entry := range entries {
@@ -72,5 +73,5 @@ func (r *WorkflowResolver) ResolvePath(name string) (string, *workflow.Workflow,
 	}
 
 	return "", nil, errorStatus(codes.NotFound,
-		cairnerr.Newf(codeWorkflowNotFound, "no workflow named %q in %s", name, r.dir))
+		&cairnerr.Error{Code: codeWorkflowNotFound, Message: fmt.Sprintf("no workflow named %q in %s", name, r.dir)})
 }

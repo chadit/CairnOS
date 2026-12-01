@@ -22,7 +22,7 @@ type vaultService struct {
 func (s *vaultService) PutDocument(ctx context.Context, req *cairnosv1.PutDocumentRequest) (*cairnosv1.PutDocumentResponse, error) {
 	if req.GetDocument() == nil {
 		return nil, errorStatus(codes.InvalidArgument,
-			cairnerr.New(codeInvalidArgument, "document is required"))
+			&cairnerr.Error{Code: CodeInvalidArgument, Message: "document is required"})
 	}
 
 	id, err := s.store.Put(ctx, vaultDocumentFromProto(req.GetDocument()))
@@ -79,7 +79,7 @@ func (s *vaultService) QueryVault(ctx context.Context, req *cairnosv1.QueryVault
 // vaultStatus classifies a vault store failure.
 func vaultStatus(err error) error {
 	if errors.Is(err, vault.ErrDocumentNotFound) {
-		return errorStatus(codes.NotFound, cairnerr.New(codeDocumentNotFound, err.Error()))
+		return errorStatus(codes.NotFound, &cairnerr.Error{Code: codeDocumentNotFound, Message: err.Error()})
 	}
 
 	return CanonicalStatus(err)

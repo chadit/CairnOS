@@ -49,11 +49,6 @@ type Error struct {
 	RetryAfter time.Duration // optional hint when Class is ClassRateLimited
 }
 
-// NewError builds a classified runner error.
-func NewError(class ErrorClass, code, message string) *Error {
-	return &Error{Class: class, Code: code, Message: message}
-}
-
 // IsReauth reports whether err is, or wraps, a runner error that needs re-auth,
 // so the scheduler worker can hold the job instead of dead-lettering it.
 func IsReauth(err error) bool {

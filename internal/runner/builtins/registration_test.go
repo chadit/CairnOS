@@ -1,6 +1,7 @@
 package builtins_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -113,5 +114,54 @@ func TestExecBuildsFromItsConfigBlock(t *testing.T) {
 	task := execTask(map[string]any{cmdKey: binTrue})
 	if err := instance.Validate(task); err != nil {
 		t.Fatalf("configured runner refused its allowed action: %v", err)
+	}
+}
+
+// TestFactoriesReturnNilRunnerOnAFailedBuild covers each factory whose
+// constructor can fail, with a config that constructor rejects. The registry
+// gets the config error and a runner.Runner that is nil, not a non-nil
+// interface around a nil pointer that would pass a nil check and panic on
+// first use.
+func TestFactoriesReturnNilRunnerOnAFailedBuild(t *testing.T) {
+	t.Parallel()
+
+	// notAString is a value of the wrong type for a string key, which each
+	// constructor's config decoding rejects.
+	const notAString = int64(1)
+
+	cases := []struct {
+		factory runner.Factory
+		cfg     map[string]any
+		name    string
+	}{
+		{name: builtins.EmailName, factory: builtins.EmailFactory(environ.Map(nil)), cfg: map[string]any{hostKey: notAString}},
+		{name: builtins.GitHubName, factory: builtins.GitHubFactory(environ.Map(nil)), cfg: map[string]any{baseURLKey: notAString}},
+		{name: builtins.HTTPName, factory: builtins.HTTPFactoryWithCredentials(nil), cfg: map[string]any{baseURLKey: notAString}},
+		{name: builtins.UsageName, factory: builtins.UsageFactory(builtins.UsageOptions{}), cfg: map[string]any{usageTimeoutKey: notAnInteger}},
+		{
+			name:    builtins.OpenAIName,
+			factory: builtins.OpenAIFactoryFor(builtins.OpenAIName, environ.Map(nil), nil),
+			cfg:     map[string]any{modelKey: notAString},
+		},
+		{
+			name:    builtins.AnthropicName,
+			factory: builtins.AnthropicFactoryFor(builtins.AnthropicName, environ.Map(nil), nil),
+			cfg:     map[string]any{modelKey: notAString},
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			built, err := tt.factory(tt.cfg)
+			if !errors.Is(err, builtins.ErrConfigValue) {
+				t.Fatalf("error = %v, want ErrConfigValue", err)
+			}
+
+			if built != nil {
+				t.Fatalf("runner = %#v, want nil beside the build error", built)
+			}
+		})
 	}
 }

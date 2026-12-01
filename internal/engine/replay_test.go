@@ -231,7 +231,10 @@ func (g *gateFn) run(_ context.Context, task *runner.Task) (any, error) {
 	g.calls++
 
 	if !g.opened {
-		return nil, runner.NewError(runner.ClassPermanent, "gate.closed", "gate is closed")
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: "gate.closed",
+			Message: "gate is closed",
+		}
 	}
 
 	return task.Params["value"], nil

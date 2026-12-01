@@ -157,7 +157,7 @@ func TestStreamMidTurnErrorPayload(t *testing.T) {
 		sessionID:   defaultSessionID,
 		personality: personalityAssistant,
 		events:      []chat.Event{chunkEvent("partial ")},
-		sendErr:     cairnerr.New(chat.CodeDriverFailed, "chat driver failed"),
+		sendErr:     &cairnerr.Error{Code: chat.CodeDriverFailed, Message: driverFailedMessage},
 	}
 	fix := startFixture(t, fixtureOptions{agent: agent})
 

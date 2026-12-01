@@ -398,9 +398,11 @@ func (u *Usage) readReportFile(ctx context.Context) ([]byte, error) {
 }
 
 // readRemoteReport cats the file over ssh. A missing file surfaces as cat's own
-// "No such file or directory" in the message.
+// "No such file or directory" in the message. Only the block's timeout ends
+// runCtx with errConfigTimeout as its cause, so that limit stays a transient
+// failure while a caller's cancel or deadline comes back unclassified.
 func (u *Usage) readRemoteReport(ctx context.Context) ([]byte, error) {
-	runCtx, cancel := context.WithTimeout(ctx, u.timeout)
+	runCtx, cancel := context.WithTimeoutCause(ctx, u.timeout, errConfigTimeout)
 	defer cancel()
 
 	path, argv, err := u.sshCommand(u.script.host, "exec cat -- "+remoteWord(u.script.output))
@@ -409,6 +411,10 @@ func (u *Usage) readRemoteReport(ctx context.Context) ([]byte, error) {
 	}
 
 	text, err := runUsageCommand(runCtx, path, argv)
+	if err != nil && runCtx.Err() != nil && !errors.Is(context.Cause(runCtx), errConfigTimeout) {
+		return nil, fmt.Errorf("read usage report on %s: %w", u.script.where(), runCtx.Err())
+	}
+
 	if err != nil {
 		return nil, &runner.Error{
 			Class: runner.ClassTransient, Code: codeUsageUnavailable,
@@ -548,8 +554,10 @@ func narrowReportLogins(logins []UsageLogin, task *runner.Task) ([]UsageLogin, e
 	for _, item := range items {
 		name, _ := item.(string)
 		if !slices.ContainsFunc(logins, func(login UsageLogin) bool { return login.Launcher == name }) {
-			return nil, permanentError(codeUsageUnknownLauncher,
-				"launcher %s is not in the usage report", name)
+			return nil, &runner.Error{
+				Class: runner.ClassPermanent, Code: codeUsageUnknownLauncher,
+				Message: fmt.Sprintf("launcher %s is not in the usage report", name),
+			}
 		}
 	}
 

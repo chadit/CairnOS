@@ -245,7 +245,10 @@ func (p *Plugin) Execute(ctx context.Context, task *runner.Task) (runner.Result,
 func (p *Plugin) ExecuteStream(ctx context.Context, task *runner.Task, out chan<- runner.Chunk) (runner.Result, error) {
 	protoTask, err := taskToProto(task)
 	if err != nil {
-		return runner.Result{}, p.encodeError(err)
+		return runner.Result{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: p.code("encode_task"),
+			Message: "encode task: " + err.Error(), Cause: err,
+		}
 	}
 
 	stream, err := p.client.Execute(ctx, &pluginv1.ExecuteRequest{Task: protoTask})
@@ -290,7 +293,10 @@ func (p *Plugin) SocketDir() string {
 func (p *Plugin) Validate(task *runner.Task) error {
 	protoTask, err := taskToProto(task)
 	if err != nil {
-		return p.encodeError(err)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: p.code("encode_task"),
+			Message: "encode task: " + err.Error(), Cause: err,
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), validateTimeout)
@@ -374,17 +380,6 @@ func (p *Plugin) connect(ctx context.Context, socketPath string) error {
 	}
 
 	return nil
-}
-
-// encodeError classifies a host-side task encode failure as permanent: the
-// same params will fail the same way on every retry.
-func (p *Plugin) encodeError(cause error) *runner.Error {
-	return &runner.Error{
-		Class:   runner.ClassPermanent,
-		Code:    p.code("encode_task"),
-		Message: "encode task: " + cause.Error(),
-		Cause:   cause,
-	}
 }
 
 // recvResult carries one stream.Recv outcome from the receive goroutine back

@@ -112,7 +112,7 @@ func NewHTTPWithCredentials(cfg map[string]any, client *http.Client, lookup Toke
 // egress IP guard for operators that call internal endpoints on purpose. A nil
 // lookup makes a credential key fail the build.
 func HTTPFactoryWithCredentials(lookup TokenLookup) runner.Factory {
-	return func(cfg map[string]any) (runner.Runner, error) {
+	return asFactory(func(cfg map[string]any) (*HTTP, error) {
 		timeout, has, err := configInt(cfg, cfgKeyTimeout)
 		if err != nil {
 			return nil, fmt.Errorf(configFailureFormat, HTTPName, err)
@@ -129,7 +129,7 @@ func HTTPFactoryWithCredentials(lookup TokenLookup) runner.Factory {
 		}
 
 		return NewHTTPWithCredentials(cfg, safeHTTPClient(HTTPName, clientTimeout, allowPrivate), lookup)
-	}
+	})
 }
 
 // Name implements runner.Runner.
@@ -206,7 +206,7 @@ func (h *HTTP) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxCapturedOutput))
 	if err != nil {
-		return runner.Result{}, classifyBodyRead(ctx, HTTPName, err)
+		return runner.Result{}, classifyBodyRead(ctx, HTTPName, bodyResponse, err)
 	}
 
 	if err := classifyAPIStatusOnly(response); err != nil {
@@ -242,8 +242,10 @@ func (h *HTTP) validateTarget(task *runner.Task) error {
 		return nil
 	}
 
-	return permanentError(HTTPName+".missing_url",
-		"set url in params, or path with base_url in config")
+	return &runner.Error{
+		Class: runner.ClassPermanent, Code: HTTPName + ".missing_url",
+		Message: "set url in params, or path with base_url in config",
+	}
 }
 
 // buildRequest assembles one request: method, target URL, query, and headers,
@@ -297,15 +299,20 @@ func (h *HTTP) buildRequest(ctx context.Context, task *runner.Task) (*http.Reque
 
 // applyCredential sets the bound credential's bearer token as the Authorization
 // header, after config defaults and per-call headers so an explicit
-// Authorization from either wins. A mint failure is transient: token endpoints
-// are usually briefly unavailable and the engine retries. The error names the
-// credential and status only, never the token or the secret that minted it.
+// Authorization from either wins. A mint the caller's context ended comes back
+// unclassified; any other mint failure is transient, since token endpoints are
+// usually briefly unavailable. The error never names the token or its secret.
 func (h *HTTP) applyCredential(ctx context.Context, request *http.Request) error {
 	if h.credential == "" {
 		return nil
 	}
 
-	if err := setBearerIfAbsent(ctx, request, h.lookup, h.credential); err != nil {
+	err := setBearerIfAbsent(ctx, request, h.lookup, h.credential)
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("attach credential token: %w", ctx.Err())
+	}
+
+	if err != nil {
 		return &runner.Error{
 			Class: runner.ClassTransient, Code: HTTPName + ".credential",
 			Message: "attach credential token: " + err.Error(), Cause: err,
@@ -436,8 +443,10 @@ func applyHeaders(request *http.Request, value any) error {
 	for key, raw := range headers {
 		text, isString := raw.(string)
 		if !isString {
-			return permanentError(HTTPName+".bad_headers",
-				"header %s must be a string", key)
+			return &runner.Error{
+				Class: runner.ClassPermanent, Code: HTTPName + ".bad_headers",
+				Message: fmt.Sprintf("header %s must be a string", key),
+			}
 		}
 
 		request.Header.Set(key, text)
@@ -464,8 +473,10 @@ func queryValues(value any) (url.Values, error) {
 	for key, raw := range query {
 		text, isString := raw.(string)
 		if !isString {
-			return nil, permanentError(HTTPName+".bad_query",
-				"query %s must be a string", key)
+			return nil, &runner.Error{
+				Class: runner.ClassPermanent, Code: HTTPName + ".bad_query",
+				Message: fmt.Sprintf("query %s must be a string", key),
+			}
 		}
 
 		values.Set(key, text)

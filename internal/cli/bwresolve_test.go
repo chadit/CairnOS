@@ -30,6 +30,10 @@ const renderedEnvFile = "secrets.env"
 // sets that line apart from the log lines around it on stderr.
 const pullLabel = "secrets pull"
 
+// fetchRefusal is the failure the fake installer reports when a test needs the
+// pinned copy to be out of reach.
+const fetchRefusal = "the release could not be fetched"
+
 // reportedError returns the failure a command printed under its own label. The
 // log lines on the same stream can name other errors along the way, so a case
 // about which failure the operator is told reads this line alone.
@@ -466,7 +470,7 @@ func TestSecretsPullReportsTheHostFailureWhenThePinnedCopyCannotBeHad(t *testing
 	stageFakeBWAt(t, binDir, bothFields(), bwFakeSettings{Version: hostNewerVersion, FailStatus: true})
 
 	installer := newFakeInstaller(t)
-	installer.refusal = cairnerr.New(bwinstall.CodeDownload, "the release could not be fetched")
+	installer.refusal = &cairnerr.Error{Code: bwinstall.CodeDownload, Message: fetchRefusal}
 
 	home := pullConfig(t)
 
@@ -491,7 +495,7 @@ func TestSecretsPullReportsAFailedInstallWhenTheHostHasNoCLI(t *testing.T) {
 	t.Parallel()
 
 	installer := newFakeInstaller(t)
-	installer.refusal = cairnerr.New(bwinstall.CodeDownload, "the release could not be fetched")
+	installer.refusal = &cairnerr.Error{Code: bwinstall.CodeDownload, Message: fetchRefusal}
 
 	home := pullConfig(t)
 

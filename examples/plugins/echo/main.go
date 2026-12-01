@@ -61,7 +61,10 @@ func (echoRunner) Name() string {
 // can exercise the Validate translation path end to end.
 func (echoRunner) Validate(task *runner.Task) error {
 	if _, present := task.Params["bad_param"]; present {
-		return failure(runner.ClassPermanent, "bad_param", "params must not include bad_param")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: runnerName + ".bad_param",
+			Message: "params must not include bad_param",
+		}
 	}
 
 	return nil
@@ -158,15 +161,6 @@ func killSelf() error {
 	return nil
 }
 
-// failure builds this plugin's classified error, prefixing the code with the
-// runner name so every code stays in the plugin's own namespace. It returns
-// the concrete type on purpose: a constructor never returns nil, so the
-// typed-nil interface trap cannot apply, and the rate-limit case can set
-// RetryAfter without a type assertion.
-func failure(class runner.ErrorClass, suffix, message string) *runner.Error {
-	return runner.NewError(class, runnerName+"."+suffix, message)
-}
-
 // configuredFailure maps the fail_class param onto a classified error, the
 // same vocabulary the built-in mock runner uses.
 func configuredFailure(task *runner.Task) error {
@@ -177,14 +171,23 @@ func configuredFailure(task *runner.Task) error {
 
 	switch class {
 	case "transient":
-		return failure(runner.ClassTransient, "transient", "configured transient failure")
+		return &runner.Error{
+			Class: runner.ClassTransient, Code: runnerName + ".transient",
+			Message: "configured transient failure",
+		}
 	case "rate_limited":
-		limited := failure(runner.ClassRateLimited, "rate_limited", "configured rate limit")
+		limited := &runner.Error{
+			Class: runner.ClassRateLimited, Code: runnerName + ".rate_limited",
+			Message: "configured rate limit",
+		}
 		limited.RetryAfter = retryAfter(task)
 
 		return limited
 	default:
-		return failure(runner.ClassPermanent, "permanent", "configured failure "+class)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: runnerName + ".permanent",
+			Message: "configured failure " + class,
+		}
 	}
 }
 
