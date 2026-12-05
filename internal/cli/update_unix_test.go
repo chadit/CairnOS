@@ -16,6 +16,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // buildEndBound covers the build's five-second WaitDelay, the longest a build
@@ -90,7 +91,7 @@ func readPIDOnceWritten(t *testing.T, path string, done <-chan error) int {
 	deadline := time.After(buildEndBound)
 
 	for {
-		if raw, err := os.ReadFile(path); err == nil { // #nosec G304 -- the path is under t.TempDir.
+		if raw, err := os.ReadFile(path); err == nil {
 			return parsePID(t, raw)
 		}
 
@@ -162,5 +163,46 @@ func killGroupSurvivors(t *testing.T, group int) {
 
 	if err := syscall.Kill(-group, syscall.SIGKILL); err != nil {
 		t.Logf("kill the surviving group: %v", err)
+	}
+}
+
+// fifoRefusalBound is how long the FIFO pull case waits for the refusal. It
+// comes back in milliseconds, and a blocked open would never come back.
+const fifoRefusalBound = 30 * time.Second
+
+// TestUpdatePullRefusesAFIFOSecretsFile covers a FIFO with no writer where the
+// generated secrets file should be. Hashing it would hang the update, so the
+// pull step fails at once, before it runs the new build.
+func TestUpdatePullRefusesAFIFOSecretsFile(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
+	binary := filepath.Join(t.TempDir(), updateLinkName)
+	writeExecutable(t, binary, "#!/bin/sh\n: > "+ran+"\n")
+
+	if err := syscall.Mkfifo(filepath.Join(home, "secrets.env"), 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	pull := cli.New(&bytes.Buffer{}, &bytes.Buffer{}).DefaultUpdateSteps(&cli.UpdateRun{Home: home}).Pull
+	done := make(chan error, oneShotChanSize)
+
+	go func() {
+		_, err := pull(t.Context(), binary, home)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, rootfile.ErrNotRegular) {
+			t.Fatalf("pull error = %v, want %v", err, rootfile.ErrNotRegular)
+		}
+	case <-time.After(fifoRefusalBound):
+		t.Fatalf("the pull step was still blocked on a FIFO after %s", fifoRefusalBound)
+	}
+
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the stand-in build ran although the secrets file was refused")
 	}
 }

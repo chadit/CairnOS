@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // downloadTimeout bounds one file download. The shipped model is 4.6 GB, which
@@ -137,12 +139,14 @@ func verifyExisting(path, want string) (bool, error) {
 	return strings.EqualFold(got, want), nil
 }
 
-// hashFile returns the lowercase hex SHA-256 of the file at path.
+// hashFile returns the lowercase hex SHA-256 of the file at path. A link is
+// followed wherever it leads, such as to a shared model store, since the pinned
+// digest checks the bytes and the server opens the path by name anyway. A FIFO
+// or a directory there is an error rather than a hang.
 func hashFile(path string) (string, error) {
-	// #nosec G304 -- path is a managed layout location, not user input
-	file, err := os.Open(path)
+	file, err := rootfile.OpenFollowingLinks(path)
 	if err != nil {
-		return "", fmt.Errorf("open %s: %w", path, err)
+		return "", fmt.Errorf("open the cached file: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 
@@ -163,7 +167,6 @@ func download(ctx context.Context, art *Artifact, dest string, opts FetchOptions
 		client = &http.Client{Timeout: downloadTimeout}
 	}
 
-	// #nosec G107 -- the URL comes from the pinned registry, not user input
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, art.URL, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("build request for %s: %w", art.Name, err)

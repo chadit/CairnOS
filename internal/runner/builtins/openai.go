@@ -23,7 +23,7 @@ const OpenAIName = "openai"
 // live in the environment, never the config file.
 //
 // It is exported so the secrets pull warning can name what a runner reads.
-const OpenAIKeyEnv = "CAIRNOS_RUNNER_OPENAI_API_KEY" // #nosec G101 -- environment variable name, not a credential
+const OpenAIKeyEnv = "CAIRNOS_RUNNER_OPENAI_API_KEY"
 
 // defaultOpenAIBaseURL targets the hosted API; base_url in config points the
 // runner at compatible gateways and proxies instead.

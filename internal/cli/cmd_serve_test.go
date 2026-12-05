@@ -234,7 +234,7 @@ func checkMetrics(t *testing.T, client *http.Client, addr string) {
 
 // bridgeTokenEnv is the env key the Telegram bot token rides, mirrored from the
 // wiring's unexported const so the tests can set and clear it.
-const bridgeTokenEnv = "CAIRNOS_BRIDGE_TELEGRAM_TOKEN" // #nosec G101 -- env var name, not a credential
+const bridgeTokenEnv = "CAIRNOS_BRIDGE_TELEGRAM_TOKEN"
 
 // bridgeEnabledWithChatTOML turns the bridge and chat on with one allowlisted
 // user, the wiring the running banner proves. The short poll timeout bounds the

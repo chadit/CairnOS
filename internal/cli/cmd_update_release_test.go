@@ -92,7 +92,7 @@ func TestUpdateInstallsARelease(t *testing.T) {
 		t.Fatalf("step order = %v, want %v", order, want)
 	}
 
-	installed, err := os.ReadFile(target) // #nosec G304 -- a path this test built
+	installed, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read back %s: %v", target, err)
 	}
@@ -132,7 +132,7 @@ func TestUpdateRefusesAMismatchedAsset(t *testing.T) {
 		t.Errorf("steps ran after the digest failed: %v", order)
 	}
 
-	content, err := os.ReadFile(target) // #nosec G304 -- a path this test built
+	content, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read back %s: %v", target, err)
 	}
@@ -169,7 +169,7 @@ func TestUpdateRefusesAReleaseWithoutChecksums(t *testing.T) {
 		t.Errorf("steps ran for a release with no checksums: %v", order)
 	}
 
-	content, err := os.ReadFile(target) // #nosec G304 -- a path this test built
+	content, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read back %s: %v", target, err)
 	}
@@ -713,7 +713,7 @@ func buildStampedBinary(t *testing.T) ([]byte, string) {
 		t.Fatalf("build the staged release asset: %v", err)
 	}
 
-	asset, err := os.ReadFile(out) // #nosec G304 -- a path this test built
+	asset, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatalf("read the staged binary: %v", err)
 	}
@@ -725,7 +725,7 @@ func buildStampedBinary(t *testing.T) ([]byte, string) {
 // system's git config ignored, so cmd/go stamps the commit dir sits on however
 // the host's git is set up.
 func goBuildStamped(ctx context.Context, dir, out string) error {
-	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", out, ".") // #nosec G204 -- fixed argv from this test
+	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", out, ".")
 	build.Dir = dir
 
 	build.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull)

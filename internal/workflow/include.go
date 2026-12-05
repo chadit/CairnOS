@@ -13,10 +13,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // CodeBadInclude marks a stdin_file param that cannot be read into the action:
@@ -35,11 +35,6 @@ const (
 	// runnerExec is the only runner that reads stdin (builtins.ExecName, which
 	// this package cannot import). Any other runner would drop the file's text.
 	runnerExec = "exec"
-
-	// rootEscapeText is the text of the error os.Root returns for a symlink
-	// that leaves the directory. os keeps that sentinel unexported, so the text
-	// is the only handle on it; a stdin_file test pins it.
-	rootEscapeText = "path escapes from parent"
 
 	// maxIncludeBytes caps one included file. A prompt is a few kilobytes; the
 	// cap stops a mistyped path at a log or a dump from riding into every run.
@@ -150,10 +145,10 @@ func checkIncludePath(rel string) string {
 	return ""
 }
 
-// readInclude reads rel through an os.Root on dir, which resolves symlinks and
-// refuses any that lead outside it. O_NONBLOCK lets a FIFO open at once, and
-// checking the open handle rather than the path leaves no window to swap one
-// in. The limited read catches a file that grew after the check.
+// readInclude reads rel confined to dir: rootfile follows a link that stays in
+// dir, refuses one that leads outside it, and checks the open handle, so a
+// FIFO or a directory is refused with no window to swap one in. The limited
+// read catches a file that grew after the check.
 func readInclude(dir, rel string) (string, string) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -162,7 +157,7 @@ func readInclude(dir, rel string) (string, string) {
 
 	defer func() { _ = root.Close() }()
 
-	file, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := rootfile.Open(root, rel)
 	if err != nil {
 		return "", describeIncludeErr(rel, dir, err)
 	}
@@ -197,10 +192,6 @@ func readIncludeText(rel string, file io.Reader) (string, string) {
 }
 
 func checkIncludeInfo(rel string, info fs.FileInfo) string {
-	if !info.Mode().IsRegular() {
-		return strconv.Quote(rel) + " is not a regular file"
-	}
-
 	if info.Size() > maxIncludeBytes {
 		return fmt.Sprintf("%q is %d bytes, over the %d byte limit", rel, info.Size(), maxIncludeBytes)
 	}
@@ -211,14 +202,15 @@ func checkIncludeInfo(rel string, info fs.FileInfo) string {
 // describeIncludeErr names the directory for a missing file, since the
 // operator most often has the path right and the working directory wrong. An
 // escape can only come from a symlink, since checkIncludePath already refused
-// ".." and absolute paths, and os.Root's own wording does not say so.
+// ".." and absolute paths.
 func describeIncludeErr(rel, dir string, err error) string {
-	if errors.Is(err, fs.ErrNotExist) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return strconv.Quote(rel) + " not found in " + dir
-	}
-
-	if pathErr, isPath := errors.AsType[*fs.PathError](err); isPath && pathErr.Err.Error() == rootEscapeText {
+	case errors.Is(err, rootfile.ErrEscapes):
 		return strconv.Quote(rel) + " is a symlink that leaves the workflow directory (absolute symlink targets are refused)"
+	case errors.Is(err, rootfile.ErrNotRegular):
+		return strconv.Quote(rel) + " is not a regular file"
 	}
 
 	return "open " + strconv.Quote(rel) + ": " + err.Error()

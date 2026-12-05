@@ -13,7 +13,15 @@ import (
 func openVault(t *testing.T) *vault.SQLite {
 	t.Helper()
 
-	store, err := vault.OpenSQLite(filepath.Join(t.TempDir(), "vault.db"))
+	return openVaultAt(t, filepath.Join(t.TempDir(), "vault.db"))
+}
+
+// openVaultAt opens the vault database at path and closes it when the case
+// finishes.
+func openVaultAt(t *testing.T, path string) *vault.SQLite {
+	t.Helper()
+
+	store, err := vault.OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("open vault store: %v", err)
 	}

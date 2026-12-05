@@ -17,11 +17,11 @@ import (
 	"github.com/chadit/CairnOS/internal/telemetry"
 )
 
-// bridgeTelegramTokenEnv holds the Telegram bot token. The token is a credential
+// bridgeTelegramAuthEnv holds the Telegram bot token. The token is a credential
 // embedded in every Bot API URL path (/bot<token>/method), so it is read only
 // from the environment at serve wiring, never a config-file key; an unset token
 // treats the bridge as off, the same posture as the Discord webhook secret.
-const bridgeTelegramTokenEnv = "CAIRNOS_BRIDGE_TELEGRAM_TOKEN" // #nosec G101 -- environment variable name, not a credential
+const bridgeTelegramAuthEnv = "CAIRNOS_BRIDGE_TELEGRAM_TOKEN"
 
 // bridgeDeps groups what the bridge builders wire their adapter over, so each
 // helper takes one argument instead of a long parameter list.
@@ -117,9 +117,9 @@ func (a *App) buildTelegramBridge(
 		return nil, ExitOK, true
 	}
 
-	token := a.envLookup().Get(bridgeTelegramTokenEnv)
+	token := a.envLookup().Get(bridgeTelegramAuthEnv)
 	if token == "" {
-		deps.logger.Info("telegram bridge disabled: token env unset", "env", bridgeTelegramTokenEnv)
+		deps.logger.Info("telegram bridge disabled: token env unset", "env", bridgeTelegramAuthEnv)
 
 		return nil, ExitOK, true
 	}

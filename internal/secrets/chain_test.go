@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/redact"
 	"github.com/chadit/CairnOS/internal/secrets"
 )
 
@@ -190,5 +191,40 @@ func TestChainEnvShadowsStore(t *testing.T) {
 
 	if rotatedStore.calls != 0 {
 		t.Errorf("store consulted %d times though env shadowed it, want 0", rotatedStore.calls)
+	}
+}
+
+// fakeResolvedToken stands in for a resolved secret in the Known cases. It is
+// not a credential.
+const fakeResolvedToken = "fake-token-0001"
+
+// TestChainKnowsAValueItResolved proves Get records what it returns, so the run
+// store's writers can redact it.
+func TestChainKnowsAValueItResolved(t *testing.T) {
+	t.Parallel()
+
+	chain := secrets.Chain(secrets.NewEnvWith(environ.Map(map[string]string{secrets.EnvPrefix + "API_TOKEN": fakeResolvedToken})))
+	if _, err := chain.Get(t.Context(), apiTokenName); err != nil {
+		t.Fatalf("resolve the fake token: %v", err)
+	}
+
+	if got, want := chain.Known().Redact("Bearer "+fakeResolvedToken), "Bearer "+redact.Placeholder; got != want {
+		t.Fatalf("Redact = %q, want %q", got, want)
+	}
+}
+
+// TestChainDoesNotKnowAValueItNeverResolved proves a miss records nothing, so a
+// value the process never handed out stays as it is.
+func TestChainDoesNotKnowAValueItNeverResolved(t *testing.T) {
+	t.Parallel()
+
+	chain := secrets.Chain(secrets.NewEnvWith(environ.Map(map[string]string{secrets.EnvPrefix + "API_TOKEN": fakeResolvedToken})))
+	if _, err := chain.Get(t.Context(), "other_name"); err == nil {
+		t.Fatal("Get of an unset name succeeded, want a miss")
+	}
+
+	text := "Bearer " + fakeResolvedToken
+	if got := chain.Known().Redact(text); got != text {
+		t.Fatalf("Redact = %q, want the text unchanged because nothing resolved it", got)
 	}
 }

@@ -87,7 +87,7 @@ func TestExecBuildsFromItsConfigBlock(t *testing.T) {
 
 	registry := runner.NewRegistry()
 
-	if err := registry.Register(builtins.ExecName, builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{})); err != nil {
+	if err := registry.Register(builtins.ExecName, builtins.ExecFactoryWithHostEnv(nil, nil, workflowsTrust(t))); err != nil {
 		t.Fatalf("register %s: %v", builtins.ExecName, err)
 	}
 

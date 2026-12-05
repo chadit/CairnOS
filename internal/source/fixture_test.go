@@ -217,7 +217,7 @@ func writeFixtureFile(t *testing.T, path, content string) {
 func readFixtureFile(t *testing.T, path string) string {
 	t.Helper()
 
-	data, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test itself
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}

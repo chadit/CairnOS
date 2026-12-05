@@ -14,6 +14,7 @@ import (
 	"github.com/chadit/CairnOS/internal/api"
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/config"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // errBuildBroken stands in for a build that fails the same way every time it
@@ -113,7 +114,7 @@ func TestAutoUpdateInstallsTheReleaseAndDrains(t *testing.T) {
 		}
 	}
 
-	installed, err := os.ReadFile(target) // #nosec G304 -- a path this test built
+	installed, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read back %s: %v", target, err)
 	}
@@ -317,7 +318,7 @@ func TestAutoUpdateWillNotRestartOntoTheWrongBuild(t *testing.T) {
 	steps.Build = func(context.Context, string) error {
 		order = append(order, stepBuild)
 
-		return os.WriteFile(executable, stranger, 0o700) // #nosec G306 -- an executable fixture
+		return os.WriteFile(executable, stranger, 0o700)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(executable), 0o750); err != nil {
@@ -577,6 +578,57 @@ func TestAutoUpdateRemembersAFailedRevisionAcrossRestarts(t *testing.T) {
 
 	if builds != 1 {
 		t.Fatalf("builds = %d, want the restarted loop to skip the revision that already failed", builds)
+	}
+}
+
+// TestAutoUpdateIgnoresALinkedAttemptRecord covers the attempt record being
+// replaced by a link out of the home to a file that names the same revision.
+// The record is read confined to the home, so the restarted loop tries the
+// revision again instead of skipping it on the link's word.
+func TestAutoUpdateIgnoresALinkedAttemptRecord(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+
+	work, upstream := stageClonePair(t)
+	commitAndPush(t, upstream, "upstream.txt")
+
+	var builds int
+
+	steps := cli.UpdateSteps{
+		Build: func(context.Context, string) error {
+			builds++
+
+			return errBuildBroken
+		},
+	}
+
+	run := sourceRun(t, work, staleRevision)
+	app := cli.New(&bytes.Buffer{}, &bytes.Buffer{})
+
+	app.NewAutoUpdateLoop(run, api.NewDrain(), steps).Tick(t.Context())
+
+	record := filepath.Join(run.Home, cli.AutoUpdateAttemptName)
+
+	recorded, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("read the attempt record: %v", err)
+	}
+
+	moved := filepath.Join(t.TempDir(), "attempt")
+	if err := os.WriteFile(moved, recorded, 0o600); err != nil {
+		t.Fatalf("copy the attempt record: %v", err)
+	}
+
+	if err := os.Remove(record); err != nil {
+		t.Fatalf("remove the attempt record: %v", err)
+	}
+
+	symlinktest.Link(t, moved, record)
+
+	app.NewAutoUpdateLoop(run, api.NewDrain(), steps).Tick(t.Context())
+
+	if builds != 2 {
+		t.Fatalf("builds = %d, want the restarted loop to try the revision again past a linked record", builds)
 	}
 }
 

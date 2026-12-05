@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/store"
@@ -83,22 +82,20 @@ func (s *Store) GetSuggestion(ctx context.Context, id string) (*store.Suggestion
 // run listing's stable ordering. Every list is scoped to the request workspace
 // first, so a token bound to one tenant never sees another's suggestions.
 func (s *Store) ListSuggestions(ctx context.Context, filter store.SuggestionFilter) ([]*store.Suggestion, error) {
-	clauses := []string{workspaceClause}
+	query := "SELECT " + suggestionColumns + " FROM suggestions WHERE " + workspaceClause
 	args := []any{store.WorkspaceFromContext(ctx)}
 
 	if filter.Status != "" {
-		clauses = append(clauses, "status = ?")
+		query += statusFilter
+
 		args = append(args, string(filter.Status))
 	}
 
 	if filter.Kind != "" {
-		clauses = append(clauses, "kind = ?")
+		query += " AND kind = ?"
+
 		args = append(args, string(filter.Kind))
 	}
-
-	// The workspace clause is always present, so WHERE is unconditional.
-	// #nosec G202 -- every clause is a constant string; values bind as parameters.
-	query := "SELECT " + suggestionColumns + " FROM suggestions WHERE " + strings.Join(clauses, " AND ")
 
 	query += newestFirst
 

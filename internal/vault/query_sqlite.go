@@ -2,6 +2,7 @@ package vault
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,10 +15,6 @@ import (
 // spare; a request for more is clamped, not rejected,
 // since a clamp degrades gracefully where a rejection would surprise a caller.
 const maxHops = 5
-
-// emptyInList is the IN-list body for an empty value set. "x IN (NULL)" is
-// never true, so it matches no row where "IN ()" would be a syntax error.
-const emptyInList = "NULL"
 
 // Query runs the typed graph query against sqlite: tag and project
 // filtering, bounded link traversal from LinkedFrom out to Hops, and FTS5
@@ -111,15 +108,14 @@ func (s *SQLite) traverseLinks(ctx context.Context, source string, hops int, wor
 // query, the per-level expansion the BFS needs. Building one IN clause per
 // level keeps the traversal at one round trip per hop, not one per node.
 func (s *SQLite) linkTargetsFor(ctx context.Context, sources []string, workspace string) ([]string, error) {
-	placeholders, args := inClause(sources)
-	args = append(args, workspace)
+	idList, err := json.Marshal(sources)
+	if err != nil {
+		return nil, fmt.Errorf("encode link sources: %w", err)
+	}
 
-	// #nosec G202 -- placeholders is a comma-joined run of "?" generated from
-	// len(sources), never request text; every id binds as a positional arg.
-	query := "SELECT DISTINCT target_id FROM document_links WHERE doc_id IN (" + placeholders +
-		") AND workspace_id = ?"
-
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT DISTINCT target_id FROM document_links WHERE doc_id IN (SELECT value FROM json_each(?)) AND workspace_id = ?",
+		string(idList), workspace)
 	if err != nil {
 		return nil, fmt.Errorf("traverse links: %w", err)
 	}
@@ -136,11 +132,22 @@ func (s *SQLite) linkTargetsFor(ctx context.Context, sources []string, workspace
 func (s *SQLite) filterDocuments(ctx context.Context, query *Query, workspace string, scope linkScope) ([]Document, error) {
 	where := []string{"workspace_id = ?"}
 	args := []any{workspace}
+	orderBy := "created_at DESC, id DESC"
 
 	if scope.bounded {
-		placeholders, idArgs := inClause(scope.ids)
-		where = append(where, "id IN ("+placeholders+")")
-		args = append(args, idArgs...)
+		idList, err := json.Marshal(scope.ids)
+		if err != nil {
+			return nil, fmt.Errorf("encode link scope: %w", err)
+		}
+
+		where = append(where, "id IN (SELECT value FROM json_each(?))")
+		args = append(args, string(idList))
+
+		// Ordering by created_at draws SQLite to the workspace index, which
+		// scans the whole workspace. The unary plus leaves the order unchanged
+		// but rules that index out, so the scoped ids are looked up by the
+		// (workspace_id, id) key instead.
+		orderBy = "+created_at DESC, id DESC"
 	}
 
 	for _, tag := range queryTags(query) {
@@ -155,10 +162,8 @@ func (s *SQLite) filterDocuments(ctx context.Context, query *Query, workspace st
 
 	args = append(args, limitOrAll(query.Limit))
 
-	// #nosec G202 -- every fragment in where is a fixed string with positional
-	// placeholders; all values bind through args, none splice into the SQL.
 	sqlText := "SELECT " + docColumns + " FROM documents WHERE " + strings.Join(where, " AND ") +
-		" ORDER BY created_at DESC, id DESC LIMIT ?"
+		" ORDER BY " + orderBy + " LIMIT ?"
 
 	return s.runDocumentQuery(ctx, sqlText, args)
 }
@@ -207,25 +212,6 @@ func clampHops(hops int) int {
 	}
 
 	return hops
-}
-
-// inClause renders n positional placeholders and the matching args for an SQL
-// IN list. An empty input yields a placeholder that matches nothing, so the
-// caller never builds "IN ()", which is a syntax error.
-func inClause(values []string) (string, []any) {
-	if len(values) == 0 {
-		return emptyInList, nil
-	}
-
-	placeholders := make([]string, len(values))
-	args := make([]any, len(values))
-
-	for i, value := range values {
-		placeholders[i] = "?"
-		args[i] = value
-	}
-
-	return strings.Join(placeholders, ", "), args
 }
 
 // buildTextMatch quotes free text as one FTS5 phrase over title and body.

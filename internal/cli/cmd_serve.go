@@ -127,6 +127,8 @@ func (a *App) cmdServe(ctx context.Context, args []string) int {
 	}
 	defer a.runCloser("secret source", closeSource)
 
+	db.redactWith(source.Known())
+
 	return a.runServe(ctx, &cfg, dir, &serveStores{
 		db:       db,
 		mem:      mem,
@@ -214,7 +216,9 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 
 	msgRegistry := messaging.NewRegistry()
 
-	runnerDeps := a.registryDeps(cfg, logger)
+	workflowsDir := filepath.Join(dir, workflowsDirName)
+
+	runnerDeps := a.registryDeps(cfg, []string{workflowsDir}, logger)
 	runnerDeps.mem, runnerDeps.rulesSvc, runnerDeps.credLookup = mem, stores.rules, credManager
 	runnerDeps.msgSender, runnerDeps.msgThreads = NewMessageSender(msgRegistry, logger), db.threads
 
@@ -226,8 +230,6 @@ func (a *App) runServe(ctx context.Context, cfg *config.Config, dir string, stor
 
 	manager := api.NewManager(logger)
 	drain := api.NewDrain()
-
-	workflowsDir := filepath.Join(dir, workflowsDirName)
 
 	fanout := BuildFanout(cfg, msgRegistry, a.envLookup(), logger, nil)
 	sourceNotifier.SetFanout(fanout)

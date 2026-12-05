@@ -28,7 +28,7 @@ import (
 const (
 	// CodeCredentials marks a credentials file that is missing, unreadable, or
 	// too widely readable.
-	// #nosec G101 -- an error code, not a credential.
+	// #nosec G101 -- holds the error code for a bad credentials file, not a credential
 	CodeCredentials = "bitwarden.credentials"
 	CodeStatus      = "bitwarden.status"
 	CodeLogin       = "bitwarden.login"
@@ -281,8 +281,7 @@ func (c *Client) command(ctx context.Context, extra []string, argv ...string,
 	runCtx, cancel := context.WithTimeout(ctx, c.timeout())
 
 	return runCtx, func() (*exec.Cmd, error) {
-		// #nosec G204 -- argv is this package's own fixed subcommands; the operator's
-		// values travel in the environment and in request bodies, never here.
+		// #nosec G204 -- runs the bw the operator configured or the pinned copy CairnOS installed, with this package's fixed subcommands
 		cmd := exec.CommandContext(runCtx, c.Binary, argv...)
 
 		cmd.Env = append(childEnv(c.Env), extra...)
@@ -462,8 +461,7 @@ func (c *Client) startServe(ctx context.Context) (*daemon, error) {
 	var stderr bytes.Buffer
 
 	cmd, startErr := execretry.Start(ctx, func() (*exec.Cmd, error) {
-		// #nosec G204 -- argv is this package's own fixed subcommand and a port it
-		// chose itself.
+		// #nosec G204 -- runs the same bw as a loopback serve daemon, on a port this package picked
 		built := exec.CommandContext(serveCtx, c.Binary,
 			"serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port))
 

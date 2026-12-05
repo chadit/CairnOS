@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
@@ -13,7 +12,7 @@ import (
 )
 
 // runColumns is the SELECT list every run query shares, in scanRun order.
-const runColumns = "id, workflow_name, workflow_hash, workspace_id, status, inputs_json, trigger, error_json, created_at, started_at, finished_at, parent_run_id"
+const runColumns = "id, workflow_name, workflow_hash, workspace_id, status, inputs_json, trigger, error_json, created_at, started_at, finished_at, parent_run_id, inputs_redacted"
 
 // CreateRun persists a new run in its initial state. A zero CreatedAt is
 // stamped with the current time and an empty WorkspaceID becomes "default",
@@ -45,10 +44,10 @@ func (s *Store) CreateRun(ctx context.Context, run *store.Run) error {
 	}
 
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO runs (id, workflow_name, workflow_hash, workspace_id, status, inputs_json, trigger, error_json, created_at, started_at, finished_at, parent_run_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO runs (id, workflow_name, workflow_hash, workspace_id, status, inputs_json, trigger, error_json, created_at, started_at, finished_at, parent_run_id, inputs_redacted)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.WorkflowName, run.WorkflowHash, workspace, string(run.Status), inputs, run.Trigger,
-		runErr, formatTime(createdAt), formatTime(run.StartedAt), formatTime(run.FinishedAt), run.ParentRunID)
+		runErr, formatTime(createdAt), formatTime(run.StartedAt), formatTime(run.FinishedAt), run.ParentRunID, run.InputsRedacted)
 	if err != nil {
 		return fmt.Errorf("insert run %s: %w", run.ID, err)
 	}
@@ -123,22 +122,20 @@ func (s *Store) GetRun(ctx context.Context, id string) (*store.Run, error) {
 func (s *Store) ListRuns(ctx context.Context, filter store.ListFilter) ([]*store.Run, error) {
 	// Every list is scoped to the request workspace first, so a token bound to
 	// one workspace never sees another's run history.
-	clauses := []string{workspaceClause}
+	query := "SELECT " + runColumns + " FROM runs WHERE " + workspaceClause
 	args := []any{store.WorkspaceFromContext(ctx)}
 
 	if filter.WorkflowName != "" {
-		clauses = append(clauses, "workflow_name = ?")
+		query += " AND workflow_name = ?"
+
 		args = append(args, filter.WorkflowName)
 	}
 
 	if filter.Status != "" {
-		clauses = append(clauses, "status = ?")
+		query += statusFilter
+
 		args = append(args, string(filter.Status))
 	}
-
-	// The workspace clause always present means WHERE is unconditional now.
-	// #nosec G202 -- every clause is a constant string; values bind as parameters.
-	query := "SELECT " + runColumns + " FROM runs WHERE " + strings.Join(clauses, " AND ")
 
 	query += newestFirst
 
@@ -192,7 +189,7 @@ func scanRun(row rowScanner) (*store.Run, error) {
 	)
 
 	err := row.Scan(&run.ID, &run.WorkflowName, &run.WorkflowHash, &run.WorkspaceID, &status,
-		&inputs, &run.Trigger, &runErr, &createdAt, &startedAt, &finishedAt, &parentRunID)
+		&inputs, &run.Trigger, &runErr, &createdAt, &startedAt, &finishedAt, &parentRunID, &run.InputsRedacted)
 	if err != nil {
 		return nil, fmt.Errorf("scan run: %w", err)
 	}

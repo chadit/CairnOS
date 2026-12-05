@@ -44,7 +44,6 @@ const paramStdin = "stdin"
 // config timeout. A run that the caller's Task.Deadline or context ended comes
 // back unclassified, because that caller already knows why.
 const (
-	codeExecDenied   = ExecName + ".denied"
 	codeExecBadArgs  = ExecName + ".bad_" + paramArgs
 	codeExecExit     = ExecName + ".exit"
 	codeExecStart    = ExecName + ".start"
@@ -53,12 +52,17 @@ const (
 	codeExecTimeout  = ExecName + ".timeout"
 )
 
+// CodeExecDenied is the code of the gate's refusal, permanent or transient.
+// Exported so a check made before any run can tell the gate's answer apart from
+// a params problem that only matters once the action runs.
+const CodeExecDenied = ExecName + ".denied"
+
 // Exec runs one host command per task with the inherited environment and no
-// isolation. That is the design: the operator's model CLIs and gh already hold
-// their logins here, and copying credentials into a container is off the table.
+// isolation, because the operator's model CLIs and gh hold their logins here.
 //
-// The action gate is the only control. An allowed action runs with the serve
-// user's full authority.
+// The action gate is the only control, and an allowed action runs as the serve
+// user. allow_actions admits a name only in a file outside the workflows
+// directories, which an API caller cannot write.
 type Exec struct {
 	allowActions map[string]struct{}
 
@@ -101,8 +105,7 @@ func NewExec(cfg map[string]any) (*Exec, error) {
 // every child the rendered host table after the config env table. They cannot
 // collide: decodeExecEnv refuses a key with the reserved prefix, so only the
 // rendered table writes those names.
-// trust widens the gate to files trusted sources committed; its zero value
-// leaves allow_actions the only way through.
+// trust names the workflows directory and the trusted sources the gate reads.
 func ExecFactoryWithHostEnv(hostEnv, inherited []string, trust ExecTrust) runner.Factory {
 	return func(cfg map[string]any) (runner.Runner, error) {
 		built, err := NewExec(cfg)
@@ -143,8 +146,8 @@ func (e *Exec) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 	defer cancel()
 
 	return launchExec(runCtx, func() *exec.Cmd {
-		// #nosec G204 -- the command and its argv come from a workflow action whose
-		// name the operator listed in allow_actions, or whose file a trusted source
+		// #nosec G204 -- the gate admits only allow-listed actions from operator
+		// files outside the workflows directory, or files a trusted source
 		// committed. This runner has no isolation by design (see the type doc); the
 		// gate is the trust boundary.
 		cmd := exec.CommandContext(runCtx, command, execArgv(task)...)
@@ -195,18 +198,34 @@ func (e *Exec) validateIn(ctx context.Context, task *runner.Task) error {
 	return optionalStringParam(task, paramStdin, ExecName)
 }
 
-// gate is the deny-by-default check and the only control this runner has. An
-// absent block, an absent key, and an empty list all leave allowActions empty,
-// which denies everything unless the action's own file is committed, unchanged,
-// under a trusted source.
+// gate is the deny-by-default check and the only control this runner has. A
+// listed name counts only for an action read from operator files outside the
+// workflows directory: an inline or saved definition picks its own names.
+// Otherwise the action's files must be committed, unchanged, under a trusted
+// source.
 func (e *Exec) gate(ctx context.Context, task *runner.Task) error {
-	if _, allowed := e.allowActions[task.ActionName]; allowed {
+	_, listed := e.allowActions[task.ActionName]
+
+	operator, unreadable := e.trusted.operatorFile(task.Definition)
+	if listed && operator {
 		return nil
 	}
 
 	trusted, err := e.trusted.allows(ctx, task.Definition)
 	if trusted {
 		return nil
+	}
+
+	dirs := strings.Join(e.trusted.WorkflowsDirs, ", ")
+	refusal := fmt.Sprintf("action %s is in %s allow_actions, but allow_actions admits only a workflow read from a file outside %s",
+		task.ActionName, ExecName, dirs)
+
+	switch {
+	case !listed:
+		refusal = fmt.Sprintf("action %s is not in %s allow_actions", task.ActionName, ExecName)
+	case unreadable != "":
+		refusal = fmt.Sprintf("action %s is in %s allow_actions, but %s could not be read, so the gate cannot tell whether the workflow lies outside %s",
+			task.ActionName, ExecName, unreadable, dirs)
 	}
 
 	// A failed check the caller's cancel or deadline cut short says nothing about
@@ -221,17 +240,13 @@ func (e *Exec) gate(ctx context.Context, task *runner.Task) error {
 	// get an answer, so it is the one denial a retry can clear.
 	if err != nil {
 		return &runner.Error{
-			Class: runner.ClassTransient, Code: codeExecDenied,
-			Message: fmt.Sprintf("action %s is not in %s allow_actions, and the trusted-source check failed: %v",
-				task.ActionName, ExecName, err),
-			Cause: err,
+			Class: runner.ClassTransient, Code: CodeExecDenied,
+			Message: fmt.Sprintf("%s, and the trusted-source check failed: %v", refusal, err),
+			Cause:   err,
 		}
 	}
 
-	return &runner.Error{
-		Class: runner.ClassPermanent, Code: codeExecDenied,
-		Message: fmt.Sprintf("action %s is not in %s allow_actions", task.ActionName, ExecName),
-	}
+	return &runner.Error{Class: runner.ClassPermanent, Code: CodeExecDenied, Message: refusal}
 }
 
 // runContext derives the effective deadline: the config timeout as the
@@ -370,7 +385,10 @@ func validateExecArgs(task *runner.Task) error {
 
 	items, isList := raw.([]any)
 	if !isList {
-		return paramError(ExecName, paramArgs, "must be a list of strings")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeExecBadArgs,
+			Message: paramArgs + " must be a list of strings",
+		}
 	}
 
 	return checkArgvStrings(items)

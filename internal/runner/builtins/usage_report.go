@@ -377,7 +377,7 @@ func (u *Usage) readReportFile(ctx context.Context) ([]byte, error) {
 		return nil, &runner.Error{Class: runner.ClassPermanent, Code: codeUsageUnavailable, Message: err.Error(), Cause: err}
 	}
 
-	// #nosec G304 -- the path is the operator's own [runner.usage] output key.
+	// #nosec G304 -- the output key in the operator's own [runner.usage] block names this report file
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		message := fmt.Sprintf("no usage report at %s yet: serve writes it by running the [runner.%s] script "+
@@ -429,8 +429,7 @@ func (u *Usage) readRemoteReport(ctx context.Context) ([]byte, error) {
 // bounded the way the CLI runners bound theirs.
 func runUsageCommand(ctx context.Context, path string, argv []string) (string, error) {
 	piped, err := startPiped(ctx, func() *exec.Cmd {
-		// #nosec G204 -- path and argv come from the operator's [runner.usage]
-		// block and [host.<name>] table; every remote word is shell-quoted.
+		// #nosec G204 -- runs the operator's [runner.usage] script, or ssh to their [host.<name>] with every remote word quoted
 		cmd := exec.CommandContext(ctx, path, argv...)
 		cmd.WaitDelay = usageWaitDelay
 		groupProcess(cmd)

@@ -229,9 +229,9 @@ func importRulesDir(ctx context.Context, svc rules.Service, srcDir string) (int,
 func importRuleFile(ctx context.Context, svc rules.Service, srcDir, name string) (int, error) {
 	language, project := splitRuleFileName(name)
 
-	pairs, err := readFlatRuleFile(filepath.Join(srcDir, name))
+	pairs, err := builtins.ReadFlatRules(filepath.Join(srcDir, name))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("import file: %w", err)
 	}
 
 	var count int
@@ -262,35 +262,4 @@ func splitRuleFileName(name string) (string, string) {
 	}
 
 	return language, project
-}
-
-// readFlatRuleFile parses a flat key = "value" rules file into a map, the same
-// shape the static-file stub read. Blank lines and # comments are skipped, and
-// a TOML basic-string value is unquoted.
-func readFlatRuleFile(path string) (map[string]string, error) {
-	// #nosec G304 -- path is the operator-supplied import dir joined with a
-	// directory entry name; reading local files is the command's whole job.
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read rules file: %w", err)
-	}
-
-	lines := strings.Split(string(raw), "\n")
-	pairs := make(map[string]string, len(lines))
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-
-		key, value, found := strings.Cut(trimmed, "=")
-		if !found {
-			continue
-		}
-
-		pairs[strings.TrimSpace(key)] = builtins.UnquoteFlatRuleValue(strings.TrimSpace(value))
-	}
-
-	return pairs, nil
 }

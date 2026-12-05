@@ -153,7 +153,7 @@ func IsChezmoiConfig(path string) bool {
 // also pass the loader's owner and mode checks, or the pointer only moves the
 // failure.
 func HoldsChezmoiCredentials(path string, rootOwnedOnly bool) (bool, error) {
-	file, err := os.Open(path) // #nosec G304 -- the operator's own chezmoi config path
+	file, err := os.Open(path) // #nosec G304 -- this is chezmoi.toml in the operator's own config home, where they keep the vault keys
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -195,7 +195,7 @@ func HoldsChezmoiCredentials(path string, rootOwnedOnly bool) (bool, error) {
 // when rootOwnedOnly is set. An absent file returns nothing. Owner and mode come
 // off the descriptor, so a writer of the folder cannot swap the file after.
 func readCredentialsFile(path string, rootOwnedOnly bool) (map[string]string, error) {
-	file, err := os.Open(path) // #nosec G304 -- the path comes from the operator's own config
+	file, err := os.Open(path) // #nosec G304 -- credentials_file in the operator's [secrets.bitwarden] block names this file, or a chezmoi.toml they keep
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]string{}, nil
 	}

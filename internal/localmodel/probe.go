@@ -41,7 +41,6 @@ func Probe(ctx context.Context, client *http.Client, baseURL string) error {
 		client = &http.Client{Timeout: ProbeTimeout}
 	}
 
-	// #nosec G107 -- baseURL is built from the configured loopback port
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+ModelsPath, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("build probe request: %w", err)

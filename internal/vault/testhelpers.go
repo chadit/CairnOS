@@ -38,7 +38,7 @@ func OpenPostgresSchema(ctx context.Context, dsn, schema string) (*Postgres, err
 		return nil, fmt.Errorf("create schema %s: %w", schema, err)
 	}
 
-	if _, err := pool.Exec(ctx, pgVaultSchema); err != nil {
+	if err := applyPGSchema(ctx, pool); err != nil {
 		pool.Close()
 
 		return nil, fmt.Errorf("create vault schema in %s: %w", schema, err)

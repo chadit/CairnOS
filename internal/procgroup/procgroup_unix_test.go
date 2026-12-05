@@ -150,7 +150,7 @@ func leaderWithChild(t *testing.T, childBody string) (string, string) {
 	ready := filepath.Join(dir, "ready")
 	cleaning := filepath.Join(dir, "cleaning")
 
-	if err := os.WriteFile(child, []byte("#!/bin/sh\n"+childBody), 0o700); err != nil { // #nosec G306 -- an executable fixture
+	if err := os.WriteFile(child, []byte("#!/bin/sh\n"+childBody), 0o700); err != nil {
 		t.Fatalf("write child: %v", err)
 	}
 
@@ -182,7 +182,7 @@ func TestTerminateOnCancelLetsAChildFinishItsCleanupAfterTheLeaderExits(t *testi
 func requireCleanedUp(t *testing.T, marker string) {
 	t.Helper()
 
-	got, err := os.ReadFile(marker) // #nosec G304 -- the path is under t.TempDir.
+	got, err := os.ReadFile(marker)
 	if err != nil || string(got) != "cleaned\n" {
 		t.Fatalf("cleanup marker = %q (%v), want the trap to finish its cleanup", got, err)
 	}

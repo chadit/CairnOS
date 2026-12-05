@@ -25,7 +25,6 @@ const (
 	// at each use so the unit and the pull cannot drift apart.
 	envFileName = "env"
 
-	// #nosec G101 -- a file name, not a credential.
 	secretsEnvFileName = "secrets.env"
 
 	// SystemHome is the default data directory for a system-mode install,
@@ -83,10 +82,31 @@ type Options struct {
 	// Binary is the absolute path of the cairnos executable the unit starts.
 	Binary string
 
+	// SecretsFile is the generated env file the unit loads second, the one
+	// `cairnos secrets pull` resolves from env_file. Empty means the default
+	// beside the hand-written file, which is where a pull with no env_file
+	// writes.
+	SecretsFile string
+
 	// System installs a machine-wide service under root. The default (false)
 	// is a per-user service, which covers every agent that does not need to
 	// control the machine itself.
 	System bool
+}
+
+// secretsFile is the generated env file this install's unit loads.
+func (o *Options) secretsFile() string {
+	if o.SecretsFile != "" {
+		return o.SecretsFile
+	}
+
+	return SecretsEnvFile(o.Home, o.System)
+}
+
+// generatedEnvNotice tells the operator where the unit reads the pulled values
+// from, which is the file to check when a pulled value never reaches the service.
+func generatedEnvNotice(path string) string {
+	return "generated env file: " + path + " (written by `cairnos secrets pull`; the unit loads it when present)"
 }
 
 // Host is a snapshot of the facts the planners branch on, gathered once by
@@ -167,7 +187,7 @@ func PlanSetup(host *Host, opts Options) (Plan, error) {
 	case host.GOOS == goosDarwin:
 		return planLaunchdSetup(host, opts), nil
 	case host.GOOS == goosLinux && host.HasSystemd:
-		return planSystemdSetup(host, opts), nil
+		return planSystemdSetup(host, opts)
 	default:
 		return Plan{}, fmt.Errorf("%w (GOOS %s)", ErrUnsupported, host.GOOS)
 	}

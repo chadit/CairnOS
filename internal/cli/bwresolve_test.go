@@ -90,7 +90,7 @@ func runPull(t *testing.T, installer *fakeInstaller, env map[string]string, home
 func countStatusRuns(t *testing.T, runLog string) int {
 	t.Helper()
 
-	body, err := os.ReadFile(runLog) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(runLog)
 	if err != nil {
 		t.Fatalf("read the run log: %v", err)
 	}

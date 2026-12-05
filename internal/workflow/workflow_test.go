@@ -539,6 +539,42 @@ func TestLoadReadsWorkflowFromDisk(t *testing.T) {
 	if want := hex.EncodeToString(sum[:]); flow.Hash != want {
 		t.Fatalf("hash = %q, want %q", flow.Hash, want)
 	}
+
+	if got := string(flow.Source()); got != fullWorkflow {
+		t.Fatalf("source = %q, want the file bytes the hash covers", got)
+	}
+}
+
+// TestLoadSourceOutlivesAnEdit proves Source is the read Load made, not the
+// file as it is later, so a caller storing it beside Hash stores matching
+// bytes, and that each call hands out its own copy.
+func TestLoadSourceOutlivesAnEdit(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "flow.toml")
+	if err := os.WriteFile(path, []byte(fullWorkflow), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	flow, err := workflow.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	if err := os.WriteFile(path, []byte(fullWorkflow+"\n# edited after the load\n"), 0o600); err != nil {
+		t.Fatalf("edit fixture: %v", err)
+	}
+
+	if got := string(flow.Source()); got != fullWorkflow {
+		t.Fatalf("source = %q, want the bytes Load read before the edit", got)
+	}
+
+	// A caller that changes its copy changes nothing the next caller reads.
+	clear(flow.Source())
+
+	if got := string(flow.Source()); got != fullWorkflow {
+		t.Fatalf("source after a caller cleared its copy = %q, want the bytes Load read", got)
+	}
 }
 
 func TestParseLeavesHashEmpty(t *testing.T) {
@@ -551,6 +587,10 @@ func TestParseLeavesHashEmpty(t *testing.T) {
 
 	if flow.Hash != "" {
 		t.Fatalf("hash = %q, want empty: raw bytes carry no file identity", flow.Hash)
+	}
+
+	if source := flow.Source(); source != nil {
+		t.Fatalf("source = %q, want nil: ParseInDir read no file", source)
 	}
 }
 

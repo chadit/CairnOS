@@ -110,7 +110,7 @@ func loadKeyFile(path, source string) ([]byte, error) {
 		return nil, err
 	}
 
-	data, err := os.ReadFile(path) // #nosec G304 -- the key file path is the operator's own environment configuration
+	data, err := os.ReadFile(path) // #nosec G304 -- CAIRNOS_SECRETS_KEY_FILE or CAIRNOS_SECRETS_PREV_KEY_FILE names this key, and only the operator sets them
 	if err != nil {
 		return nil, fmt.Errorf("read key file %s: %w", source, err)
 	}

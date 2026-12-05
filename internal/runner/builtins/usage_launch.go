@@ -209,9 +209,7 @@ func startUsageChild(ctx context.Context, path string, argv []string) (*usageChi
 	child := &usageChild{}
 
 	started, err := execretry.Start(ctx, func() (*exec.Cmd, error) {
-		// #nosec G204 -- path and argv come from the operator's [runner.usage]
-		// block and [host.<name>] table, both held to a grammar with no shell
-		// metacharacters in it. No workflow param reaches either one.
+		// #nosec G204 -- starting the launchers the operator's [runner.usage] block names, here or over ssh, is this runner's job
 		cmd := exec.CommandContext(ctx, path, argv...)
 		cmd.WaitDelay = usageWaitDelay
 		groupProcess(cmd)

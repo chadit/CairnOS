@@ -45,6 +45,8 @@ service VaultService {
 // VaultDocument is one vault entry. links are outbound references; backlinks
 // are the derived inbound set, populated on a get and read-only on a put.
 message VaultDocument {
+  // id is unique within the caller's workspace. Another workspace can hold a
+  // document with the same id, and neither sees the other's.
   string id = 1;
   string title = 2;
 

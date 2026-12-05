@@ -47,6 +47,19 @@ const (
 	// save could strand a file the resolver maps under a different name than
 	// the URL the client used.
 	codeWorkflowNameMismatch = "api.workflow_name_mismatch"
+	// codeWorkflowSymlink reports a save whose target in the workflows
+	// directory is a symlink. Writing through it would let the API edit the
+	// file it points at, which may be an operator file the exec gate trusts.
+	codeWorkflowSymlink = "api.workflow_symlink"
+	// codeWorkflowsDirNotWritable reports a save into a workflows directory the
+	// server's user cannot create files in. A save replaces the file through a
+	// new one beside it, so a writable file in a read-only directory is not
+	// enough.
+	codeWorkflowsDirNotWritable = "api.workflows_dir_not_writable"
+	// codeRevokeTargetNotFound reports a Revoke of a token or key id with no
+	// record in the caller's workspace. A missing id and one in another
+	// workspace share it, so one tenant cannot probe another's ids.
+	codeRevokeTargetNotFound = "api.revoke_target_not_found"
 	// CodeIdentityNotFound reports a send addressed to a messaging identity
 	// the registry never held: the caller named an identity this serve was
 	// not configured with, which is a caller mistake rather than a transport
@@ -76,7 +89,7 @@ const (
 // disabled is auth.disabled (FAILED_PRECONDITION).
 const (
 	codeAuthUnauthenticated = "auth.unauthenticated"
-	codeAuthTokenExpired    = "auth.token_expired" // #nosec G101 -- canonical error code name, not a credential
+	codeAuthTokenExpired    = "auth.token_expired" // #nosec G101 -- holds the error code a client gets when its token has expired, not a token
 	codeAuthForbidden       = "auth.forbidden"
 	codeAuthDisabled        = "auth.disabled"
 
@@ -154,11 +167,11 @@ func apiGRPCCode(code string) codes.Code {
 	}
 }
 
-// protoError renders a canonical error for the wire: status details on gRPC,
-// the error envelope over HTTP, and RunEvent.error in streams. Details that
-// cannot become a Struct (non-JSON values) are dropped rather than failing
-// the whole response; the code and message still travel.
-func protoError(cerr *cairnerr.Error) *cairnosv1.Error {
+// ProtoError renders a canonical error for the wire: status details on gRPC,
+// the error envelope over HTTP, RunEvent.error in streams, and the A2A task
+// error. Details that cannot become a Struct (non-JSON values) are dropped
+// rather than failing the whole response; the code and message still travel.
+func ProtoError(cerr *cairnerr.Error) *cairnosv1.Error {
 	if cerr == nil {
 		return nil
 	}
@@ -199,7 +212,7 @@ func (e *grpcStatusError) GRPCStatus() *status.Status {
 func errorStatus(grpcCode codes.Code, cerr *cairnerr.Error) error {
 	base := status.New(grpcCode, cerr.Message)
 
-	detailed, err := base.WithDetails(protoError(cerr))
+	detailed, err := base.WithDetails(ProtoError(cerr))
 	if err != nil {
 		// The detail failed to marshal; the bare status still carries the
 		// right gRPC code and message.

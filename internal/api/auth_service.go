@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 
@@ -13,6 +14,7 @@ import (
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
 	"github.com/chadit/CairnOS/internal/auth"
 	"github.com/chadit/CairnOS/internal/cairnerr"
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // Revocation target prefixes echoed in RevokeResponse.denied.
@@ -91,8 +93,9 @@ func peerIP(ctx context.Context) string {
 }
 
 // Revoke denylists one token by jti or every live token of one key by key
-// id; exactly one target must be set. The interceptor has already
-// required the admin scope by the time this runs.
+// id; exactly one target must be set, and the interceptor has already required
+// admin. The target must be in the caller's workspace: an id from another one
+// gets the NOT_FOUND an id that does not exist gets, byte for byte.
 func (s *loginService) Revoke(ctx context.Context, req *cairnosv1.RevokeRequest) (*cairnosv1.RevokeResponse, error) {
 	if s.authenticator == nil {
 		return nil, errorStatus(codes.FailedPrecondition,
@@ -105,19 +108,26 @@ func (s *loginService) Revoke(ctx context.Context, req *cairnosv1.RevokeRequest)
 			&cairnerr.Error{Code: CodeInvalidArgument, Message: "set exactly one of jti or key_id"})
 	}
 
-	if jti != "" {
-		if err := s.authenticator.RevokeToken(ctx, jti); err != nil {
-			return nil, CanonicalStatus(err)
-		}
-
-		return &cairnosv1.RevokeResponse{Denied: deniedJTIPrefix + jti}, nil
+	targetID, denied, revoke := jti, deniedJTIPrefix+jti, s.authenticator.RevokeToken
+	if keyID != "" {
+		targetID, denied, revoke = keyID, deniedKeyPrefix+keyID, s.authenticator.RevokeKey
 	}
 
-	if err := s.authenticator.RevokeKey(ctx, keyID); err != nil {
+	err := revoke(ctx, store.WorkspaceFromContext(ctx), targetID)
+	if errors.Is(err, auth.ErrRevokeTargetNotFound) {
+		// The message echoes only the caller's own input, so it says nothing
+		// about whether the id lives in another workspace.
+		return nil, errorStatus(codes.NotFound, &cairnerr.Error{
+			Code:    codeRevokeTargetNotFound,
+			Message: fmt.Sprintf("no token or key with id %q in this workspace", targetID),
+		})
+	}
+
+	if err != nil {
 		return nil, CanonicalStatus(err)
 	}
 
-	return &cairnosv1.RevokeResponse{Denied: deniedKeyPrefix + keyID}, nil
+	return &cairnosv1.RevokeResponse{Denied: denied}, nil
 }
 
 // loginStatus maps a login failure onto the wire: every credential problem

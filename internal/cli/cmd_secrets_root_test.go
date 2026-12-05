@@ -192,7 +192,7 @@ func TestSecretsAuthAsRootRefusesACredentialsFileAnotherAccountOwns(t *testing.T
 	leaveRootless(t, home)
 	leaveRootless(t, path)
 
-	before, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the staged credentials: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestSecretsAuthAsRootRefusesACredentialsFileAnotherAccountOwns(t *testing.T
 
 	assertCredentialsRefusal(t, reportedError(t, stderr, authLabel), path)
 
-	after, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	after, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the credentials back: %v", err)
 	}
@@ -273,7 +273,7 @@ func assertCredentialsRefusal(t *testing.T, reported, path string) {
 func assertRendered(t *testing.T, path string) {
 	t.Helper()
 
-	body, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
@@ -287,7 +287,7 @@ func assertRendered(t *testing.T, path string) {
 func assertNotRendered(t *testing.T, path string) {
 	t.Helper()
 
-	body, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}

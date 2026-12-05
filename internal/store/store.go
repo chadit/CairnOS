@@ -65,6 +65,11 @@ type Run struct {
 	// the run it reruns, a workflow-call child to its caller, an error workflow
 	// to the failed run that fired it. Empty means a root run.
 	ParentRunID string
+
+	// InputsRedacted records that the writer replaced a secret in Inputs with
+	// the redaction placeholder, so the stored inputs differ from the ones the
+	// run ran with. Replay and approval refuse a run that has it set.
+	InputsRedacted bool
 }
 
 // ActionResult is the persisted outcome of one action within a run.

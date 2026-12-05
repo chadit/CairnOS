@@ -3,8 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -297,7 +299,7 @@ func (a *App) printInstallPlan(prefix string, target *ModelTarget, opts *ModelOp
 func configBlockPlan(home string, port int) string {
 	path := filepath.Join(home, configFileName)
 
-	present, err := hasLocalRunnerBlock(path)
+	present, err := hasLocalRunnerBlock(home)
 	if err != nil {
 		return fmt.Sprintf("cannot read %s: %v", path, err)
 	}
@@ -472,79 +474,103 @@ func ManualStartHint(target *ModelTarget, opts *ModelOptions) string {
 }
 
 // WriteConfigBlock appends the [runner.local] block unless the config already
-// carries one. It appends rather than rewrites because config.toml belongs to
-// the operator: an edited base_url, a different model, or an added key all
-// survive a re-run untouched.
+// carries one, keeping every byte already there because config.toml belongs to
+// the operator: an edited base_url or an added key survives a re-run. The file
+// is replaced atomically, the way `cairnos config` edits it, so a reader never
+// sees half a block, and a symlinked config keeps its link.
 func (a *App) WriteConfigBlock(home, modelName string, port int) error {
-	path := filepath.Join(home, configFileName)
+	shown := filepath.Join(home, configFileName)
 
-	present, err := hasLocalRunnerBlock(path)
-	if err != nil {
+	path, src, mode, err := readConfigIn(home)
+
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
 		return err
 	}
 
-	if present {
-		a.printOutf("config:  %s already present in %s\n", localRunnerHeader, path)
+	if missing {
+		if danglingErr := refuseDanglingLink(shown); danglingErr != nil {
+			return danglingErr
+		}
+	}
+
+	if declaresLocalRunner(src) {
+		a.printOutf("config:  %s already present in %s\n", localRunnerHeader, shown)
 
 		return nil
 	}
 
-	if err := os.MkdirAll(home, dirPerm); err != nil {
-		return fmt.Errorf("create %s: %w", home, err)
+	if mkdirErr := os.MkdirAll(home, dirPerm); mkdirErr != nil {
+		return fmt.Errorf("create %s: %w", home, mkdirErr)
 	}
 
 	block := fmt.Sprintf(localRunnerBlock, modelName, fmt.Sprintf(localmodel.BaseURLFormat, port))
 
-	if err := appendToFile(path, block); err != nil {
-		return err
+	if missing {
+		path, mode = shown, filePerm
 	}
 
-	a.printOutf("config:  added %s to %s\n", localRunnerHeader, path)
+	if writeErr := a.writeFileAtomic(path, append(src, block...), mode); writeErr != nil {
+		return writeErr
+	}
+
+	a.printOutf("config:  added %s to %s\n", localRunnerHeader, shown)
 
 	return nil
 }
 
-// hasLocalRunnerBlock reports whether the config already declares the local
-// runner. A missing file is not an error: there is simply no block yet.
-func hasLocalRunnerBlock(path string) (bool, error) {
-	// #nosec G304 -- path is the CairnOS home's config file
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-
-		return false, fmt.Errorf("read %s: %w", path, err)
+// refuseDanglingLink refuses a config path that is a symlink to a file that
+// does not exist. Writing the block there would replace the link with a plain
+// file and lose where the operator meant the config to live.
+func refuseDanglingLink(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
 
-	for line := range strings.Lines(string(raw)) {
+	if err != nil {
+		return fmt.Errorf("inspect the config: %w", err)
+	}
+
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return nil
+	}
+
+	target, err := os.Readlink(path)
+	if err != nil {
+		return fmt.Errorf("read the config link: %w", err)
+	}
+
+	return fmt.Errorf("%w: %s points at %s, which does not exist; create the target or remove the link",
+		errDanglingConfig, path, target)
+}
+
+// hasLocalRunnerBlock reports whether the config under home already declares
+// the local runner. A missing file is not an error: there is simply no block
+// yet.
+func hasLocalRunnerBlock(home string) (bool, error) {
+	_, src, _, err := readConfigIn(home)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return declaresLocalRunner(src), nil
+}
+
+// declaresLocalRunner reports whether config text carries the local runner's
+// table header on a line of its own.
+func declaresLocalRunner(src []byte) bool {
+	for line := range strings.Lines(string(src)) {
 		if strings.TrimSpace(line) == localRunnerHeader {
-			return true, nil
+			return true
 		}
 	}
 
-	return false, nil
-}
-
-// appendToFile adds content to the end of path, creating it when absent.
-func appendToFile(path, content string) error {
-	// #nosec G304 -- path is the CairnOS home's config file
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, filePerm)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", path, err)
-	}
-
-	if _, err := file.WriteString(content); err != nil {
-		_ = file.Close()
-
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", path, err)
-	}
-
-	return nil
+	return false
 }
 
 // cmdModelCheck compares the compiled-in pins against upstream. It exits

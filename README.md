@@ -70,6 +70,7 @@ doesn't walk through; `cairnos <command> -h` gives each one's flags.
 
 | Command     | What it does                                                                                                                                                                |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runs`      | Inspect stored runs: `list`, `show <run-id>`, `steps <run-id> <action>`, `replay <run-id>`, `approve <run-id> [<action>]`.                                                  |
 | `memory`    | Manage memory entries: `add`, `get <id>`, `rm <id>`, `search`, `export`, `import`.                                                                                          |
 | `vault`     | Manage vault documents: `put`, `get <id>`, `query`.                                                                                                                         |
 | `rules`     | Manage language rules: `set <lang> [<project>] <key> <value>`, `get <lang> [<project>]`, `import <dir>`.                                                                    |
@@ -88,6 +89,63 @@ doesn't walk through; `cairnos <command> -h` gives each one's flags.
 | `prune`     | Delete runs and outputs past the retention window.                                                                                                                          |
 | `health`    | Exit 0 when the config loads and the store answers.                                                                                                                         |
 
+### Vault document ids belong to a workspace
+
+A vault document id is unique within its workspace. Two workspaces can each
+keep a document with the id `notes`, and neither one sees the other's.
+
+Earlier releases kept one id space for every workspace. The first time this
+release opens a vault database written by one of them, it moves the
+`documents` table onto the per-workspace key:
+
+- SQLite rebuilds the table in one transaction and keeps every row's entry in
+  the keyword index. Once rebuilt, the table carries a stable integer key, as
+  a new one does, so a SQL dump taken after the upgrade and then restored
+  keeps keyword search working. If the open is stopped partway, the database
+  stays as it was and the next open tries again. A second process that opens
+  the vault while a very large migration is still running can fail with
+  "database is locked", and it opens cleanly when you start it again. In
+  testing, 200,000 documents migrated in about one second, and this failure
+  showed up at 2,000,000 documents.
+- Postgres replaces the primary key in one transaction while it holds an
+  exclusive lock on the table, so vault reads and writes wait until it
+  finishes. The open waits up to 10 seconds for that lock. While it waits, its
+  queued lock request also holds up every vault query that arrives after it.
+  If the wait runs out, the open fails. A second node on this release that
+  starts while the migration runs waits behind it with no time limit.
+- Both remove link rows whose source document is not in the link's own
+  workspace. An earlier release let one workspace overwrite another's document
+  and keep its own links for it. The text that overwrite replaced cannot be
+  recovered.
+
+The change is one-way. Once this release has opened the database, an earlier
+release can still delete vault documents but can no longer put them, because
+its writes no longer match the table's key. Back up the vault database first
+if you might roll back. On SQLite, take that backup by copying the database
+file, with its `-wal` file if there is one, while CairnOS is stopped, or with
+`sqlite3 .dump --preserve-rowids`, and not with a plain `.dump`, because the
+table before the upgrade keeps its row numbers in no column, so a plain dump
+renumbers the rows on restore and keyword search then returns the wrong
+documents with no error. On Postgres, stop every node that
+runs an earlier release before you upgrade. The first node to start on this
+release migrates the table for all of them.
+
+### Link directories under the CairnOS home, not files
+
+CairnOS reads a file it keeps under `~/.cairnos` only when it is a regular file
+or a symlink with a relative target that stays in the same directory. A target
+that goes through `..` is refused even when it comes back inside. That covers
+context docs, skills, rule files, and the update and model records. A
+symlink with an absolute target or one that leads out of its directory is
+refused, and so is a named pipe or a directory. To keep these files somewhere
+else, such as a dotfiles repo, link the directory instead of each file.
+`cairnos memory import --from` and `cairnos rules import` read their
+directory the same way, so a cloned directory cannot pull in a file from
+elsewhere on the machine. `config.toml` and the cached model files follow a
+symlink wherever it leads. `cairnos update` reads `secrets.env`, or the file
+`env_file` names, through a symlink, but the pull it runs replaces the link
+with a regular file and leaves the linked file as it was.
+
 ## Deploy it as a service, not an installed CLI
 
 Don't `go install` the binary onto your PATH and call that a deployment. The
@@ -96,9 +154,9 @@ queue, the chat backend, the MCP server, the gRPC API and the HTTP gateway the
 web UI talks to, and the metrics endpoint. A bare CLI install gives you one-shot
 runs and nothing durable.
 
-The same binary is also the client. Commands like `cairnos chat`,
-`cairnos schedule`, and `cairnos runs` talk to a running serve, so keep the
-binary where the service runs and use it from there (or over SSH).
+The same binary is also the client. `cairnos chat` talks to a running serve,
+and `cairnos schedule` and `cairnos runs` open the service's store directly, so
+keep the binary where the service runs and use it from there (or over SSH).
 
 ### One command
 
@@ -326,7 +384,9 @@ skips the release lookup a binary outside a clone would make, which leaves
 On the way out it points `~/.local/bin/cairnos` at the build it just made, so a
 login shell runs the same binary the service does. It replaces a symlink aimed
 somewhere else, refuses to touch a regular file sitting in that spot, and warns
-when `~/.local/bin` is not on your PATH. `--no-link` skips the step.
+when `~/.local/bin` is not on your PATH. When it has to create `~/.local` or
+`~/.local/bin`, it creates them with mode 0750, so only you and your group can
+list them. `--no-link` skips the step.
 
 ### Letting serve update itself
 
@@ -727,6 +787,12 @@ EnvironmentFile=-/home/you/.cairnos/env
 EnvironmentFile=-/home/you/.cairnos/secrets.env
 ```
 
+When `env_file` is set, the second line names that file instead, since it is the
+one the pull writes. A system install still loads `/etc/cairnos/secrets.env`,
+because a root pull against the service account's home ignores `env_file`. The
+unit records the path when setup runs, so after you change `env_file`, run
+`cairnos service setup` again. `cairnos update` does not rewrite the unit.
+
 The first stays hand-written and yours. The second is generated whole and
 replaced on every pull, so never edit it. The generated file comes second, so it
 wins when both set the same variable. On macOS the launchd preamble sources both
@@ -734,12 +800,90 @@ in the same order. `cairnos update` pulls on every run, before it decides
 whether to restart, and stops there if the pull fails. It restarts when the
 build moved or when the pull changed `secrets.env`, so a rotated or renamed
 vault field reaches the service without waiting for a code change. When neither
-moved it leaves the running service alone.
+moved it leaves the running service alone. With `env_file` set, the update
+compares that file instead, since it is the one the pull writes. When the file is a
+symlink, the update hashes it through the link before the pull, as systemd
+reads it. The
+pull then replaces the link with a regular file holding the new values and
+leaves the linked file as it was. A named pipe, a directory, or anything else
+that is not a regular file stops the update at the pull step.
 
 Warning: this host now holds Bitwarden API credentials and your master password
 on disk at 0600, in whichever file `credentials_file` names. Anyone who can read
 files as the service user can open the vault. Use an API key scoped to this
 purpose, and treat losing the host as losing the vault.
+
+### Keep secrets out of run history
+
+`cairnos run`, `cairnos runs replay`, `cairnos runs approve`,
+`cairnos schedule run`, `cairnos serve`, and `cairnos mcp serve` replace each
+secret value they resolve with `[redacted]` before writing it to the run store.
+That covers run inputs and errors, action outputs, metadata, and errors, agent
+step inputs and outputs, chat messages, and approval messages. The value stays
+real inside the run that resolved it, so one action can still hand it to the
+next.
+
+Anything that reads the store back sees `[redacted]` where a secret was:
+
+- A parent workflow reads its child's outputs from the store.
+- A replay or an approval resume seeds the actions that already succeeded from
+  their stored outputs. `cairnos runs replay` warns about each seed that holds
+  `[redacted]` and that a re-executed action reads.
+- A replay or an approval resume runs on the stored run inputs. When the run
+  store replaced a secret in a run's inputs, it records that on the run, and a
+  replay or an approval of that run from the CLI or the API is refused before
+  anything executes, since the action would otherwise get the placeholder as
+  its value. A refused approval leaves the gate pending. A deny still works: it
+  records the decision and the run fails the way any denied run does, without
+  executing the actions after the gate. Any resume keeps the actions that
+  skipped before the hold skipped, so a condition decided before the hold is
+  not checked again against the stored inputs. Any resume, a deny included,
+  reads the workflow file as it is at that moment, not the file the run
+  started with. Deny a held run before you edit its workflow file, because an
+  action added or rewired during the hold can run on the deny and would get the
+  placeholder.
+- The chat agent rebuilds its prompt from stored history on every step, so
+  within one turn it sees `[redacted]` in place of a secret a tool returned,
+  and it can pass that text into a later tool call.
+
+An action that needs the value gets it by referencing `${{ secrets.NAME }}`
+itself, which resolves again when the action starts. For a refused approval,
+deny the held run first, then change the workflow to do that, then start a new
+run. For a refused replay, change the workflow, then start a new run. A replay
+of the same stored run is refused every time, `--force` included, whatever the
+workflow file holds.
+
+This does not catch:
+
+- a value shorter than 8 bytes, which stays as it is so ordinary words do not
+  get replaced everywhere,
+- a changed form of a value, such as base64, a hash, a truncated or split value,
+  JSON escaped twice, or the same text in another Unicode normalization form,
+- a value that is not valid UTF-8 inside an action output or agent step, since
+  the stored JSON holds a replacement character where the invalid bytes were,
+- a value the process never resolved, such as a token an API returns, or a
+  `CAIRNOS_SECRET_*` variable a CLI runner prints from its inherited environment
+  when the workflow never referenced it,
+- runner API keys and the OAuth access tokens a credential mints,
+- what never goes through the run store: log lines, telemetry, the event stream,
+  bridge replies, agent memory, and vault documents,
+- rows written before this version, and the seeds a replay copies from them.
+
+A secret that is also an ordinary string gets replaced everywhere that string
+appears. Two map keys in one output that differ only by a secret become the same
+key, and only one of their values is kept.
+
+Old rows keep what they hold. To clear action and agent step outputs older than
+30 days:
+
+```sh
+cairnos prune --outputs-older-than 30d
+```
+
+That leaves run inputs and errors, action metadata and errors, agent step
+inputs, and approval messages in place. `cairnos prune --older-than 30d` deletes
+whole runs with their action results, agent steps, and approval messages
+instead. Neither touches chat history.
 
 ## Working from a clone
 
@@ -988,7 +1132,16 @@ workflow uses it.
 When a CLI tool's login expires mid-schedule, the job is held rather than
 failed. You get a webhook alert on Discord (`CAIRNOS_NOTIFY_DISCORD_WEBHOOK`),
 and once you re-authenticate the tool on the host, the queue probes the fresh
-credential and resumes the job on its own for the recognized tools.
+credential and resumes the job on its own for the recognized tools. The probe
+reads `~/.claude/.credentials.json`, `~/.codex/auth.json`, or
+`~/.qwen/oauth_creds.json` inside that tool's own directory. A symlink there is
+followed only when its target is relative and stays in the directory. A symlink
+with an absolute target or one that leads out, or a file that is not a regular
+file, keeps the job held. Serve logs one warning that names the file and the
+reason, and another only when the reason changes. A symlink inside the
+directory whose target does not exist reads as no login, the same as a missing
+file, and is logged only at debug level. To keep a tool's login somewhere else,
+link its whole directory.
 
 Chain models with fallback so one expired or rate-limited provider doesn't
 stop a workflow:
@@ -1038,12 +1191,19 @@ is a flag (`--port`, `--ctx-size`, `--threads`, `--model`, `--dir`). `--dry-run`
 prints the plan and writes nothing. `--no-service` installs the files without
 registering a service, and `--offline` refuses to touch the network.
 
+A cached weights file or release archive under `~/.cairnos/model` may be a
+symlink, such as one into a shared model store, and setup follows it, since the
+pinned digest checks the bytes. A named pipe or a directory in its place fails
+setup with an error that names it. `--force` skips the cache and downloads the
+file again, which replaces a symlink with the downloaded file.
+
 CPU is fine here. There's no GPU or driver stack to set up. Budget about 5 GB of
 disk for the weights and 7-9 GB of memory while the server holds a 32K context.
 On a laptop expect a few tokens per second, which suits background workflows
 better than an interactive chat.
 
-Setup appends an ordinary openai runner block pointed at loopback:
+Setup adds an ordinary openai runner block pointed at loopback after what is
+already in `config.toml`:
 
 ```toml
 [runner.local]
@@ -1058,6 +1218,16 @@ network, or a tailnet address, since a server on your own side of the network
 is the one case where demanding a provider credential buys nothing. An edited
 block survives a re-run, so change the port or the model and setup will leave
 your version alone.
+
+Setup writes the whole file to a temporary file beside it and renames it into
+place, the way `cairnos config` edits it, so a reader never sees half a block.
+That has three effects. The directory holding `config.toml` has to be writable,
+not only the file. The owner and the mode stay as they were, but the new file
+gets the group a new file in that directory gets. Two edits at the same moment
+keep only one of them. A `config.toml` owned by another account is refused
+unless setup runs as root. A symlinked `config.toml` stays a link and its
+target gets the block, and a link whose target does not exist is refused with an
+error that names both.
 
 One server can feed more than CairnOS. Anything that speaks chat-completions
 takes the same endpoint, so another local tool can point at
@@ -1142,6 +1312,41 @@ the workflows directory for that reason.
 refused at validate time, and a block that is missing or lists nothing refuses
 every action.
 
+A listed name counts only in a workflow file outside the workflows directory,
+which is `workflows` under the CairnOS home. Whoever sends a definition through
+the API, or saves one there, also picks its action names, so a listed name
+proves nothing about who wrote the command. An exec action from an inline
+definition, a saved one, or any other file in that directory is refused unless
+a trusted source admits it, which those files never satisfy. The check goes by
+the directory itself, not the spelling of its path, so a path in different
+letter case or through a symlink or mount still counts as inside. Keep exec
+workflows in a directory you own and register them by path with
+`cairnos schedule add` or `cairnos webhook add`. Both run the gate over every
+action that reaches exec, as its runner or anywhere in its fallback chain, and
+refuse the workflow when the gate says no, so you find out when you add it
+rather than each time it fires. When the gate can't finish its check, for
+example because a trusted source's `git` read fails for the user running the
+command, they print a warning and add the workflow, and serve decides when it
+runs. The API, chat, A2A, replay, approval resume, and `kind = "workflow"`
+child calls resolve names only in the workflows directory, so none of them can
+start an exec workflow. `cairnos mcp serve` protects the directory it lists,
+`[mcp].workflows_dir` when that is set, as well as its home's workflows
+directory.
+
+The gate protects the workflows directories of the process that runs the
+workflow, worked out from that process's own home. `cairnos run --dir X` on a
+file in another home's workflows directory is judged against `X`, so run a
+workflow from that other home with its own `--dir`.
+
+A save through the API refuses to write over a symlink in the workflows
+directory. Every save writes a new file and renames it into place, so a link
+there, symbolic or hard, is replaced rather than written through, and the file
+it reached keeps its bytes. The saved file keeps the old file's mode and is
+owned by the user serve runs as. `cairnos suggestions apply` and
+`cairnos suggestions revert` write workflow files the same way, so they also
+replace a link with a regular file. The file they write keeps the old file's
+mode and is owned by the user who ran the command.
+
 Add a name with `cairnos config allow-action add`, and see the list with
 `cairnos config allow-action list`:
 
@@ -1178,9 +1383,12 @@ dest     = "/home/agent/source_repos/github.com/example/my-engine"
 trusted  = true
 ```
 
-The point of `allow_actions` is that an agent loop on the host cannot turn exec
-on for itself: the list lives in `config.toml`, which a workflow cannot edit,
-and serve reads it only at startup. A trusted source keeps that property. Its
+The point of `allow_actions` is that a definition a workflow or an API caller
+writes can't turn exec on by itself: the list lives in `config.toml`, which no
+API call writes, serve reads it only at startup, and it counts only for files
+outside the workflows directory. The CLI runners such as `claude` and `codex`
+run as the serve user, so whether a prompt can get them to edit `config.toml`
+depends on those tools' own settings. A trusted source keeps the same property. Its
 files change only through a push to `ref`, which the owner reviews. A file
 written into the checkout by anything on the host differs from origin's tip, so
 it never passes: a planted workflow, an in-place edit, and a commit made in the
@@ -1207,9 +1415,17 @@ The check runs a few `git` calls each time an exec action is validated, which
 is at load and again at launch. Nothing is cached, so a fetch that drops a file
 takes effect on the next check. A failed `git` call denies the action as a
 retryable error. With no `[runner.exec]` block at all, a trusted action gets a
-5-minute timeout, the engine's stock action timeout. An action an agent loop
-runs as a tool has no workflow file, so only `allow_actions` admits it.
-`sandbox_exec` keeps its own gate unchanged.
+5-minute timeout, the engine's stock action timeout.
+
+`sandbox_exec` keeps its own gate, which checks only the action's name. When
+an agent action offers `sandbox_exec` as a tool, the name checked is the agent
+action's own, so that name has to be on the `sandbox_exec` list. A key with
+`write:workflow` can send or save a definition that uses a listed name, as a
+plain action or as an agent action with the tool, so that key can run any
+command inside the container, with the image, mounts, and network the runner
+block sets. With auth off, any client that reaches the
+API can do the same. Mount only what you are willing to let that key read and
+write.
 
 ### Rate-limit windows
 

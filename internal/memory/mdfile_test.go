@@ -12,6 +12,8 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"github.com/chadit/CairnOS/internal/memory"
+	"github.com/chadit/CairnOS/internal/rootfile"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // Shared fixture literals, named so goconst stays quiet across the file.
@@ -282,6 +284,65 @@ func TestImportDirCountsAddedUpdatedUnchanged(t *testing.T) {
 	if summary, importErr := memory.ImportDir(ctx, store, dir); importErr != nil ||
 		summary != (memory.ImportSummary{Added: 1, Unchanged: 1}) {
 		t.Fatalf("mixed import = %+v err = %v, want {Added:1,Unchanged:1}", summary, importErr)
+	}
+}
+
+// TestImportDirLinks proves the import reads its files through the import
+// directory: a relative link to a sibling there imports the entry, and a link
+// out of the directory aborts the import before any write, so a cloned
+// directory cannot pull in a file from elsewhere on the machine.
+func TestImportDirLinks(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name   string
+		inside bool
+	}{
+		{name: "relative link to a sibling is imported", inside: true},
+		{name: "link out of the import directory aborts the import"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := openMemory(t)
+			ctx := t.Context()
+			base := t.TempDir()
+			dir := filepath.Join(base, "import")
+
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("mkdir import dir: %v", err)
+			}
+
+			entryID := ulid.Make().String()
+			body := memory.EncodeMarkdown(&memory.Entry{ID: entryID, Scope: scopeGlobal, Content: "linked", Importance: 50, CreatedAt: stamp(), UpdatedAt: stamp()})
+
+			target := "target.txt"
+			writeFile(t, dir, target, string(body))
+
+			if !testCase.inside {
+				writeFile(t, base, target, string(body))
+				target = filepath.Join(base, target)
+			}
+
+			symlinktest.Link(t, target, filepath.Join(dir, entryID+".md"))
+
+			summary, err := memory.ImportDir(ctx, store, dir)
+			if testCase.inside {
+				if err != nil || summary != (memory.ImportSummary{Added: 1}) {
+					t.Fatalf("import = %+v, %v; want the linked entry added", summary, err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, rootfile.ErrEscapes) {
+				t.Fatalf("import error = %v, want %v", err, rootfile.ErrEscapes)
+			}
+
+			if entries, listErr := store.List(ctx, ""); listErr != nil || len(entries) != 0 {
+				t.Fatalf("refused import left %d entries (list error %v), want none", len(entries), listErr)
+			}
+		})
 	}
 }
 

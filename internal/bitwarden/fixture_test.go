@@ -152,7 +152,7 @@ func runFakeBW(ctx context.Context, argv []string) int {
 func loadFakeSettings() (fakeSettings, error) {
 	path := fakeDirFile(fakeSettingsFile)
 
-	raw, err := os.ReadFile(path) // #nosec G304 -- a fixture path beside the fake
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return fakeSettings{}, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -249,7 +249,7 @@ func listenLoopback(ctx context.Context, port string) (net.Listener, bool) {
 // which try this is. The client starts them one at a time and every case has its
 // own record, so a plain count is enough.
 func serveAttempt(argvFile string) int {
-	raw, err := os.ReadFile(argvFile) // #nosec G304 -- a fixture path beside the fake
+	raw, err := os.ReadFile(argvFile)
 	if err != nil {
 		return 1
 	}
@@ -357,7 +357,7 @@ func fakeHandler(settings fakeSettings) http.Handler {
 			return
 		}
 
-		items, err := os.ReadFile(fakeDirFile(fakeItemsFileName)) // #nosec G304 -- a fixture path
+		items, err := os.ReadFile(fakeDirFile(fakeItemsFileName))
 		if err != nil {
 			http.Error(writer, "no items fixture", http.StatusInternalServerError)
 
@@ -422,7 +422,7 @@ func flagValue(argv []string, name string) string {
 // to stderr, the only channel it has; the case reading the record back is what
 // fails on the gap.
 func appendLine(path, line string) {
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, fixtureFilePerm) // #nosec G304 -- a fixture path
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, fixtureFilePerm)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fake bw: open record %s: %v\n", path, err)
 
@@ -503,7 +503,7 @@ func writeFixture(t *testing.T, path, content string, perm os.FileMode) {
 func recorded(t *testing.T, path string) string {
 	t.Helper()
 
-	data, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ""
 	}

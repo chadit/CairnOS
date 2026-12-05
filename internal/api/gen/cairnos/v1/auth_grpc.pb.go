@@ -41,7 +41,10 @@ type LoginServiceClient interface {
 	// is why a non-loopback bind demands TLS.
 	Login(ctx context.Context, in *LoginRequest, opts ...grpc.CallOption) (*LoginResponse, error)
 	// Revoke denylists one token by jti, or every live token minted from one
-	// access key by key id. Requires the admin scope.
+	// access key by key id. Requires the admin scope, and is scoped to the
+	// caller's workspace: a target in another workspace answers NOT_FOUND with
+	// api.revoke_target_not_found, exactly as an id that does not exist does.
+	// The host CLI `cairnos auth revoke` stays unscoped.
 	Revoke(ctx context.Context, in *RevokeRequest, opts ...grpc.CallOption) (*RevokeResponse, error)
 }
 
@@ -86,7 +89,10 @@ type LoginServiceServer interface {
 	// is why a non-loopback bind demands TLS.
 	Login(context.Context, *LoginRequest) (*LoginResponse, error)
 	// Revoke denylists one token by jti, or every live token minted from one
-	// access key by key id. Requires the admin scope.
+	// access key by key id. Requires the admin scope, and is scoped to the
+	// caller's workspace: a target in another workspace answers NOT_FOUND with
+	// api.revoke_target_not_found, exactly as an id that does not exist does.
+	// The host CLI `cairnos auth revoke` stays unscoped.
 	Revoke(context.Context, *RevokeRequest) (*RevokeResponse, error)
 	mustEmbedUnimplementedLoginServiceServer()
 }

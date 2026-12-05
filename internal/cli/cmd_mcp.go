@@ -28,10 +28,10 @@ const mcpUsage = `usage: cairnos mcp <serve|publish|import> [--dir D]
            stdout to paste into your config. Needs [mcp] registry_url.
 `
 
-// mcpRegistryTokenEnv holds the bearer token for the MCP registry. It is a
+// mcpRegistryAuthEnv holds the bearer token for the MCP registry. It is a
 // secret, so it rides the environment rather than the config file, the same
 // convention runner API keys and the store DSN follow.
-const mcpRegistryTokenEnv = "CAIRNOS_MCP_REGISTRY_TOKEN" // #nosec G101 -- environment variable name, not a credential
+const mcpRegistryAuthEnv = "CAIRNOS_MCP_REGISTRY_TOKEN"
 
 // cmdMCP dispatches the MCP subcommands. Its serve runs the stdio transport
 // only; the http transport mounts on the serve process's API mux.
@@ -130,6 +130,8 @@ func (a *App) runMCPStdio(ctx context.Context, cfg *config.Config, dir string, s
 	}
 	defer a.runCloser("secret source", closeSource)
 
+	stores.db.redactWith(source.Known())
+
 	credManager, err := buildCredentialManager(ctx, cfg, source)
 	if err != nil {
 		a.printErrf("mcp serve: %v\n", err)
@@ -137,7 +139,7 @@ func (a *App) runMCPStdio(ctx context.Context, cfg *config.Config, dir string, s
 		return ExitFailure
 	}
 
-	deps := a.registryDeps(cfg, a.logger)
+	deps := a.registryDeps(cfg, []string{filepath.Join(dir, workflowsDirName), mcpWorkflowsDir(cfg, dir)}, a.logger)
 	deps.mem, deps.rulesSvc, deps.credLookup = stores.mem, stores.rules, credManager
 
 	registry, err := newRegistry(ctx, cfg, deps)
@@ -235,7 +237,7 @@ func (a *App) cmdMCPPublish(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	client, err := mcp.NewRegistryClient(cfg.MCP.RegistryURL, a.envLookup().Get(mcpRegistryTokenEnv), nil)
+	client, err := mcp.NewRegistryClient(cfg.MCP.RegistryURL, a.envLookup().Get(mcpRegistryAuthEnv), nil)
 	if err != nil {
 		a.printErrf("mcp publish: %v\n", err)
 
@@ -299,7 +301,7 @@ func (a *App) cmdMCPImport(ctx context.Context, args []string) int {
 		return ExitUsage
 	}
 
-	client, err := mcp.NewRegistryClient(cfg.MCP.RegistryURL, a.envLookup().Get(mcpRegistryTokenEnv), nil)
+	client, err := mcp.NewRegistryClient(cfg.MCP.RegistryURL, a.envLookup().Get(mcpRegistryAuthEnv), nil)
 	if err != nil {
 		a.printErrf("mcp import: %v\n", err)
 

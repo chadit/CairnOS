@@ -6,32 +6,37 @@
 package vaulttest
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 
+	cairnstore "github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/vault"
 )
 
 // Shared fixture values; goconst applies to tests in this repo's lint policy.
 const (
-	titleAlpha   = "alpha note"
-	titleBravo   = "bravo note"
-	bodyKafka    = "kafka consumer lag spiked during the friday deploy"
-	tagInfra     = "infra"
-	tagFinance   = "finance"
-	projFinance  = "finance-app"
-	projFinTag   = "project:finance-app"
-	wordKafka    = "kafka"
-	bodyLeaf     = "leaf"
-	tagGoRules   = "go-rules"
-	titleRenamed = "renamed"
-	bodyRevised  = "second body"
-	bodySecond   = "second"
-	bodyHub      = "hub"
-	bodyRoot     = "root"
-	defaultLimit = 50
+	titleAlpha     = "alpha note"
+	titleBravo     = "bravo note"
+	bodyKafka      = "kafka consumer lag spiked during the friday deploy"
+	tagInfra       = "infra"
+	tagFinance     = "finance"
+	projFinance    = "finance-app"
+	projFinTag     = "project:finance-app"
+	wordKafka      = "kafka"
+	bodyLeaf       = "leaf"
+	tagGoRules     = "go-rules"
+	titleRenamed   = "renamed"
+	bodyRevised    = "second body"
+	bodySecond     = "second"
+	bodyHub        = "hub"
+	bodyRoot       = "root"
+	titleLeftLeaf  = "left leaf"
+	titleRightLeaf = "right leaf"
+	defaultLimit   = 50
 )
 
 // twoDocs is the document count the list and roundtrip cases expect; a named
@@ -41,6 +46,21 @@ const twoDocs = 2
 // hopsToC is the link distance from a to c in linkChain's a->b->c->d, the
 // depth the multi-hop cases query; d sits one hop past it.
 const hopsToC = 2
+
+// otherWorkspace is a second tenant for the link isolation case.
+const otherWorkspace = "other-team"
+
+// Sizes past the old per-statement limits. A Postgres statement binds at most
+// 65,535 parameters, so the old link insert (three a link) failed past 21,845
+// links and the old scope query failed past 65,535 ids; SQLite's old limits
+// were lower. One more than each keeps both backends honest.
+const (
+	linksPastInsertLimit = 21_846
+	idsPastScopeLimit    = 65_536
+)
+
+// invalidUTF8 carries a byte that is not valid UTF-8 in any position.
+const invalidUTF8 = "bad\xffid"
 
 // OpenFunc hands the suite a fresh, empty vault store. The implementation
 // registers cleanup (t.Cleanup with Close) so each subtest gets an isolated
@@ -72,6 +92,16 @@ func RunConformance[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
 		{name: "QueryCombinesTagAndTraversal", run: testQueryCombined},
 		{name: "QueryKeywordText", run: testQueryKeyword},
 		{name: "SemanticQueryFallsBackToKeyword", run: testSemanticFallsBack},
+		{name: "PutStoresEveryLink", run: testPutStoresEveryLink},
+		{name: "RePutReplacesLinkSet", run: testRePutReplacesLinkSet},
+		{name: "LinkRowsStayInWorkspace", run: testLinkRowsStayInWorkspace},
+		{name: "QueryHopExpandsEverySource", run: testQueryHopExpandsEverySource},
+		{name: "PutRejectsInvalidUTF8", run: testPutRejectsInvalidUTF8},
+		{name: "SameIDPutAndGetPerWorkspace", run: testSameIDPutAndGetPerWorkspace},
+		{name: "SameIDQueryAndLinksPerWorkspace", run: testSameIDQueryAndLinksPerWorkspace},
+		{name: "SameIDDeleteLeavesOtherWorkspace", run: testSameIDDeleteLeavesOtherWorkspace},
+		{name: "PutStoresLinksPastParameterLimits", run: testPutStoresLinksPastParameterLimits},
+		{name: "QueryScopePastParameterLimits", run: testQueryScopePastParameterLimits},
 	}
 
 	for _, tt := range cases {
@@ -82,35 +112,64 @@ func RunConformance[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
 	}
 }
 
-// put stages one document and returns its id.
+// put stages one document in the default workspace and returns its id.
 func put(t *testing.T, store vault.Store, doc *vault.Document) string {
 	t.Helper()
 
-	id, err := store.Put(t.Context(), doc)
+	return putIn(t.Context(), t, store, doc)
+}
+
+// putIn stages one document in the workspace on ctx and returns its id.
+func putIn(ctx context.Context, t *testing.T, store vault.Store, doc *vault.Document) string {
+	t.Helper()
+
+	id, err := store.Put(ctx, doc)
 	if err != nil {
-		t.Fatalf("put %q: %v", doc.Title, err)
+		t.Fatalf("put %q in %s: %v", doc.Title, cairnstore.WorkspaceFromContext(ctx), err)
 	}
 
 	return id
 }
 
-// queryIDs runs a query and returns the hit ids in result order. The query is
-// taken by pointer so the wide vault.Query struct does not copy per call
-// (gocritic hugeParam); callers pass &vault.Query{...}.
+// get fetches one document by id in the default workspace.
+func get(t *testing.T, store vault.Store, id string) vault.Document {
+	t.Helper()
+
+	return getIn(t.Context(), t, store, id)
+}
+
+// getIn fetches one document by id in the workspace on ctx.
+func getIn(ctx context.Context, t *testing.T, store vault.Store, id string) vault.Document {
+	t.Helper()
+
+	doc, err := store.Get(ctx, id)
+	if err != nil {
+		t.Fatalf("get %s in %s: %v", id, cairnstore.WorkspaceFromContext(ctx), err)
+	}
+
+	return doc
+}
+
+// queryIDs runs a query in the default workspace and returns the hit ids in
+// result order. The query is taken by pointer so the wide vault.Query struct
+// does not copy per call (gocritic hugeParam); callers pass &vault.Query{...}.
 func queryIDs(t *testing.T, store vault.Store, query *vault.Query) []string {
 	t.Helper()
 
-	result, err := store.Query(t.Context(), query)
+	return docIDs(queryIn(t.Context(), t, store, query))
+}
+
+// queryIn runs a query in the workspace on ctx and returns the matched
+// documents in result order, for cases that check more than the ids.
+func queryIn(ctx context.Context, t *testing.T, store vault.Store, query *vault.Query) []vault.Document {
+	t.Helper()
+
+	result, err := store.Query(ctx, query)
 	if err != nil {
-		t.Fatalf("query %+v: %v", query, err)
+		t.Fatalf("query %+v in %s: %v", query, cairnstore.WorkspaceFromContext(ctx), err)
 	}
 
-	ids := make([]string, len(result.Documents))
-	for idx := range result.Documents {
-		ids[idx] = result.Documents[idx].ID
-	}
-
-	return ids
+	return result.Documents
 }
 
 func testSatisfiesInterface[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
@@ -429,5 +488,207 @@ func testSemanticFallsBack[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
 
 	if plain.Fallback {
 		t.Error("plain keyword query set Fallback")
+	}
+}
+
+// sortedCopy returns the ids sorted, so a link set compares without regard to
+// the order a backend returns it in.
+func sortedCopy(ids []string) []string {
+	return slices.Sorted(slices.Values(ids))
+}
+
+// testPutStoresEveryLink writes one document with several links and checks
+// that each link comes back on Get and each target derives the backlink.
+func testPutStoresEveryLink[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+
+	targets := []string{
+		put(t, db, &vault.Document{Title: "target one", Body: bodyLeaf}),
+		put(t, db, &vault.Document{Title: "target two", Body: bodyLeaf}),
+		put(t, db, &vault.Document{Title: "target three", Body: bodyLeaf}),
+	}
+	hubID := put(t, db, &vault.Document{Title: titleAlpha, Body: bodyHub, Links: targets})
+
+	if got := sortedCopy(get(t, db, hubID).Links); !slices.Equal(got, sortedCopy(targets)) {
+		t.Errorf("hub links = %v, want %v", got, sortedCopy(targets))
+	}
+
+	for _, targetID := range targets {
+		if backlinks := get(t, db, targetID).Backlinks; !slices.Equal(backlinks, []string{hubID}) {
+			t.Errorf("target %s backlinks = %v, want [%s]", targetID, backlinks, hubID)
+		}
+	}
+}
+
+// testRePutReplacesLinkSet overwrites a document with a different link set:
+// the dropped target loses its backlink and the added one gains it.
+func testRePutReplacesLinkSet[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+
+	droppedID := put(t, db, &vault.Document{Title: "dropped target", Body: bodyLeaf})
+	keptID := put(t, db, &vault.Document{Title: "kept target", Body: bodyLeaf})
+	addedID := put(t, db, &vault.Document{Title: "added target", Body: bodyLeaf})
+
+	hubID := put(t, db, &vault.Document{Title: titleAlpha, Body: bodyHub, Links: []string{droppedID, keptID}})
+	put(t, db, &vault.Document{ID: hubID, Title: titleAlpha, Body: bodyHub, Links: []string{keptID, addedID}})
+
+	want := sortedCopy([]string{keptID, addedID})
+	if got := sortedCopy(get(t, db, hubID).Links); !slices.Equal(got, want) {
+		t.Errorf("hub links after re-put = %v, want %v", got, want)
+	}
+
+	if backlinks := get(t, db, droppedID).Backlinks; len(backlinks) != 0 {
+		t.Errorf("dropped target kept backlinks %v", backlinks)
+	}
+
+	if backlinks := get(t, db, addedID).Backlinks; !slices.Equal(backlinks, []string{hubID}) {
+		t.Errorf("added target backlinks = %v, want [%s]", backlinks, hubID)
+	}
+}
+
+// testLinkRowsStayInWorkspace links to the same target from two workspaces.
+// Each workspace's link rows must stay its own: the target's backlinks name
+// only its own workspace's hub, and no traversal follows a link row written
+// in the other workspace.
+func testLinkRowsStayInWorkspace[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+	other := cairnstore.ContextWithWorkspace(t.Context(), otherWorkspace)
+
+	leafID := put(t, db, &vault.Document{Title: titleBravo, Body: bodyLeaf})
+	hubID := put(t, db, &vault.Document{Title: titleAlpha, Body: bodyHub, Links: []string{leafID}})
+
+	strayID, err := db.Put(other, &vault.Document{Title: "stray hub", Body: bodyHub, Links: []string{leafID}})
+	if err != nil {
+		t.Fatalf("put in %s: %v", otherWorkspace, err)
+	}
+
+	if backlinks := get(t, db, leafID).Backlinks; !slices.Equal(backlinks, []string{hubID}) {
+		t.Errorf("leaf backlinks = %v, want only the same-workspace hub %s", backlinks, hubID)
+	}
+
+	fromStray, err := db.Query(other, &vault.Query{LinkedFrom: strayID, Hops: 1})
+	if err != nil {
+		t.Fatalf("query from the stray hub: %v", err)
+	}
+
+	if len(fromStray.Documents) != 0 {
+		t.Errorf("query from the stray hub returned %d documents, want none", len(fromStray.Documents))
+	}
+
+	fromHub, err := db.Query(other, &vault.Query{LinkedFrom: hubID, Hops: 1})
+	if err != nil {
+		t.Fatalf("query from the default hub in %s: %v", otherWorkspace, err)
+	}
+
+	if len(fromHub.Documents) != 0 {
+		t.Errorf("query from the default hub in %s returned %d documents, want none", otherWorkspace, len(fromHub.Documents))
+	}
+
+	// startID links to the stray hub, whose own link rows live in the other
+	// workspace and point back at the default leaf. Reaching that leaf in two
+	// hops would mean the traversal read the other workspace's link rows.
+	startID := put(t, db, &vault.Document{Title: "start", Body: bodyRoot, Links: []string{strayID}})
+	if ids := queryIDs(t, db, &vault.Query{LinkedFrom: startID, Hops: hopsToC}); len(ids) != 0 {
+		t.Errorf("two-hop from %s through the stray hub = %v, want none", startID, ids)
+	}
+}
+
+// testQueryHopExpandsEverySource reaches two sources in the first hop and
+// needs the second hop to expand both of them.
+func testQueryHopExpandsEverySource[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+
+	leftLeafID := put(t, db, &vault.Document{Title: titleLeftLeaf, Body: bodyLeaf})
+	rightLeafID := put(t, db, &vault.Document{Title: titleRightLeaf, Body: bodyLeaf})
+	leftID := put(t, db, &vault.Document{Title: "left", Body: bodySecond, Links: []string{leftLeafID}})
+	rightID := put(t, db, &vault.Document{Title: "right", Body: bodySecond, Links: []string{rightLeafID}})
+	rootID := put(t, db, &vault.Document{Title: titleAlpha, Body: bodyRoot, Links: []string{leftID, rightID}})
+
+	want := sortedCopy([]string{leftID, rightID, leftLeafID, rightLeafID})
+	if got := sortedCopy(queryIDs(t, db, &vault.Query{LinkedFrom: rootID, Hops: hopsToC})); !slices.Equal(got, want) {
+		t.Errorf("two-hop from %s = %v, want %v", rootID, got, want)
+	}
+}
+
+// testPutRejectsInvalidUTF8 refuses an id or a link that is not valid UTF-8,
+// and writes nothing for either.
+func testPutRejectsInvalidUTF8[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+
+	cases := []struct {
+		doc  *vault.Document
+		name string
+	}{
+		{name: "id", doc: &vault.Document{ID: invalidUTF8, Title: titleAlpha, Body: bodyLeaf}},
+		{name: "link", doc: &vault.Document{Title: titleAlpha, Body: bodyHub, Links: []string{invalidUTF8}}},
+	}
+
+	for _, tt := range cases {
+		if _, err := db.Put(t.Context(), tt.doc); !errors.Is(err, vault.ErrInvalidText) {
+			t.Errorf("put with an invalid %s: error = %v, want ErrInvalidText", tt.name, err)
+		}
+	}
+
+	listed, err := db.List(t.Context(), defaultLimit)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+
+	if len(listed) != 0 {
+		t.Errorf("list after refused puts = %d documents, want none", len(listed))
+	}
+}
+
+// manyLinks returns count distinct link targets that name no stored document.
+func manyLinks(count int) []string {
+	links := make([]string, 0, count)
+	for idx := range count {
+		links = append(links, fmt.Sprintf("unstored-target-%d", idx))
+	}
+
+	return links
+}
+
+// testPutStoresLinksPastParameterLimits writes one document with more links
+// than the old link insert could bind, and checks every link comes back.
+func testPutStoresLinksPastParameterLimits[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+	links := manyLinks(linksPastInsertLimit)
+
+	hubID := put(t, db, &vault.Document{Title: titleAlpha, Body: bodyHub, Links: links})
+
+	if got := sortedCopy(get(t, db, hubID).Links); !slices.Equal(got, sortedCopy(links)) {
+		t.Errorf("Get returned %d links, want the %d that Put wrote", len(got), len(links))
+	}
+}
+
+// testQueryScopePastParameterLimits links one document to more ids than the old
+// scope query could bind. Two of them are stored documents, and a one-hop query
+// must return exactly those two.
+func testQueryScopePastParameterLimits[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+
+	leftID := put(t, db, &vault.Document{Title: titleLeftLeaf, Body: bodyLeaf})
+	rightID := put(t, db, &vault.Document{Title: titleRightLeaf, Body: bodyLeaf})
+	links := append(manyLinks(idsPastScopeLimit), leftID, rightID)
+	rootID := put(t, db, &vault.Document{Title: titleAlpha, Body: bodyRoot, Links: links})
+
+	want := sortedCopy([]string{leftID, rightID})
+	if got := sortedCopy(queryIDs(t, db, &vault.Query{LinkedFrom: rootID, Hops: 1})); !slices.Equal(got, want) {
+		t.Errorf("one-hop from %s over %d links = %v, want %v", rootID, len(links), got, want)
 	}
 }

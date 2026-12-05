@@ -1,7 +1,9 @@
 package auth_test
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -106,6 +108,101 @@ func TestVerifyKeyRejectsMalformedHash(t *testing.T) {
 
 			if err := auth.VerifyKey("secret", tt.hash); !errors.Is(err, auth.ErrHashMalformed) {
 				t.Fatalf("VerifyKey error = %v, want ErrHashMalformed", err)
+			}
+		})
+	}
+}
+
+// Digest lengths on either side of the 32 bytes the package writes.
+const (
+	digestOneShort = 31
+	digestOneLong  = 33
+)
+
+// TestVerifyKeyRejectsDigestOfWrongLength swaps the digest of a real stored
+// hash for one of another length. Each must come back as a malformed hash: an
+// empty digest used to panic inside argon2, and any other length was compared
+// as if it were a valid hash.
+func TestVerifyKeyRejectsDigestOfWrongLength(t *testing.T) {
+	t.Parallel()
+
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: testLabel, Scopes: []string{auth.ScopeReadRun}}, baseTime(), authtest.FloorHashCost())
+
+	_, secret, err := auth.SplitKey(plaintext)
+	if err != nil {
+		t.Fatalf("SplitKey(%q): %v", plaintext, err)
+	}
+
+	cases := []struct {
+		name   string
+		digest []byte
+	}{
+		{name: "empty digest", digest: nil},
+		{name: "one byte digest", digest: []byte{1}},
+		{name: "one byte short", digest: make([]byte, digestOneShort)},
+		{name: "one byte long", digest: make([]byte, digestOneLong)},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cut := strings.LastIndex(key.Hash, "$")
+			damaged := key.Hash[:cut+1] + base64.RawStdEncoding.EncodeToString(tt.digest)
+
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					t.Errorf("VerifyKey panicked on a %d-byte digest: %v", len(tt.digest), recovered)
+				}
+			}()
+
+			if err := auth.VerifyKey(secret, damaged); !errors.Is(err, auth.ErrHashMalformed) {
+				t.Errorf("VerifyKey error = %v, want ErrHashMalformed", err)
+			}
+		})
+	}
+}
+
+// TestVerifyKeyRejectsZeroCost swaps the cost field of a real stored hash for
+// one with a zero memory, time, or thread cost. Each must come back as a
+// malformed hash: argon2 panics on a zero time or thread cost, and raises a
+// zero memory cost to its floor without saying so.
+func TestVerifyKeyRejectsZeroCost(t *testing.T) {
+	t.Parallel()
+
+	cost := authtest.FloorHashCost()
+	key, plaintext := auth.NewKey(auth.KeySpec{Label: testLabel, Scopes: []string{auth.ScopeReadRun}}, baseTime(), cost)
+
+	_, secret, err := auth.SplitKey(plaintext)
+	if err != nil {
+		t.Fatalf("SplitKey(%q): %v", plaintext, err)
+	}
+
+	cases := []struct {
+		name   string
+		params string
+	}{
+		{name: "zero memory", params: fmt.Sprintf("m=0,t=%d,p=%d", cost.Time, cost.Threads)},
+		{name: "zero time", params: fmt.Sprintf("m=%d,t=0,p=%d", cost.MemoryKiB, cost.Threads)},
+		{name: "zero threads", params: fmt.Sprintf("m=%d,t=%d,p=0", cost.MemoryKiB, cost.Time)},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fields := strings.Split(key.Hash, "$")
+			fields[3] = tt.params
+			damaged := strings.Join(fields, "$")
+
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					t.Errorf("VerifyKey panicked on %q: %v", tt.params, recovered)
+				}
+			}()
+
+			if err := auth.VerifyKey(secret, damaged); !errors.Is(err, auth.ErrHashMalformed) {
+				t.Errorf("VerifyKey error = %v, want ErrHashMalformed", err)
 			}
 		})
 	}

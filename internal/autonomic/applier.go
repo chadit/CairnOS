@@ -28,11 +28,12 @@ package autonomic
 import (
 	"context"
 	"fmt"
-	"os"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/atomicfile"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
@@ -179,7 +180,7 @@ func (a *Applier) Revert(ctx context.Context, workflowName string) (RevertResult
 		return RevertResult{}, err
 	}
 
-	if writeErr := os.WriteFile(path, []byte(latest.DefinitionTOML), applyFilePerm); writeErr != nil {
+	if writeErr := replaceWorkflow(path, []byte(latest.DefinitionTOML)); writeErr != nil {
 		return RevertResult{}, fmt.Errorf("auto-revert: write workflow %s: %w", workflowName, writeErr)
 	}
 
@@ -202,6 +203,20 @@ func (a *Applier) Revert(ctx context.Context, workflowName string) (RevertResult
 	return result, nil
 }
 
+// replaceWorkflow writes a workflow file by rename, so a symlink or hard link
+// in the workflows directory is replaced rather than written through, and the
+// file it reached keeps its bytes. The new file keeps the old one's mode. The
+// applier has no logger, so an unflushed directory is reported on the default.
+func replaceWorkflow(path string, content []byte) error {
+	mode := atomicfile.Mode{Perm: atomicfile.ExistingPerm(path, applyFilePerm)}
+
+	if err := atomicfile.Replace(path, content, mode, slog.Default()); err != nil {
+		return fmt.Errorf("rename a new %s into place: %w", path, err)
+	}
+
+	return nil
+}
+
 // applyToFile loads the workflow file, captures its current bytes as the
 // rollback point, appends the annotation, writes the file, and records the
 // audit row.
@@ -217,7 +232,7 @@ func (a *Applier) applyToFile(ctx context.Context, suggestion *store.Suggestion,
 
 	updated := annotate(priorBytes, suggestion)
 
-	if writeFileErr := os.WriteFile(path, updated, applyFilePerm); writeFileErr != nil {
+	if writeFileErr := replaceWorkflow(path, updated); writeFileErr != nil {
 		return ApplyResult{}, fmt.Errorf("auto-apply: write workflow %s: %w", workflowName, writeFileErr)
 	}
 
@@ -282,24 +297,21 @@ func (a *Applier) actor() string {
 }
 
 // loadWorkflowFile finds the file the workflow name lives in and returns its
-// path, raw bytes, and parsed form (for the hash). It scans the workflows
-// directory because a file's name on disk need not match the workflow name
-// inside it.
+// path, raw bytes, and parsed form (for the hash), the bytes and the hash from
+// the same read. It scans the workflows directory because a file's name on
+// disk need not match the workflow name inside it.
 func (a *Applier) loadWorkflowFile(workflowName string) (string, []byte, *workflow.Workflow, error) {
 	path, err := a.findWorkflowPath(workflowName)
 	if err != nil {
 		return "", nil, nil, err
 	}
 
-	data, err := os.ReadFile(path) // #nosec G304 -- the path comes from the workflows directory scan, not external input
-	if err != nil {
-		return "", nil, nil, fmt.Errorf("auto-apply: read workflow %s: %w", workflowName, err)
-	}
-
 	flow, err := workflow.Load(path)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("auto-apply: parse workflow %s: %w", workflowName, err)
 	}
+
+	data := flow.Source()
 
 	return path, data, flow, nil
 }

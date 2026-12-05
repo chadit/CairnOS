@@ -871,12 +871,13 @@ type sourceWiring struct {
 
 // sourcesFor builds the wiring every entry point shares, so a local run and
 // serve agree on which names exist and which checkouts exec trusts.
-func sourcesFor(sources map[string]config.Source) *sourceWiring {
-	return &sourceWiring{specs: sourceSpecs(sources), trust: execTrust(sources)}
+func sourcesFor(sources map[string]config.Source, workflowsDirs []string) *sourceWiring {
+	return &sourceWiring{specs: sourceSpecs(sources), trust: execTrust(sources, workflowsDirs)}
 }
 
-// execTrust collects the specs of the sources marked trusted, in name order.
-func execTrust(sources map[string]config.Source) builtins.ExecTrust {
+// execTrust collects the specs of the sources marked trusted, in name order,
+// and names workflowsDirs, where allow_actions admits nothing.
+func execTrust(sources map[string]config.Source, workflowsDirs []string) builtins.ExecTrust {
 	var trusted []sourcesync.Spec
 
 	for _, spec := range sourceSpecs(sources) {
@@ -885,7 +886,7 @@ func execTrust(sources map[string]config.Source) builtins.ExecTrust {
 		}
 	}
 
-	return builtins.ExecTrust{Git: sourcesync.GitCommandWith(os.Environ()), Sources: trusted}
+	return builtins.ExecTrust{Git: sourcesync.GitCommandWith(os.Environ()), WorkflowsDirs: workflowsDirs, Sources: trusted}
 }
 
 // sourceReconciler is serve's workflow discovery for one source by name. A
@@ -946,13 +947,15 @@ type registryDeps struct {
 }
 
 // registryDeps returns the dependencies every entry point shares, with every
-// seam nil, for the caller to fill. logger is the one the runners log through,
-// taken here so an entry point with its own logger cannot forget to set it.
-func (a *App) registryDeps(cfg *config.Config, logger *slog.Logger) *registryDeps {
+// seam nil, for the caller to fill. workflowsDirs and logger are taken here so
+// no entry point can forget them: workflowsDirs are every directory the entry
+// point resolves workflow names in, which the exec gate refuses allow_actions
+// from.
+func (a *App) registryDeps(cfg *config.Config, workflowsDirs []string, logger *slog.Logger) *registryDeps {
 	return &registryDeps{
 		env:             a.envLookup(),
 		runnerTransport: a.runnerTransport,
-		sources:         sourcesFor(cfg.Sources),
+		sources:         sourcesFor(cfg.Sources, workflowsDirs),
 		logger:          logger,
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/localmodel"
 	"github.com/chadit/CairnOS/internal/nettest"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // artifactName labels the fixture artifact in progress output and errors.
@@ -83,6 +84,42 @@ func TestFetchSkipsVerifiedFileWithoutDownloading(t *testing.T) {
 
 	if !result.Skipped {
 		t.Error("second fetch did not report a skip")
+	}
+
+	if hits != 0 {
+		t.Errorf("server saw %d requests, want 0", hits)
+	}
+}
+
+// TestFetchFollowsALinkedCachedFile proves a link at the destination, such as
+// one into a shared model store, counts as the cached artifact when its target
+// hashes to the pin: Fetch reports a skip and sends no request.
+func TestFetchFollowsALinkedCachedFile(t *testing.T) {
+	t.Parallel()
+
+	payload := []byte("model weights")
+	target := filepath.Join(t.TempDir(), "elsewhere.gguf")
+
+	if err := os.WriteFile(target, payload, 0o600); err != nil {
+		t.Fatalf("seed link target: %v", err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "weights.gguf")
+	symlinktest.Link(t, target, dest)
+
+	var hits int
+
+	server := nettest.New(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+
+		writeResponse(t, w, payload)
+	}))
+
+	art := localmodel.Artifact{Name: artifactName, URL: server.URL, SHA256: digestOf(payload)}
+
+	result, err := localmodel.Fetch(t.Context(), &art, dest, localmodel.FetchOptions{Client: server.Client()})
+	if err != nil || !result.Skipped {
+		t.Fatalf("fetch through a linked cache = %+v, %v; want a skip", result, err)
 	}
 
 	if hits != 0 {

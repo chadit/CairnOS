@@ -176,7 +176,10 @@ func validateMethod(task *runner.Task) error {
 	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead:
 		return nil
 	default:
-		return paramError(HTTPName, "method", "must be a standard HTTP verb, got "+method)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: HTTPName + ".bad_method",
+			Message: "method must be a standard HTTP verb, got " + method,
+		}
 	}
 }
 
@@ -437,7 +440,10 @@ func applyHeaders(request *http.Request, value any) error {
 
 	headers, isMap := value.(map[string]any)
 	if !isMap {
-		return paramError(HTTPName, "headers", "must be a map of string to string")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: HTTPName + ".bad_headers",
+			Message: "headers must be a map of string to string",
+		}
 	}
 
 	for key, raw := range headers {
@@ -465,7 +471,10 @@ func queryValues(value any) (url.Values, error) {
 
 	query, isMap := value.(map[string]any)
 	if !isMap {
-		return nil, paramError(HTTPName, "query", "must be a map of string to string")
+		return nil, &runner.Error{
+			Class: runner.ClassPermanent, Code: HTTPName + ".bad_query",
+			Message: "query must be a map of string to string",
+		}
 	}
 
 	values := make(url.Values, len(query))

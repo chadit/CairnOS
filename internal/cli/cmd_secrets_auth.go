@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/chadit/CairnOS/internal/atomicfile"
 	"github.com/chadit/CairnOS/internal/bitwarden"
 	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/environ"
@@ -285,9 +286,9 @@ func readConfigForEdit(dir string) (string, []byte, os.FileMode, error) {
 // file in the CairnOS home, not beside a symlinked config's target, so relative
 // paths resolve exactly as they will when the command loads the real file.
 func checkConfigLoads(dir string, content []byte, lookup environ.Lookup) error {
-	tempPath, err := stageTemp(filepath.Join(dir, configFileName+".check"), content, tempMode{perm: filePerm})
+	tempPath, err := atomicfile.Stage(filepath.Join(dir, configFileName+".check"), content, atomicfile.Mode{Perm: filePerm})
 	if err != nil {
-		return err
+		return fmt.Errorf("stage the edited config to check it: %w", err)
 	}
 
 	var loadErr error
@@ -296,7 +297,7 @@ func checkConfigLoads(dir string, content []byte, lookup environ.Lookup) error {
 		loadErr = fmt.Errorf("the edited config does not load: %w", err)
 	}
 
-	return errors.Join(loadErr, removeLeftover(tempPath))
+	return errors.Join(loadErr, atomicfile.RemoveLeftover(tempPath))
 }
 
 // writeCredentials prompts for the four values and writes the ones the
@@ -342,7 +343,11 @@ func (a *App) createCredentialsFile(path string, content []byte) error {
 		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 
-	return a.createFileAtomic(path, content, envFilePerm)
+	if err := atomicfile.Create(path, content, envFilePerm, a.logger); err != nil {
+		return fmt.Errorf("publish the credentials file: %w", err)
+	}
+
+	return nil
 }
 
 // promptCredentials collects the four values, in the order an operator would

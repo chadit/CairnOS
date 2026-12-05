@@ -154,8 +154,7 @@ func (c *CLI) ExecuteStream(ctx context.Context, task *runner.Task, stream chan<
 	start := time.Now()
 
 	piped, err := startPiped(runCtx, func() *exec.Cmd {
-		// #nosec G204 -- the binary and argv template come from the operator's
-		// own runner config block, not from workflow params or network input.
+		// #nosec G204 -- the operator's runner block names the CLI; a workflow prompt only fills an argument, and one that reads as a flag is refused
 		cmd := exec.CommandContext(runCtx, c.binary, substitutePrompt(c.args, prompt)...)
 		cmd.WaitDelay = cliWaitDelay
 		groupProcess(cmd)

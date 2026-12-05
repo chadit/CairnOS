@@ -38,9 +38,10 @@ CREATE TABLE IF NOT EXISTS auth_denylist (
 CREATE INDEX IF NOT EXISTS idx_auth_denylist_expires ON auth_denylist(expires_at);
 
 CREATE TABLE IF NOT EXISTS auth_issued (
-    jti        TEXT PRIMARY KEY,
-    sub        TEXT NOT NULL DEFAULT '',
-    expires_at TIMESTAMPTZ NOT NULL
+    jti          TEXT PRIMARY KEY,
+    sub          TEXT NOT NULL DEFAULT '',
+    workspace_id TEXT NOT NULL DEFAULT 'default',
+    expires_at   TIMESTAMPTZ NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_auth_issued_expires ON auth_issued(expires_at);
@@ -75,7 +76,42 @@ func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 		return nil, fmt.Errorf("create auth schema: %w", execErr)
 	}
 
+	if migrateErr := addPostgresIssuedWorkspaceColumn(ctx, pool); migrateErr != nil {
+		pool.Close()
+
+		return nil, migrateErr
+	}
+
 	return &Postgres{pool: pool}, nil
+}
+
+// addPostgresIssuedWorkspaceColumn adds auth_issued.workspace_id to a database
+// created before revocation was workspace-scoped; old rows read as the default
+// workspace until they expire. It probes first because ALTER TABLE takes an
+// ACCESS EXCLUSIVE lock even when IF NOT EXISTS finds the column, and a node
+// opening behind a long transaction would queue every login behind it.
+func addPostgresIssuedWorkspaceColumn(ctx context.Context, pool *pgxpool.Pool) error {
+	var present bool
+
+	err := pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'auth_issued' AND column_name = 'workspace_id')`).
+		Scan(&present)
+	if err != nil {
+		return fmt.Errorf("probe auth_issued columns: %w", err)
+	}
+
+	if present {
+		return nil
+	}
+
+	// IF NOT EXISTS covers another node adding the column after the probe.
+	_, err = pool.Exec(ctx, "ALTER TABLE auth_issued ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default'")
+	if err != nil {
+		return fmt.Errorf("add auth_issued.workspace_id: %w", err)
+	}
+
+	return nil
 }
 
 // Close releases the connection pool.
@@ -164,38 +200,40 @@ func (s *Postgres) SetKeyEnabled(ctx context.Context, id string, enabled bool) e
 	return nil
 }
 
-// RecordIssued persists one minted token's jti, sub, and exp so RevokeToken
-// can deny it until its real exp and RevokeKey can bound its window. The jti
-// is unique, so an unexpected re-mint of the same id just refreshes the row.
-func (s *Postgres) RecordIssued(ctx context.Context, jti, sub string, exp time.Time) error {
+// RecordIssued persists one minted token so RevokeToken can deny it until its
+// real exp from inside its workspace, and RevokeKey can bound its window. The
+// jti is unique, so an unexpected re-mint of the same id just refreshes the row.
+func (s *Postgres) RecordIssued(ctx context.Context, token IssuedToken) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO auth_issued (jti, sub, expires_at)
-		 VALUES ($1, $2, $3)
-		 ON CONFLICT (jti) DO UPDATE SET sub = EXCLUDED.sub, expires_at = EXCLUDED.expires_at`,
-		jti, sub, exp.UTC())
+		`INSERT INTO auth_issued (jti, sub, workspace_id, expires_at)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (jti) DO UPDATE SET sub = EXCLUDED.sub,
+		     workspace_id = EXCLUDED.workspace_id, expires_at = EXCLUDED.expires_at`,
+		token.JTI, token.Subject, token.Workspace, token.Expires.UTC())
 	if err != nil {
-		return fmt.Errorf("record issued token %s: %w", jti, err)
+		return fmt.Errorf("record issued token %s: %w", token.JTI, err)
 	}
 
 	return nil
 }
 
-// IssuedExp returns the recorded exp for one token id, reporting false when
-// no row exists.
-func (s *Postgres) IssuedExp(ctx context.Context, jti string) (time.Time, bool, error) {
-	var exp time.Time
+// Issued returns the recorded row for one token id, reporting false when no
+// row exists.
+func (s *Postgres) Issued(ctx context.Context, jti string) (IssuedToken, bool, error) {
+	token := IssuedToken{JTI: jti}
 
 	err := s.pool.QueryRow(ctx,
-		"SELECT expires_at FROM auth_issued WHERE jti = $1", jti).Scan(&exp)
+		"SELECT sub, workspace_id, expires_at FROM auth_issued WHERE jti = $1", jti).
+		Scan(&token.Subject, &token.Workspace, &token.Expires)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
+		return IssuedToken{}, false, nil
 	}
 
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("issued exp for %s: %w", jti, err)
+		return IssuedToken{}, false, fmt.Errorf("issued token %s: %w", jti, err)
 	}
 
-	return exp, true, nil
+	return token, true, nil
 }
 
 // MaxIssuedExp returns the latest exp across one subject's recorded tokens,

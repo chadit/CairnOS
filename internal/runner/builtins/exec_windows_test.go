@@ -27,7 +27,7 @@ func TestExecLeavesPWDAloneOnWindows(t *testing.T) {
 		return strings.HasPrefix(strings.ToUpper(entry), pwdName+"=")
 	})
 
-	built, err := builtins.ExecFactoryWithHostEnv(nil, inherited, builtins.ExecTrust{})(execConfig(nil))
+	built, err := builtins.ExecFactoryWithHostEnv(nil, inherited, workflowsTrust(t))(execConfig(nil))
 	if err != nil {
 		t.Fatalf("build exec: %v", err)
 	}

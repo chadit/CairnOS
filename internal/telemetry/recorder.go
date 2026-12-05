@@ -27,7 +27,7 @@ const (
 	metricRunDuration        = "cairnos_run_duration_seconds"
 	metricActions            = "cairnos_actions_total"
 	metricActionDuration     = "cairnos_action_duration_seconds"
-	metricTokens             = "cairnos_tokens_total" // #nosec G101 -- metric name, not a credential
+	metricTokens             = "cairnos_tokens_total" // #nosec G101 -- holds the metric name for the count of model tokens, not a token
 	metricCost               = "cairnos_cost_usd_total"
 	metricCacheHits          = "cairnos_cache_hits_total"
 	metricCacheMisses        = "cairnos_cache_misses_total"
@@ -90,7 +90,7 @@ const (
 	attrIteration    = "iteration"
 	attrInputTokens  = "input_tokens"
 	attrOutputTokens = "output_tokens"
-	attrCachedTokens = "cached_tokens" // #nosec G101 -- span attribute name, not a credential
+	attrCachedTokens = "cached_tokens" // #nosec G101 -- holds the span attribute name for the count of cached model tokens, not a token
 	attrCostUSD      = "cost_usd"
 	attrLatencyMS    = "latency_ms"
 )

@@ -90,11 +90,17 @@ type Key struct {
 // empty key workspace onto the default so a pre-tenancy key still mints
 // default-workspace tokens.
 func keyWorkspace(key *Key) string {
-	if key.Workspace == "" {
+	return workspaceOrDefault(key.Workspace)
+}
+
+// workspaceOrDefault maps an empty workspace onto the default, the reading
+// every pre-tenancy key, token and ledger row gets.
+func workspaceOrDefault(workspace string) string {
+	if workspace == "" {
 		return defaultWorkspace
 	}
 
-	return key.Workspace
+	return workspace
 }
 
 // KeySpec is what an admin chooses for a new access key. Label and Workspace
@@ -158,7 +164,7 @@ func VerifyKey(secret, encoded string) error {
 		return err
 	}
 
-	got := argon2.IDKey([]byte(secret), salt, params.Time, params.MemoryKiB, params.Threads, uint32(len(want))) // #nosec G115 -- hash length is the fixed argonKeyLen
+	got := argon2.IDKey([]byte(secret), salt, params.Time, params.MemoryKiB, params.Threads, argonKeyLen)
 
 	if subtle.ConstantTimeCompare(got, want) != 1 {
 		return ErrKeyMismatch
@@ -198,6 +204,12 @@ func parsePHC(encoded string) ([]byte, []byte, HashCost, error) {
 		return nil, nil, HashCost{}, fmt.Errorf("%w: parameters: %w", ErrHashMalformed, err)
 	}
 
+	// hashSecret never writes a zero cost, because withDefault fills each one,
+	// and argon2 panics on a zero pass or lane count.
+	if params.MemoryKiB == 0 || params.Time == 0 || params.Threads == 0 {
+		return nil, nil, HashCost{}, fmt.Errorf("%w: zero cost in %q", ErrHashMalformed, fields[3])
+	}
+
 	salt, err := base64.RawStdEncoding.DecodeString(fields[4])
 	if err != nil {
 		return nil, nil, HashCost{}, fmt.Errorf("%w: salt: %w", ErrHashMalformed, err)
@@ -206,6 +218,12 @@ func parsePHC(encoded string) ([]byte, []byte, HashCost, error) {
 	digest, err := base64.RawStdEncoding.DecodeString(fields[5])
 	if err != nil {
 		return nil, nil, HashCost{}, fmt.Errorf("%w: digest: %w", ErrHashMalformed, err)
+	}
+
+	// hashSecret writes only argonKeyLen-byte digests, so any other length is a
+	// damaged hash, and deriving at an empty one would panic inside argon2.
+	if len(digest) != argonKeyLen {
+		return nil, nil, HashCost{}, fmt.Errorf("%w: digest is %d bytes, want %d", ErrHashMalformed, len(digest), argonKeyLen)
 	}
 
 	return salt, digest, params, nil

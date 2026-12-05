@@ -161,7 +161,7 @@ var mattermostEmojiName = regexp.MustCompile(mattermostEmojiPattern)
 // DefaultMattermostTokenEnv is where a bot token comes from when nothing says
 // otherwise. One Mattermost server is the ordinary case and every identity on
 // it can post as the same bot, so the token is not per-identity by default.
-const DefaultMattermostTokenEnv = envPrefix + "BRIDGE_MATTERMOST_TOKEN" // #nosec G101 -- a variable name, not a credential
+const DefaultMattermostTokenEnv = envPrefix + "BRIDGE_MATTERMOST_TOKEN"
 
 // MattermostTokenEnv returns the per-identity variable name. It stays the
 // second name tried rather than the first, so a host that already exports one

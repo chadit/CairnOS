@@ -8,6 +8,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -27,20 +28,28 @@ type KeyStore interface {
 	SetKeyEnabled(ctx context.Context, id string, enabled bool) error
 }
 
-// TokenLedger records each minted token's exp so revocation can deny a token
-// until its real expiry even after access_token_ttl drops between mint and
-// revoke.
-type TokenLedger interface {
-	// RecordIssued persists one freshly minted token's jti, subject, and exp
-	// so a later RevokeToken can deny it until its real exp, and RevokeKey can
-	// bound its window to the subject's longest-lived token. The row is pruned
-	// once exp passes.
-	RecordIssued(ctx context.Context, jti, sub string, exp time.Time) error
+// IssuedToken is one minted token's ledger row. The jti, subject and workspace
+// are all strings, so naming them keeps a swapped pair from compiling, the same
+// reason DenyQuery exists.
+type IssuedToken struct {
+	Expires   time.Time
+	JTI       string
+	Subject   string
+	Workspace string
+}
 
-	// IssuedExp returns the recorded exp for one token id, reporting false
-	// when no record exists (a bare jti revoked without a mint record, or
-	// one already pruned).
-	IssuedExp(ctx context.Context, jti string) (time.Time, bool, error)
+// TokenLedger records each minted token's exp and workspace, so revocation can
+// deny a token until its real expiry even after access_token_ttl drops between
+// mint and revoke, and only from inside the workspace the token acts in.
+type TokenLedger interface {
+	// RecordIssued persists one freshly minted token so a later RevokeToken
+	// can deny it until its real exp, and RevokeKey can bound its window to
+	// the subject's longest-lived token. The row is pruned once exp passes.
+	RecordIssued(ctx context.Context, token IssuedToken) error
+
+	// Issued returns the recorded row for one token id, reporting false when
+	// no record exists (a token never minted here, or one already pruned).
+	Issued(ctx context.Context, jti string) (IssuedToken, bool, error)
 
 	// MaxIssuedExp returns the latest exp across every recorded token of one
 	// subject, reporting false when the subject has no live records. RevokeKey
@@ -104,9 +113,9 @@ type Store interface {
 	Denylist
 }
 
-// revokeCeiling caps the deny window for a bare jti with no mint record:
-// long enough to outlast any token a default deployment hands out, so a
-// shortened TTL never resurrects it, and bounded so the row still prunes.
+// revokeCeiling caps a key's deny window when none of its tokens has a mint
+// record left: long enough to outlast any token a default deployment hands
+// out, so a shortened TTL never resurrects one, and bounded so the row prunes.
 const revokeCeiling = 24 * time.Hour
 
 // Config tunes token issue and verification.
@@ -217,30 +226,46 @@ func (a *Authenticator) Verify(ctx context.Context, token string) (*Claims, erro
 	return claims, nil
 }
 
-// RevokeToken denylists one token id until its real exp. The mint-time
-// record (RecordIssued) carries that exp, so lowering access_token_ttl
-// between mint and revoke cannot shorten the deny window below the token's
-// actual life. A bare jti with no record falls back to a ceiling
-// that outlasts any default-deployment token.
-func (a *Authenticator) RevokeToken(ctx context.Context, jti string) error {
-	until, err := a.revokeWindow(ctx, jti)
+// RevokeToken denylists one token id, minted in workspace, until its real
+// exp. The mint-time record carries both, so lowering access_token_ttl cannot
+// shorten the deny window, and a token with no record, or one from another
+// workspace, is refused with ErrRevokeTargetNotFound so the caller cannot tell
+// the two apart.
+func (a *Authenticator) RevokeToken(ctx context.Context, workspace, jti string) error {
+	issued, found, err := a.store.Issued(ctx, jti)
 	if err != nil {
-		return err
+		return fmt.Errorf("look up token %s: %w", jti, err)
 	}
 
-	if err := a.store.DenyToken(ctx, jti, until); err != nil {
+	if !found || issued.Workspace != workspaceOrDefault(workspace) {
+		return fmt.Errorf("%w: token %s", ErrRevokeTargetNotFound, jti)
+	}
+
+	if err := a.store.DenyToken(ctx, jti, issued.Expires); err != nil {
 		return fmt.Errorf("revoke token %s: %w", jti, err)
 	}
 
 	return nil
 }
 
-// RevokeKey denies the access key's tokens minted at or before now
-// (deny-by-sub keyed on a revoked-at instant). The key stays enabled and
-// fresh tokens minted afterward pass, matching auth.proto. The
-// deny row is held until the key's longest-lived recorded token could
-// expire, falling back to the TTL/ceiling bound when no record survives.
-func (a *Authenticator) RevokeKey(ctx context.Context, keyID string) error {
+// RevokeKey denies the tokens of one access key in workspace minted at or
+// before now (deny-by-sub keyed on a revoked-at instant). The key stays enabled
+// and fresh tokens pass, matching auth.proto. A key that does not exist, or
+// lives in another workspace, is refused with ErrRevokeTargetNotFound.
+func (a *Authenticator) RevokeKey(ctx context.Context, workspace, keyID string) error {
+	key, err := a.store.GetKey(ctx, keyID)
+	if errors.Is(err, ErrKeyNotFound) {
+		return fmt.Errorf("%w: key %s", ErrRevokeTargetNotFound, keyID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("look up key %s: %w", keyID, err)
+	}
+
+	if keyWorkspace(key) != workspaceOrDefault(workspace) {
+		return fmt.Errorf("%w: key %s", ErrRevokeTargetNotFound, keyID)
+	}
+
 	revokedAt := a.cfg.Now()
 
 	until, err := a.keyRevokeWindow(ctx, keyID, revokedAt)
@@ -253,22 +278,6 @@ func (a *Authenticator) RevokeKey(ctx context.Context, keyID string) error {
 	}
 
 	return nil
-}
-
-// revokeWindow picks the deny ceiling for one jti: its recorded exp when a
-// mint record survives, otherwise now plus the larger of TTL and the
-// 24-hour ceiling, so no live token outlives its denial.
-func (a *Authenticator) revokeWindow(ctx context.Context, jti string) (time.Time, error) {
-	exp, ok, err := a.store.IssuedExp(ctx, jti)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("look up token %s exp: %w", jti, err)
-	}
-
-	if ok {
-		return exp, nil
-	}
-
-	return a.cfg.Now().Add(max(a.cfg.TTL, revokeCeiling)), nil
 }
 
 // keyRevokeWindow bounds how long the key's deny-by-sub row lives: the

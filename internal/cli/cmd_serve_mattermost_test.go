@@ -9,7 +9,7 @@ import (
 
 // mattermostTokenEnv is the env key the ops identity's bot token rides, mirrored
 // from config.MattermostTokenEnv so the tests can set and clear it.
-const mattermostTokenEnv = "CAIRNOS_BRIDGE_MATTERMOST_OPS_TOKEN" // #nosec G101 -- env var name, not a credential
+const mattermostTokenEnv = "CAIRNOS_BRIDGE_MATTERMOST_OPS_TOKEN"
 
 // mattermostWithChatTOML declares one identity alongside an enabled chat agent,
 // the wiring that starts a connection once a token is present.

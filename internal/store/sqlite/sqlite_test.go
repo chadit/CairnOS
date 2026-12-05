@@ -299,6 +299,79 @@ func seedPreParentRun(t *testing.T, path string) {
 	}
 }
 
+// preRedactedRunsSchema is the runs table as a database held it before
+// inputs_redacted existed: the original columns plus the parent_run_id an
+// earlier guarded ALTER added.
+const preRedactedRunsSchema = `
+CREATE TABLE runs (
+    id            TEXT PRIMARY KEY,
+    workflow_name TEXT NOT NULL,
+    workflow_hash TEXT NOT NULL,
+    workspace_id  TEXT NOT NULL DEFAULT 'default',
+    status        TEXT NOT NULL,
+    inputs_json   TEXT NOT NULL DEFAULT '{}',
+    trigger       TEXT NOT NULL,
+    created_at    TIMESTAMP NOT NULL,
+    started_at    TIMESTAMP,
+    finished_at   TIMESTAMP,
+    error_json    TEXT,
+    parent_run_id TEXT
+);
+`
+
+// The workflow the inputs_redacted upgrade case stores its runs under.
+const (
+	preRedactedWorkflow = "redact_upgrade"
+	preRedactedHash     = "hash-redact-upgrade"
+)
+
+// TestOpenAddsInputsRedactedColumn proves the guarded ALTER upgrades a database
+// whose runs table predates inputs_redacted: its old row reads back as not
+// redacted, and a new run with InputsRedacted set round-trips.
+func TestOpenAddsInputsRedactedColumn(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "state.db")
+
+	raw := openRawDB(t, path)
+	if _, err := raw.ExecContext(t.Context(), preRedactedRunsSchema); err != nil {
+		t.Fatalf("create pre-upgrade runs schema: %v", err)
+	}
+
+	if _, err := raw.ExecContext(t.Context(),
+		`INSERT INTO runs (id, workflow_name, workflow_hash, workspace_id, status, inputs_json, trigger, created_at)
+		 VALUES (?, ?, ?, 'default', ?, '{}', ?, ?)`,
+		preParentRunID, preRedactedWorkflow, preRedactedHash, string(store.RunHeld), "cli", preParentStamp); err != nil {
+		t.Fatalf("seed pre-upgrade run: %v", err)
+	}
+
+	db, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatalf("open after upgrade: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := db.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+
+	old, err := db.GetRun(t.Context(), preParentRunID)
+	if err != nil || old.InputsRedacted {
+		t.Fatalf("pre-upgrade run = %+v (%v), want it read back as not redacted", old, err)
+	}
+
+	redacted := &store.Run{ID: "run-redacted", WorkflowName: preRedactedWorkflow, WorkflowHash: preRedactedHash, Status: store.RunHeld, Trigger: "cli", InputsRedacted: true, CreatedAt: time.Now()}
+	if createErr := db.CreateRun(t.Context(), redacted); createErr != nil {
+		t.Fatalf("create redacted run after upgrade: %v", createErr)
+	}
+
+	got, err := db.GetRun(t.Context(), redacted.ID)
+	if err != nil || !got.InputsRedacted {
+		t.Fatalf("redacted run after upgrade = %+v (%v), want inputs_redacted set", got, err)
+	}
+}
+
 // TestOpenRejectsUnreadableDatabase proves Open reports a file it cannot read
 // as a database instead of returning a store whose every query fails later.
 // Truncated and garbage files are what a half-finished copy or a filled disk

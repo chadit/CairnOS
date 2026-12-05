@@ -184,7 +184,7 @@ func pathEnv(dir string) map[string]string {
 
 // fakeBridgeToken stands in for a bridge credential. It is not a real token and
 // never leaves the process; the bridges only check that the variable is set.
-const fakeBridgeToken = "fake-not-a-real-token" // #nosec G101 -- fixture, not a credential
+const fakeBridgeToken = "fake-not-a-real-token"
 
 // tokenEnv is the staged environment for a case that needs one variable set.
 func tokenEnv(name, value string) map[string]string {
@@ -284,7 +284,7 @@ func appendConfig(t *testing.T, dir, block string) {
 
 	cfgPath := filepath.Join(dir, cli.ConfigFileName)
 
-	existing, err := os.ReadFile(cfgPath) // #nosec G304 -- test-owned scaffold path
+	existing, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("read scaffolded config: %v", err)
 	}
@@ -301,6 +301,19 @@ func writeWorkflow(t *testing.T, dir, content string) string {
 	path := filepath.Join(dir, "workflows", "test.toml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write workflow: %v", err)
+	}
+
+	return path
+}
+
+// writeOperatorWorkflow drops a workflow fixture outside every home, where an
+// operator keeps a file the API cannot write, so exec's allow_actions counts it.
+func writeOperatorWorkflow(t *testing.T, content string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "operator.toml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write operator workflow: %v", err)
 	}
 
 	return path

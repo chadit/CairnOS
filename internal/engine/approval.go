@@ -147,16 +147,16 @@ func deniedError(action *workflow.Action, decision *store.Approval) *cairnerr.Er
 	return cerr
 }
 
-// Seeding does not re-write the succeeded rows, so they stay byte-identical. A
-// nil error means the resume drove the existing run. A run that is not held (a
-// terminal run whose gate a failure or cancel orphaned by beating the park) is
-// rejected with ErrRunNotHeld so it stays terminal.
+// Seeding does not re-write the succeeded or skipped rows, so they stay
+// byte-identical. A nil error means the resume drove the existing run. A run
+// that is not held (a terminal run whose gate a failure or cancel orphaned by
+// beating the park) is rejected with ErrRunNotHeld so it stays terminal.
 
 // ResumeRun drives a held run forward after its approval was decided. It seeds
-// the run's already-succeeded actions in memory, then re-runs the parked
-// approval and anything downstream through the normal loop, where the approval
-// reads its decision and succeeds or fails. The returned run is terminal, or
-// held again when a second branch still awaits its own approval.
+// the run's succeeded actions in memory and keeps its skipped ones skipped,
+// then re-runs the parked approval, which reads its decision, and what follows
+// it. The returned run is terminal, or held again when a second branch still
+// awaits its own approval.
 func (e *Engine) ResumeRun(ctx context.Context, held *store.Run, results []*store.ActionResult, flow *workflow.Workflow) (*store.Run, error) {
 	if flow == nil {
 		return nil, ErrNilWorkflow
@@ -167,16 +167,79 @@ func (e *Engine) ResumeRun(ctx context.Context, held *store.Run, results []*stor
 	}
 
 	// A terminal run must stay terminal. Seeding the DAG flips the run back to
-	// running and re-fires every non-succeeded action, so refuse anything that is
-	// not parked rather than resurrect a run whose gate outlived it.
+	// running and re-fires every action that neither succeeded nor skipped, so
+	// refuse anything that is not parked instead of resurrecting a run whose gate
+	// outlived it.
 	if held.Status != store.RunHeld {
 		return nil, fmt.Errorf("%w: run %s is %s", ErrRunNotHeld, held.ID, held.Status)
+	}
+
+	if err := e.checkResumeInputs(ctx, held, results); err != nil {
+		return nil, err
 	}
 
 	// Seeds without persist prime only in-memory state: the pre-park succeeded
 	// rows keep their bytes, while waiting and downstream actions re-run from
 	// pending.
-	e.executeSeededDAG(ctx, flow, held, runSeeds{outputs: succeededSeeds(flow, results)})
+	e.executeSeededDAG(ctx, flow, held, runSeeds{outputs: succeededSeeds(flow, results), skipped: skippedActions(flow, results)})
 
 	return held, nil
+}
+
+// skippedActions names the held run's actions the store records as skipped,
+// whether a false condition or a skipped upstream skipped them, so the resume
+// keeps them skipped. An action waiting on a gate has a pending row instead and
+// runs once the gate succeeds. An action absent from the current workflow is
+// dropped.
+func skippedActions(flow *workflow.Workflow, results []*store.ActionResult) []string {
+	var skipped []string
+
+	for _, result := range results {
+		if result.Status != store.ActionSkipped {
+			continue
+		}
+
+		if _, defined := flow.Actions[result.ActionName]; defined {
+			skipped = append(skipped, result.ActionName)
+		}
+	}
+
+	return skipped
+}
+
+// checkResumeInputs lets a held run whose stored inputs were redacted resume
+// only to settle a denial. A denied gate fails and skips the actions after it,
+// and actions that skipped before the hold stay skipped, while an approved gate
+// would hand the actions after it the placeholder. A resume with no denied gate
+// is refused too.
+func (e *Engine) checkResumeInputs(ctx context.Context, held *store.Run, results []*store.ActionResult) error {
+	refusal := CheckStoredInputs(held)
+	if refusal == nil {
+		return nil
+	}
+
+	var denied bool
+
+	for _, result := range results {
+		if result.Status != store.ActionWaiting {
+			continue
+		}
+
+		decision, err := e.store.GetApproval(context.WithoutCancel(ctx), held.ID, result.ActionName)
+		if err != nil {
+			return fmt.Errorf("read approval gate %s: %w", result.ActionName, err)
+		}
+
+		if decision.Status == store.ApprovalApproved {
+			return refusal
+		}
+
+		denied = denied || decision.Status == store.ApprovalDenied
+	}
+
+	if !denied {
+		return refusal
+	}
+
+	return nil
 }

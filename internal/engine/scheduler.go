@@ -72,6 +72,11 @@ type runExec struct {
 // byte-identical (a resume). The zero value seeds nothing.
 type runSeeds struct {
 	outputs map[string]any
+
+	// skipped names the actions a resume keeps skipped, so a condition decided
+	// before the hold is not checked again. Their stored rows already say
+	// skipped, so nothing is written for them.
+	skipped []string
 	persist bool
 }
 
@@ -83,6 +88,10 @@ func (e *Engine) newRunExec(flow *workflow.Workflow, run *store.Run, cancelRun c
 	statuses := make(map[string]store.ActionStatus, len(flow.Actions))
 	for name := range flow.Actions {
 		statuses[name] = store.ActionPending
+	}
+
+	for _, name := range seeds.skipped {
+		statuses[name] = store.ActionSkipped
 	}
 
 	return &runExec{
@@ -104,7 +113,8 @@ func (e *Engine) newRunExec(flow *workflow.Workflow, run *store.Run, cancelRun c
 // seed moves the run to running and persists a pending row for every action,
 // so a crash before the first launch still leaves a complete picture. A seeded
 // action is primed succeeded instead, so the loop carries its output forward
-// without ever launching it.
+// without ever launching it, and an action a resume keeps skipped keeps the
+// row it has.
 func (x *runExec) seed(ctx context.Context) {
 	x.run.StartedAt = time.Now()
 	x.run.Status = store.RunRunning
@@ -115,6 +125,10 @@ func (x *runExec) seed(ctx context.Context) {
 		if output, seeded := x.seeds[name]; seeded {
 			x.seedAction(ctx, name, output)
 
+			continue
+		}
+
+		if x.statuses[name] == store.ActionSkipped {
 			continue
 		}
 

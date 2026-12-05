@@ -112,7 +112,7 @@ func startHardeningServer(t *testing.T, opts hardeningOptions) *hardeningFixture
 	manager := api.NewManager(logger)
 	transport := nettest.NewNetwork()
 
-	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t, workflowsDir), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	server := api.NewServer(&api.Config{
 		Transport:     transport,
@@ -127,7 +127,7 @@ func startHardeningServer(t *testing.T, opts hardeningOptions) *hardeningFixture
 		Spend:         db,
 		Audit:         db,
 		Memory:        mem,
-		Registry:      testRegistry(t),
+		Registry:      testRegistry(t, workflowsDir),
 		Manager:       manager,
 		Auth:          authn,
 		LoginLimiter:  opts.limiter,

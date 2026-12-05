@@ -18,10 +18,10 @@ import (
 // GitHubName is the registry name of the GitHub REST runner.
 const GitHubName = "github"
 
-// githubTokenEnv names where the API token comes from. The token is optional:
+// githubAuthEnv names where the API token comes from. The token is optional:
 // public reads (release feeds) work anonymously at a lower rate limit, while
 // create_issue needs it.
-const githubTokenEnv = "CAIRNOS_RUNNER_GITHUB_TOKEN" // #nosec G101 -- environment variable name, not a credential
+const githubAuthEnv = "CAIRNOS_RUNNER_GITHUB_TOKEN"
 
 // defaultGitHubBaseURL targets the public API; base_url in config points the
 // runner at GitHub Enterprise hosts instead.
@@ -44,6 +44,10 @@ const (
 	opCreateIssue = "create_issue"
 	opListIssues  = "list_issues"
 )
+
+// msgBadLabels is the one text for a labels param that is not a list of
+// strings, whether the value or one of its items is the wrong type.
+const msgBadLabels = paramLabels + " must be a list of strings"
 
 // list_issues output keys. title, body, and url reuse the shared param names so
 // the surviving-issue map speaks the same vocabulary poll.GitHubIssues reads.
@@ -150,8 +154,10 @@ func (*GitHub) Validate(task *runner.Task) error {
 
 		return validateIssueParams(task)
 	default:
-		return paramError(GitHubName, "op",
-			fmt.Sprintf("must be %s, %s, or %s, got %q", opReleases, opListIssues, opCreateIssue, opText))
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: GitHubName + ".bad_op",
+			Message: fmt.Sprintf("op must be %s, %s, or %s, got %q", opReleases, opListIssues, opCreateIssue, opText),
+		}
 	}
 }
 
@@ -385,7 +391,7 @@ func (g *GitHub) send(ctx context.Context, method, url string, payload any) ([]b
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("X-Github-Api-Version", githubAPIVersion)
 
-	if token := g.env.Get(githubTokenEnv); token != "" {
+	if token := g.env.Get(githubAuthEnv); token != "" {
 		request.Header.Set(headerAuthorization, "Bearer "+token)
 	}
 
@@ -462,7 +468,10 @@ func validateGitHubRepo(task *runner.Task) error {
 	}
 
 	if !strings.Contains(repo, "/") {
-		return paramError(GitHubName, "repo", fmt.Sprintf("must be owner/name, got %q", repo))
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: GitHubName + ".bad_repo",
+			Message: fmt.Sprintf("repo must be owner/name, got %q", repo),
+		}
 	}
 
 	return nil
@@ -481,7 +490,10 @@ func validateReleaseLimit(task *runner.Task) error {
 	}
 
 	if _, isInt := raw.(int64); !isInt {
-		return paramError(GitHubName, "limit", "must be an integer")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: GitHubName + ".bad_limit",
+			Message: "limit must be an integer",
+		}
 	}
 
 	return nil
@@ -509,12 +521,18 @@ func validateIssueParams(task *runner.Task) error {
 
 	items, isList := raw.([]any)
 	if !isList {
-		return paramError(GitHubName, "labels", "must be a list of strings")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: GitHubName + ".bad_labels",
+			Message: msgBadLabels,
+		}
 	}
 
 	for _, item := range items {
 		if _, isString := item.(string); !isString {
-			return paramError(GitHubName, "labels", "must be a list of strings")
+			return &runner.Error{
+				Class: runner.ClassPermanent, Code: GitHubName + ".bad_labels",
+				Message: msgBadLabels,
+			}
 		}
 	}
 

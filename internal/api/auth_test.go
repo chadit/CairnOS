@@ -158,7 +158,7 @@ func startAuthServerWith(t *testing.T, extensions ...*api.Extension) *authFixtur
 	manager := api.NewManager(logger)
 	transport := nettest.NewNetwork()
 
-	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t, workflowsDir), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	// The chat agent rides on the auth fixture so the chat scope tests share the
 	// token-minting plumbing. Its driver always proposes the hello workflow, so
@@ -185,7 +185,7 @@ func startAuthServerWith(t *testing.T, extensions ...*api.Extension) *authFixtur
 		Spend:        db,
 		Audit:        db,
 		Memory:       mem,
-		Registry:     testRegistry(t),
+		Registry:     testRegistry(t, workflowsDir),
 		Manager:      manager,
 		Chat:         chatAgent,
 		Auth:         authn,
@@ -720,6 +720,153 @@ func TestRevokeValidatesItsTarget(t *testing.T) {
 				t.Fatalf("Revoke error = %v, want INVALID_ARGUMENT", err)
 			}
 		})
+	}
+}
+
+// Subtest names and never-issued ids the workspace-scoped revoke cases share.
+const (
+	revokeByToken  = "token id"
+	revokeByKey    = "key id"
+	unknownTokenID = "01JNOSUCHTOKEN0000000000000"
+	unknownKeyID   = "01JNOSUCHKEY000000000000000"
+)
+
+// loginToken exchanges a stored key's plaintext for a token.
+func (f *authFixture) loginToken(t *testing.T, plaintext string) string {
+	t.Helper()
+
+	resp, err := f.login.Login(t.Context(), &cairnosv1.LoginRequest{Key: plaintext})
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+
+	return resp.GetToken()
+}
+
+// TestRevokeRefusesATargetOutsideTheCallersWorkspace covers an admin of one
+// workspace naming a token or key that lives in another. The revoke answers
+// NOT_FOUND and the target keeps working, so a tenant admin cannot cut off
+// another tenant's access.
+func TestRevokeRefusesATargetOutsideTheCallersWorkspace(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		target func(t *testing.T, key *auth.Key, token string) *cairnosv1.RevokeRequest
+		name   string
+	}{
+		{name: revokeByToken, target: func(t *testing.T, _ *auth.Key, token string) *cairnosv1.RevokeRequest {
+			t.Helper()
+
+			return &cairnosv1.RevokeRequest{Jti: jtiOf(t, token)}
+		}},
+		{name: revokeByKey, target: func(_ *testing.T, key *auth.Key, _ string) *cairnosv1.RevokeRequest {
+			return &cairnosv1.RevokeRequest{KeyId: key.ID}
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			fix := startAuthServer(t)
+			teamAdmin := fix.tokenInWorkspace(t, "teamA", auth.ScopeAdmin)
+
+			key, plaintext := fix.seedKey(t, []string{auth.ScopeReadRun})
+			victim := fix.loginToken(t, plaintext)
+
+			_, err := fix.login.Revoke(authedCtx(t, teamAdmin), testCase.target(t, key, victim))
+			if status.Code(err) != codes.NotFound {
+				t.Fatalf("Revoke across workspaces = %v, want NOT_FOUND", err)
+			}
+
+			if _, err := fix.workflow.ListRuns(authedCtx(t, victim), &cairnosv1.ListRunsRequest{}); err != nil {
+				t.Fatalf("the default-workspace token stopped working after a refused revoke: %v", err)
+			}
+		})
+	}
+}
+
+// TestRevokeAnswersAForeignIDLikeAnUnknownOne makes the refusal useless as a
+// probe: an id from another workspace and an id that exists nowhere get the
+// same gRPC code, the same canonical code and the same message once each id is
+// replaced by a placeholder.
+func TestRevokeAnswersAForeignIDLikeAnUnknownOne(t *testing.T) {
+	t.Parallel()
+
+	fix := startAuthServer(t)
+	teamAdmin := fix.tokenInWorkspace(t, "teamA", auth.ScopeAdmin)
+
+	key, plaintext := fix.seedKey(t, []string{auth.ScopeReadRun})
+	foreignJTI := jtiOf(t, fix.loginToken(t, plaintext))
+
+	answer := func(t *testing.T, req *cairnosv1.RevokeRequest, id string) string {
+		t.Helper()
+
+		_, err := fix.login.Revoke(authedCtx(t, teamAdmin), req)
+
+		return status.Code(err).String() + "|" + canonicalCode(t, err) + "|" +
+			strings.ReplaceAll(status.Convert(err).Message(), id, "<id>")
+	}
+
+	for _, testCase := range []struct {
+		foreign   *cairnosv1.RevokeRequest
+		unknown   *cairnosv1.RevokeRequest
+		name      string
+		foreignID string
+		unknownID string
+	}{
+		{
+			name:    revokeByToken,
+			foreign: &cairnosv1.RevokeRequest{Jti: foreignJTI}, foreignID: foreignJTI,
+			unknown: &cairnosv1.RevokeRequest{Jti: unknownTokenID}, unknownID: unknownTokenID,
+		},
+		{
+			name:    revokeByKey,
+			foreign: &cairnosv1.RevokeRequest{KeyId: key.ID}, foreignID: key.ID,
+			unknown: &cairnosv1.RevokeRequest{KeyId: unknownKeyID}, unknownID: unknownKeyID,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			foreign := answer(t, testCase.foreign, testCase.foreignID)
+			unknown := answer(t, testCase.unknown, testCase.unknownID)
+
+			if foreign != unknown {
+				t.Fatalf("a foreign id answers %q, an unknown one %q", foreign, unknown)
+			}
+
+			if !strings.HasPrefix(foreign, codes.NotFound.String()+"|api.revoke_target_not_found|") {
+				t.Fatalf("answer = %q, want NOT_FOUND with api.revoke_target_not_found", foreign)
+			}
+		})
+	}
+}
+
+// TestRevokeWorksInsideANonDefaultWorkspace keeps the scoping from refusing a
+// tenant admin's own tokens and keys.
+func TestRevokeWorksInsideANonDefaultWorkspace(t *testing.T) {
+	t.Parallel()
+
+	fix := startAuthServer(t)
+	teamAdmin := fix.tokenInWorkspace(t, "teamA", auth.ScopeAdmin)
+
+	key, plaintext := fix.seedKeyInWorkspace(t, "teamA", []string{auth.ScopeReadRun})
+	byJTI := fix.loginToken(t, plaintext)
+
+	if _, err := fix.login.Revoke(authedCtx(t, teamAdmin), &cairnosv1.RevokeRequest{Jti: jtiOf(t, byJTI)}); err != nil {
+		t.Fatalf("Revoke a teamA token from teamA: %v", err)
+	}
+
+	byKey := fix.loginToken(t, plaintext)
+
+	if _, err := fix.login.Revoke(authedCtx(t, teamAdmin), &cairnosv1.RevokeRequest{KeyId: key.ID}); err != nil {
+		t.Fatalf("Revoke a teamA key from teamA: %v", err)
+	}
+
+	for _, token := range []string{byJTI, byKey} {
+		_, err := fix.workflow.ListRuns(authedCtx(t, token), &cairnosv1.ListRunsRequest{})
+		if status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("ListRuns with a revoked teamA token = %v, want UNAUTHENTICATED", err)
+		}
 	}
 }
 

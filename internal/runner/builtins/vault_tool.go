@@ -80,7 +80,10 @@ func validateVaultTags(task *runner.Task) error {
 	}
 
 	if _, isList := raw.([]any); !isList {
-		return paramError(VaultQueryName, paramTags, "must be an array of strings")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: VaultQueryName + ".bad_" + paramTags,
+			Message: paramTags + " must be an array of strings",
+		}
 	}
 
 	return nil

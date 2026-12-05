@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/execretry"
 	"github.com/chadit/CairnOS/internal/procgroup"
+	"github.com/chadit/CairnOS/internal/rootfile"
 	"github.com/chadit/CairnOS/internal/service"
 	"github.com/chadit/CairnOS/internal/source"
 )
@@ -75,8 +77,9 @@ const (
 	linkName   = "cairnos"
 )
 
-// linkDirPerm is the mode ~/.local/bin gets when this command creates it.
-const linkDirPerm = 0o755
+// linkDirPerm is the mode ~/.local/bin, and any parent missing with it, gets
+// when this command creates it. The link only has to resolve for this user.
+const linkDirPerm = 0o750
 
 // How long the restart waits for a new main process, and how often it asks.
 const (
@@ -815,9 +818,7 @@ func runInDir(ctx context.Context, site commandSite, name string, args ...string
 	command, err := execretry.Start(ctx, func() (*exec.Cmd, error) {
 		output.Reset()
 
-		// #nosec G204 -- name is make, the go toolchain, or the binary this command
-		// just built, and every argument is compiled in. No workflow, config, or
-		// network input reaches here.
+		// #nosec G204 -- runs make or go from the operator's PATH, or the binary this update built, with fixed words and the operator's home
 		command := exec.CommandContext(ctx, name, args...)
 		command.Dir = site.dir
 		command.Env = site.env
@@ -844,7 +845,10 @@ func runInDir(ctx context.Context, site commandSite, name string, args ...string
 // honest: a field the new code reads differently is rendered by the code that
 // will read it.
 func (a *App) pullSecrets(ctx context.Context, binary, home string) (bool, error) {
-	path := service.SecretsEnvFile(home, false)
+	path, err := a.pulledEnvFile(home, false)
+	if err != nil {
+		return false, fmt.Errorf("resolve the secrets file: %w", err)
+	}
 
 	before, err := fileDigest(path)
 	if err != nil {
@@ -868,20 +872,27 @@ func (a *App) pullSecrets(ctx context.Context, binary, home string) (bool, error
 
 // fileDigest is the sha256 of a file, and an empty string when it is absent. A
 // host with no vault block never grows the file, which is ordinary rather than
-// a failure.
+// a failure. A link is followed wherever it leads, as the service's
+// EnvironmentFile= follows it, and a FIFO or a directory is an error rather
+// than a hang.
 func fileDigest(path string) (string, error) {
-	content, err := os.ReadFile(path) // #nosec G304 -- the path is built from the resolved CairnOS home
+	file, err := rootfile.OpenFollowingLinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", path, err)
+		return "", fmt.Errorf("hash the secrets file: %w", err)
 	}
 
-	sum := sha256.Sum256(content)
+	defer func() { _ = file.Close() }()
 
-	return hex.EncodeToString(sum[:]), nil
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return "", fmt.Errorf("hash the secrets file: %w", err)
+	}
+
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 // restartWhenStale turns the service over only when moved says the build or the
@@ -1004,8 +1015,6 @@ func (a *App) linkBinary(binary string) error {
 // somewhere else. A regular file is refused: it may be an install this command
 // never placed, and removing it would be somebody else's surprise.
 func ensureLink(binary, linkDir string) error {
-	// #nosec G301 -- ~/.local/bin sits on the login PATH and holds no secrets;
-	// 0755 is the mode every other installer gives it.
 	if err := os.MkdirAll(linkDir, linkDirPerm); err != nil {
 		return fmt.Errorf("create %s: %w", linkDir, err)
 	}

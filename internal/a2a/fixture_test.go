@@ -54,7 +54,7 @@ const shutdownTimeout = 5 * time.Second
 const authTestSecret = "0123456789abcdef0123456789abcdef"
 
 // hs256EnvName is the variable the authenticator reads its secret from.
-const hs256EnvName = "CAIRNOS_AUTH_HS256_SECRET" //nolint:gosec // environment variable name, not a credential
+const hs256EnvName = "CAIRNOS_AUTH_HS256_SECRET"
 
 // bearerPrefix is the Authorization scheme the fixtures attach.
 const bearerPrefix = "Bearer "

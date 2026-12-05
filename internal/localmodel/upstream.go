@@ -192,8 +192,6 @@ func (u *Upstream) getJSON(ctx context.Context, endpoint string, into any) error
 // get performs one bounded GET, following the redirect GitHub's download host
 // answers with, which the default client already does.
 func (u *Upstream) get(ctx context.Context, endpoint string) ([]byte, error) {
-	// #nosec G107 -- the endpoint is built from compiled-in hosts and the
-	// pinned repository name, not from workflow or user input
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("build request for %s: %w", endpoint, err)

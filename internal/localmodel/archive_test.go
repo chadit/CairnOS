@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/localmodel"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // Fixture member names and bodies. Naming them keeps an assertion and the
@@ -33,6 +34,12 @@ const (
 	fixtureBackendLib   = "libggml-cpu-haswell.so"
 	fixtureUnversioned  = "libllama.so"
 	fixtureOversizedLib = "libbig.so"
+)
+
+// The archive formats the follow and FIFO cases run in both of.
+const (
+	formatTarball = "tarball"
+	formatZip     = "zip"
 )
 
 // fixtureCeiling is the per-member byte cap the size tests run against, small
@@ -240,6 +247,88 @@ func TestExtractServerRejectsSymlinkWithPathTarget(t *testing.T) {
 		localmodel.Extraction{Build: posixBuild(), DestDir: t.TempDir(), Limit: localmodel.MaxMemberBytes})
 	if !errors.Is(err, localmodel.ErrArchiveMember) {
 		t.Fatalf("err = %v, want localmodel.ErrArchiveMember", err)
+	}
+}
+
+// TestExtractServerFollowsALinkedArchive proves the archive is read through a
+// link in either format, since Fetch has already checked its bytes against the
+// pinned digest.
+func TestExtractServerFollowsALinkedArchive(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		build   *localmodel.Build
+		name    string
+		server  string
+		payload []byte
+	}{
+		{
+			name:    formatTarball,
+			build:   posixBuild(),
+			payload: tarGzFixture(t, []fixtureEntry{{Name: localmodel.ServerBinary, Content: fixtureServerBody}}),
+			server:  localmodel.ServerBinary,
+		},
+		{
+			name:    formatZip,
+			build:   &localmodel.Build{Format: localmodel.FormatZip, Binary: localmodel.ServerBinaryWin},
+			payload: zipFixture(t, []fixtureEntry{{Name: localmodel.ServerBinaryWin, Content: fixtureServerBody}}),
+			server:  localmodel.ServerBinaryWin,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			link := filepath.Join(t.TempDir(), "release-archive")
+			symlinktest.Link(t, writeFixture(t, testCase.payload), link)
+
+			dest := filepath.Join(t.TempDir(), "runtime")
+
+			err := localmodel.ExtractServer(link, localmodel.Extraction{Build: testCase.build, DestDir: dest, Limit: localmodel.MaxMemberBytes})
+			if err != nil {
+				t.Fatalf("extract through a linked archive: %v", err)
+			}
+
+			if _, statErr := os.Stat(filepath.Join(dest, testCase.server)); statErr != nil {
+				t.Errorf("the server was not installed from the linked archive: %v", statErr)
+			}
+		})
+	}
+}
+
+// TestExtractServerDoesNotWriteThroughAPlantedLink proves a member never lands
+// outside the destination through a link already sitting at its name. The
+// write is refused and the file the link points at keeps its bytes.
+func TestExtractServerDoesNotWriteThroughAPlantedLink(t *testing.T) {
+	t.Parallel()
+
+	const outsideBody = "not the archive's to change"
+
+	payload := tarGzFixture(t, []fixtureEntry{{Name: localmodel.ServerBinary, Content: fixtureRogueBody}})
+
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte(outsideBody), 0o600); err != nil {
+		t.Fatalf("write the outside file: %v", err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "runtime")
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		t.Fatalf("mkdir dest: %v", err)
+	}
+
+	symlinktest.Link(t, outside, filepath.Join(dest, localmodel.ServerBinary))
+
+	err := localmodel.ExtractServer(writeFixture(t, payload), localmodel.Extraction{Build: posixBuild(), DestDir: dest, Limit: localmodel.MaxMemberBytes})
+	if err == nil {
+		t.Error("extracting over a planted link succeeded, want a refusal")
+	}
+
+	got, readErr := os.ReadFile(outside)
+	if readErr != nil {
+		t.Fatalf("read the outside file: %v", readErr)
+	}
+
+	if string(got) != outsideBody {
+		t.Errorf("the outside file now holds %q, want it untouched", got)
 	}
 }
 

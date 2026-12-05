@@ -977,7 +977,7 @@ const (
 func LoadWith(path string, lookup environ.Lookup) (Config, error) {
 	cfg := Default()
 
-	data, err := os.ReadFile(path) // #nosec G304 -- the config path is the operator's own choice
+	data, err := os.ReadFile(path) // #nosec G304 -- this is config.toml in the CairnOS home the operator picks, or a staged copy of it
 	if err != nil && !os.IsNotExist(err) {
 		return cfg, fmt.Errorf("read config: %w", err)
 	}

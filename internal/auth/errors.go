@@ -60,6 +60,11 @@ var (
 	// ErrAlgorithmUnknown reports a signing_algorithm outside HS256|EdDSA.
 	ErrAlgorithmUnknown = errors.New("unknown signing algorithm")
 
+	// ErrRevokeTargetNotFound reports a revoke of a token or key id that has no
+	// record in the caller's workspace. A missing id and one in another
+	// workspace share it, so the answer reveals nothing about other tenants.
+	ErrRevokeTargetNotFound = errors.New("no token or key with that id in this workspace")
+
 	// ErrTooManyLogins reports a Login refused because the credential
 	// derivation pool is full or the per-peer rate limit tripped. It maps to
 	// the auth.too_many_logins code (RESOURCE_EXHAUSTED) at the API layer so

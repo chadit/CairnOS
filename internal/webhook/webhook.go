@@ -20,13 +20,6 @@ import (
 // hex chars before a lookup, so the minted shape and the accepted shape match.
 const tokenBytes = 32
 
-// Token-hash column names, shared by both backends' UpdateTokenHash so the
-// Endpoint-to-column mapping lives in one place (columnForEndpoint).
-const (
-	colProdHash = "prod_token_hash" // #nosec G101 -- column name, not a credential
-	colTestHash = "test_token_hash" // #nosec G101 -- column name, not a credential
-)
-
 // Endpoint distinguishes the two independent tokens a registration mints. One
 // hash lookup answers both which registration matched and which semantics the
 // hit runs under, so production and test share no capability: rotating one
@@ -119,15 +112,16 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// columnForEndpoint maps an endpoint to its token-hash column so both backends
-// share one mapping rather than each re-deriving it. An out-of-range endpoint
-// is ErrUnknownEndpoint, which only a corrupt caller can trigger.
-func columnForEndpoint(endpoint Endpoint) (string, error) {
+// statementForEndpoint picks one of a backend's two token-hash UPDATE
+// statements, so both backends share one endpoint mapping while each statement
+// stays a fixed string the endpoint never shapes. An out-of-range endpoint is
+// ErrUnknownEndpoint, which only a corrupt caller can trigger.
+func statementForEndpoint(endpoint Endpoint, prodStatement, testStatement string) (string, error) {
 	switch endpoint {
 	case EndpointProd:
-		return colProdHash, nil
+		return prodStatement, nil
 	case EndpointTest:
-		return colTestHash, nil
+		return testStatement, nil
 	default:
 		return "", fmt.Errorf("%w: %d", ErrUnknownEndpoint, endpoint)
 	}

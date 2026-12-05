@@ -92,11 +92,22 @@ func (a *App) cmdSuggestionsScan(ctx context.Context, args []string) int {
 	tuneCfg.Since = since
 	tuneCfg.NewID = store.NewID
 
+	var workflowsDir string
+
 	if *replayFlag {
+		home, err := resolveDir(*dirFlag, a.envLookup())
+		if err != nil {
+			a.printErrf("suggestions scan: %v\n", err)
+
+			return ExitFailure
+		}
+
+		workflowsDir = filepath.Join(home, workflowsDirName)
+
 		// Replay opens no secret source, so a workflow binding a credential to a
 		// runner fails here at BuildAll, the same signal a missing credential
 		// gives elsewhere.
-		registry, err := newRegistry(ctx, &cfg, a.registryDeps(&cfg, a.logger))
+		registry, err := newRegistry(ctx, &cfg, a.registryDeps(&cfg, []string{workflowsDir}, a.logger))
 		if err != nil {
 			a.printErrf("suggestions scan: build runners for replay: %v\n", err)
 
@@ -121,14 +132,7 @@ func (a *App) cmdSuggestionsScan(ctx context.Context, args []string) int {
 	}
 
 	if *replayFlag {
-		home, err := resolveDir(*dirFlag, a.envLookup())
-		if err != nil {
-			a.printErrf("suggestions scan: %v\n", err)
-
-			return ExitFailure
-		}
-
-		sampler := replaySampler{db: db.reader, workflowsDir: filepath.Join(home, workflowsDirName), limit: tuneCfg.ReplayMaxSamples}
+		sampler := replaySampler{db: db.reader, workflowsDir: workflowsDir, limit: tuneCfg.ReplayMaxSamples}
 		if code := a.replaySuggestions(ctx, engine, sampler, suggestions); code != ExitOK {
 			return code
 		}
@@ -225,7 +229,8 @@ func (a *App) replaySuggestions(ctx context.Context, engine *tuning.Engine, samp
 // buildReplaySamples reconstructs up to sampler.limit recorded executions for
 // one suggestion: params come from the action's definition in
 // sampler.workflowsDir (params are not persisted), inputs and outputs come from
-// run history. An empty result is not an error; Replay records it as skipped.
+// run history. A run whose inputs were redacted gives no sample. An empty
+// result is not an error; Replay records it as skipped.
 func (a *App) buildReplaySamples(ctx context.Context, sampler replaySampler, suggestion *store.Suggestion) ([]tuning.Sample, error) {
 	workflowName, _ := suggestion.Evidence[tuning.EvidenceWorkflow].(string)
 	actionName, _ := suggestion.Evidence[tuning.EvidenceAction].(string)
@@ -249,6 +254,12 @@ func (a *App) buildReplaySamples(ctx context.Context, sampler replaySampler, sug
 	for _, run := range runs {
 		if len(samples) >= sampler.limit {
 			break
+		}
+
+		// A run whose stored inputs the writer redacted would hand the runner
+		// the placeholder in place of the secret.
+		if run.InputsRedacted {
+			continue
 		}
 
 		results, listErr := sampler.db.ListActionResults(ctx, run.ID)

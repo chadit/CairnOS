@@ -47,6 +47,7 @@ const (
 
 	// CodePreconditionFailed marks an action that could not launch: an
 	// unresolved reference, a missing upstream output, or bad resolved params.
+	// It also marks a replay or resume refused for a redacted stored input.
 	CodePreconditionFailed = "action.precondition_failed"
 	// CodeActionTimeout marks an action that exceeded its own timeout.
 	CodeActionTimeout = "action.timeout"
@@ -66,7 +67,7 @@ const (
 	// such as an env name outside the allowlist.
 	CodeConfigInvalid = "config.invalid"
 	// CodeMissingSecret marks a secrets reference with no resolvable value.
-	CodeMissingSecret = "config.missing_secret" // #nosec G101 -- canonical error code, not a credential
+	CodeMissingSecret = "config.missing_secret" // #nosec G101 -- holds the error code for a secrets reference with no value, not a secret
 )
 
 const (

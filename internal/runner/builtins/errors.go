@@ -2,8 +2,6 @@ package builtins
 
 import (
 	"errors"
-
-	"github.com/chadit/CairnOS/pkg/runner"
 )
 
 // Construction-time sentinels for runner factories. Classified runner.Error
@@ -100,11 +98,3 @@ var (
 	// keeps output types stable across runs instead of letting them drift.
 	errBadOutput = errors.New("output is not a json-shaped value")
 )
-
-// paramError reports a task param with the wrong shape. Its code is
-// "<runner>.bad_<param>" and its message "<param> <reason>", the one shape every
-// built-in uses for this, kept here so the two cannot drift apart per runner.
-// The concrete return type is never nil, so no typed-nil trap applies.
-func paramError(runnerName, param, reason string) *runner.Error {
-	return &runner.Error{Class: runner.ClassPermanent, Code: runnerName + ".bad_" + param, Message: param + " " + reason}
-}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/chadit/CairnOS/internal/api"
+	"github.com/chadit/CairnOS/internal/engine"
+	"github.com/chadit/CairnOS/internal/redact"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
@@ -22,7 +25,13 @@ const approveMaxArgs = 2
 // approveLabel prefixes the approve command's messages and store-open label.
 const approveLabel = "runs approve"
 
-const runsUsage = "usage: cairnos runs <list|show|replay|approve> [flags]\n"
+// stepsArgs is the steps command's positionals: a run id and an action name.
+const stepsArgs = 2
+
+// stepsLabel prefixes the steps command's messages and store-open label.
+const stepsLabel = "runs steps"
+
+const runsUsage = "usage: cairnos runs <list|show|steps|replay|approve> [flags]\n"
 
 func (a *App) cmdRuns(ctx context.Context, args []string) int {
 	if len(args) == 0 {
@@ -36,6 +45,8 @@ func (a *App) cmdRuns(ctx context.Context, args []string) int {
 		return a.cmdRunsList(ctx, args[1:])
 	case "show":
 		return a.cmdRunsShow(ctx, args[1:])
+	case "steps":
+		return a.cmdRunsSteps(ctx, args[1:])
 	case "replay":
 		return a.cmdRunsReplay(ctx, args[1:])
 	case subcmdApprove:
@@ -135,6 +146,92 @@ func (a *App) cmdRunsShow(ctx context.Context, args []string) int {
 	a.writeActionTable(results)
 
 	return ExitOK
+}
+
+// cmdRunsSteps prints one action's stored agent steps in step order. The store
+// answers an unknown run or action with no steps at all, so both are checked
+// first: a typo then fails instead of reading as an action that recorded none.
+func (a *App) cmdRunsSteps(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet(stepsLabel, flag.ContinueOnError)
+	flags.SetOutput(a.stderr)
+
+	dirFlag := flags.String(flagDir, "", flagDirUsage)
+
+	positionals, code, proceed := parseThreePositionals(flags, args)
+	if !proceed {
+		return code
+	}
+
+	if len(positionals) != stepsArgs {
+		a.printErrf("usage: cairnos runs steps <run-id> <action-name> [--dir D]\n")
+
+		return ExitUsage
+	}
+
+	runID, actionName := positionals[0], positionals[1]
+
+	db, _, code, proceed := openAt(ctx, a, storeCommand{label: stepsLabel, dir: *dirFlag}, runStoreBackends())
+	if !proceed {
+		return code
+	}
+	defer a.closeStore(db)
+
+	if _, err := db.reader.GetRun(ctx, runID); err != nil {
+		a.printErrf("%s: %v\n", stepsLabel, err)
+
+		return ExitFailure
+	}
+
+	results, err := db.reader.ListActionResults(ctx, runID)
+	if err != nil {
+		a.printErrf("%s: %v\n", stepsLabel, err)
+
+		return ExitFailure
+	}
+
+	if !slices.ContainsFunc(results, func(result *store.ActionResult) bool { return result.ActionName == actionName }) {
+		a.printErrf("%s: run %s has no action %q\n", stepsLabel, runID, actionName)
+
+		return ExitFailure
+	}
+
+	steps, err := db.steps.ListAgentSteps(ctx, runID, actionName)
+	if err != nil {
+		a.printErrf("%s: %v\n", stepsLabel, err)
+
+		return ExitFailure
+	}
+
+	if len(steps) == 0 {
+		a.printOutf("no steps recorded for action %s in run %s\n", actionName, runID)
+
+		return ExitOK
+	}
+
+	a.writeAgentSteps(steps)
+
+	return ExitOK
+}
+
+// writeAgentSteps prints each step as a block of labeled lines. Inputs and
+// outputs print whole, because reading them is what the command is for, and a
+// table cell would cut them short.
+func (a *App) writeAgentSteps(steps []*store.AgentStep) {
+	for idx, step := range steps {
+		if idx > 0 {
+			a.printOutf("\n")
+		}
+
+		a.printOutf("Step:   %d\n", step.Step)
+		a.printOutf("Kind:   %s\n", step.Kind)
+		a.printOutf("Tool:   %s\n", cmp.Or(step.Tool, "-"))
+		a.printOutf("Time:   %s\n", formatTableTime(step.CreatedAt))
+		a.printOutf("Input:  %s\n", previewValue(step.Input))
+		a.printOutf("Output: %s\n", previewValue(step.Output))
+		a.printOutf("Usage:  %d in, %d out, %d cached tokens, $%.4f, %s\n",
+			step.Usage.InputTokens, step.Usage.OutputTokens, step.Usage.CachedTokens,
+			step.Usage.CostUSD, step.Usage.Latency)
+	}
 }
 
 // cmdRunsReplay reruns a prior run from its first failed action: prior
@@ -238,18 +335,18 @@ func (a *App) loadReplaySources(ctx context.Context, db store.RunReader, dir str
 		return nil, false
 	}
 
-	for _, warning := range replayRetentionWarnings(flow, results) {
+	for _, warning := range replaySeedWarnings(flow, results) {
 		a.printErrf("runs replay: warning: %s\n", warning)
 	}
 
 	return &replaySources{prior: prior, results: results, flow: flow}, true
 }
 
-// replayRetentionWarnings flags upstream outputs a replay will need but that
-// retention truncated: an action that re-executes and depends on a prior
-// succeeded action whose output_json was nulled will fail resolving that
-// reference at launch. The warning is advisory; the replay still runs.
-func replayRetentionWarnings(flow *workflow.Workflow, results []*store.ActionResult) []string {
+// replaySeedWarnings flags upstream outputs a replay will need but cannot hand
+// over as they were: one retention truncated, which fails the reference at
+// launch, and one holding the redaction placeholder, which the re-executed
+// action reads as that text. The warning is advisory; the replay still runs.
+func replaySeedWarnings(flow *workflow.Workflow, results []*store.ActionResult) []string {
 	byName := make(map[string]*store.ActionResult, len(results))
 	for _, result := range results {
 		byName[result.ActionName] = result
@@ -264,7 +361,7 @@ func replayRetentionWarnings(flow *workflow.Workflow, results []*store.ActionRes
 			continue
 		}
 
-		warnings = append(warnings, truncatedDepWarnings(flow.Actions[name], byName, warned)...)
+		warnings = append(warnings, seedDepWarnings(flow.Actions[name], byName, warned)...)
 	}
 
 	return warnings
@@ -279,29 +376,52 @@ func willReplay(name string, byName map[string]*store.ActionResult) bool {
 	return !ran || prior.Status != store.ActionSucceeded
 }
 
-// truncatedDepWarnings collects one warning per not-yet-warned dependency of a
-// re-executing action whose prior output was truncated by retention.
-func truncatedDepWarnings(action *workflow.Action, byName map[string]*store.ActionResult, warned map[string]bool) []string {
+// seedDepWarnings collects one warning per not-yet-warned dependency of a
+// re-executing action whose prior output is truncated or redacted.
+func seedDepWarnings(action *workflow.Action, byName map[string]*store.ActionResult, warned map[string]bool) []string {
 	var warnings []string
 
 	for _, dep := range action.DependsOn {
-		if warned[dep] || !outputTruncated(byName[dep]) {
+		if warned[dep] {
+			continue
+		}
+
+		warning := seedWarning(dep, byName[dep])
+		if warning == "" {
 			continue
 		}
 
 		warned[dep] = true
-		warnings = append(warnings, fmt.Sprintf(
-			"upstream output for %q was not retained; replay may fail resolving references to it", dep,
-		))
+
+		warnings = append(warnings, warning)
 	}
 
 	return warnings
+}
+
+// seedWarning names what is wrong with one dependency's stored output, or
+// returns empty when the replay can hand it over as it was.
+func seedWarning(dep string, prior *store.ActionResult) string {
+	switch {
+	case outputTruncated(prior):
+		return fmt.Sprintf("upstream output for %q was not retained; replay may fail resolving references to it", dep)
+	case outputRedacted(prior):
+		return fmt.Sprintf("upstream output for %q holds %s where a secret was; an action reading it gets that text, not the secret", dep, redact.Placeholder)
+	default:
+		return ""
+	}
 }
 
 // outputTruncated reports whether a prior action succeeded but has no retained
 // output, the retention-truncation shape a downstream replay ref would fail on.
 func outputTruncated(prior *store.ActionResult) bool {
 	return prior != nil && prior.Status == store.ActionSucceeded && prior.Output == nil
+}
+
+// outputRedacted reports whether a prior succeeded action's stored output holds
+// redact.Placeholder in place of a secret.
+func outputRedacted(prior *store.ActionResult) bool {
+	return prior != nil && prior.Status == store.ActionSucceeded && redact.Holds(prior.Output)
 }
 
 // approveRequest bundles one approve invocation's decision so executeApprove
@@ -391,6 +511,19 @@ func (a *App) executeApprove(ctx context.Context, env localEngine, req approveRe
 		a.printErrf("%s: run %s is not awaiting approval (status %s)\n", approveLabel, req.runID, held.Status)
 
 		return ExitFailure
+	}
+
+	// ResumeRun refuses an approve too, but only after the decision is written,
+	// which would leave a held run with a decision it can never act on. A deny
+	// goes through and ends the run. Unless the workflow changed during the hold,
+	// the gate fails, the actions after it are skipped, and the actions that
+	// skipped before the hold stay skipped.
+	if !req.deny {
+		if err := engine.CheckStoredInputs(held); err != nil {
+			a.printErrf("%s: %v\n", approveLabel, err)
+
+			return ExitFailure
+		}
 	}
 
 	actionName, ok := a.resolveApprovalAction(ctx, db.approvals, req.runID, req.actionName)

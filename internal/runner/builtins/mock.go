@@ -88,7 +88,10 @@ func validateMockFailClass(task *runner.Task) error {
 	case mockClassTransient, mockClassPermanent, mockClassRateLimited:
 		return nil
 	default:
-		return paramError(MockName, mockFailClass, `must be "transient", "permanent", or "rate_limited"`)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: MockName + ".bad_" + mockFailClass,
+			Message: mockFailClass + ` must be "transient", "permanent", or "rate_limited"`,
+		}
 	}
 }
 

@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/chadit/CairnOS/internal/cairnerr"
+	"github.com/chadit/CairnOS/internal/rootfile"
 	"github.com/chadit/CairnOS/internal/store"
 )
 
@@ -71,10 +70,9 @@ func (t *chatTurn) loadContext(ctx context.Context) error {
 		}
 	}
 
-	path := filepath.Join(t.agent.cfg.ContextDir, workspace+contextDocSuffix)
-
-	// #nosec G304 -- the context directory is the operator's own CairnOS home and the workspace component is charset-checked above
-	data, err := os.ReadFile(path)
+	// The read is confined to the context directory, so a link that leaves it,
+	// or a FIFO, fails the turn rather than reading elsewhere or hanging.
+	data, err := rootfile.ReadIn(t.agent.cfg.ContextDir, workspace+contextDocSuffix)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -232,58 +230,22 @@ func (t *chatTurn) fileRefNote(target string) string {
 	return fmt.Sprintf(refusedFileNoteFormat, target)
 }
 
-// readBelow reads rel through an os.Root on rootDir. OpenRoot opens rootDir by
-// name, so a swap of it or a parent after the check is followed, but a link
-// swapped in below stays inside it. A file entry is read by name from its
-// folder, since a file cannot be a root.
+// readBelow reads rel through an os.Root on rootDir, only as a regular file.
+// OpenRoot opens rootDir by name, so a swap of it or a parent after the check
+// is followed, but a link swapped in below stays inside it. A search-only
+// folder on the way is refused, since walking opens each folder.
 func readBelow(rootDir, rel string) ([]byte, error) {
+	read := rootfile.ReadIn
+
+	// A file entry is read by name from its folder, since a file cannot be a
+	// root. That folder holds files the entry does not allow, so a link there
+	// is refused wherever it points.
 	if rel == "." {
 		rootDir, rel = filepath.Dir(rootDir), filepath.Base(rootDir)
+		read = rootfile.ReadInRefusingLinks
 	}
 
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		return nil, fmt.Errorf("open the allowed folder: %w", err)
-	}
-
-	defer func() { _ = root.Close() }()
-
-	return readChecked(root, rel)
-}
-
-// readChecked reads name only as the regular file the check resolved. Lstat
-// refuses a link or a FIFO already there. The non-blocking open keeps a FIFO
-// swapped in later from hanging the turn, and SameFile refuses whatever the
-// open reached that Lstat did not see. A search-only folder on the way is
-// refused, since walking opens each folder.
-func readChecked(root *os.Root, name string) ([]byte, error) {
-	seen, err := root.Lstat(name)
-	if err != nil {
-		return nil, fmt.Errorf("stat the allowed file: %w", err)
-	}
-
-	if !seen.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", errNotTheAllowedFile, name)
-	}
-
-	// Windows defines O_NONBLOCK, has no FIFO to block on, and ignores the flag.
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open the allowed file: %w", err)
-	}
-
-	defer func() { _ = file.Close() }()
-
-	opened, err := file.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat the opened file: %w", err)
-	}
-
-	if !os.SameFile(seen, opened) {
-		return nil, fmt.Errorf("%w: %s changed between stat and open", errNotTheAllowedFile, name)
-	}
-
-	data, err := io.ReadAll(file)
+	data, err := read(rootDir, rel)
 	if err != nil {
 		return nil, fmt.Errorf("read the allowed file: %w", err)
 	}

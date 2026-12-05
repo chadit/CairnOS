@@ -56,23 +56,35 @@ func execConfig(extra map[string]any) map[string]any {
 }
 
 // newExec builds the runner or fails the test, since a config decode error is
-// never what these cases are checking.
+// never what these cases are checking. Its gate protects a fresh workflows
+// directory, the way every real entry point's does.
 func newExec(t *testing.T, cfg map[string]any) *builtins.Exec {
 	t.Helper()
 
-	instance, err := builtins.NewExec(cfg)
-	if err != nil {
-		t.Fatalf("new exec: %v", err)
-	}
-
-	return instance
+	return gatedExec(t, cfg, workflowsTrust(t))
 }
 
-// execTask builds a resolved task for the allowed action.
+// workflowsTrust protects a fresh temp directory as the workflows directory,
+// so allow_actions admits the operator file execTask names. With no directory
+// listed the gate admits nothing.
+func workflowsTrust(t *testing.T) builtins.ExecTrust {
+	t.Helper()
+
+	return builtins.ExecTrust{WorkflowsDirs: []string{t.TempDir()}}
+}
+
+// operatorWorkflowPath stands for an operator's workflow file outside every
+// workflows directory. The gate resolves it, so it names this file, which
+// exists wherever the package's tests run.
+const operatorWorkflowPath = "exec_test.go"
+
+// execTask builds a resolved task for the allowed action, read from an
+// operator's file, since allow_actions admits nothing without one.
 func execTask(params map[string]any) *runner.Task {
 	return &runner.Task{
 		RunID:      testRunID,
 		ActionName: actionReconcile,
+		Definition: []runner.DefinitionFile{{Path: operatorWorkflowPath}},
 		Params:     params,
 		Resolved:   true,
 	}
@@ -315,7 +327,7 @@ func TestExecBuildsWithoutAConfigBlock(t *testing.T) {
 	t.Parallel()
 
 	for _, cfg := range []map[string]any{nil, {}} {
-		instance, err := builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{})(cfg)
+		instance, err := builtins.ExecFactoryWithHostEnv(nil, nil, workflowsTrust(t))(cfg)
 		if err != nil {
 			t.Fatalf("factory rejected an unconfigured block: %v", err)
 		}
@@ -575,7 +587,7 @@ func TestExecCancelKillsAForkedChild(t *testing.T) {
 func readChildPID(t *testing.T, pidFile string) int {
 	t.Helper()
 
-	raw, err := os.ReadFile(pidFile) // #nosec G304 -- the path is under t.TempDir.
+	raw, err := os.ReadFile(pidFile)
 	if err != nil {
 		t.Fatalf("read child pid: %v", err)
 	}
@@ -722,7 +734,7 @@ func TestExecSetsPWDToTheConfiguredWorkdir(t *testing.T) {
 		t.Skip("printenv is not installed")
 	}
 
-	withInherited, err := builtins.ExecFactoryWithHostEnv(nil, []string{pwdName + "=/"}, builtins.ExecTrust{})(execConfig(nil))
+	withInherited, err := builtins.ExecFactoryWithHostEnv(nil, []string{pwdName + "=/"}, workflowsTrust(t))(execConfig(nil))
 	if err != nil {
 		t.Fatalf("build exec: %v", err)
 	}
@@ -801,7 +813,7 @@ func TestExecPassesConfigEnvAndKeepsInheritedEnv(t *testing.T) {
 
 	cfg := execConfig(map[string]any{envKey: map[string]any{cfgEnvName: "from-config"}})
 
-	built, err := builtins.ExecFactoryWithHostEnv(nil, []string{hostEnvName + "=from-host"}, builtins.ExecTrust{})(cfg)
+	built, err := builtins.ExecFactoryWithHostEnv(nil, []string{hostEnvName + "=from-host"}, workflowsTrust(t))(cfg)
 	if err != nil {
 		t.Fatalf("build exec: %v", err)
 	}

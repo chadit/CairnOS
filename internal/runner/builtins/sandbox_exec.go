@@ -612,11 +612,7 @@ func (s *SandboxExec) launch(parent, runCtx context.Context,
 	start := time.Now()
 
 	piped, err := startPiped(runCtx, func() *exec.Cmd {
-		// #nosec G204 -- the runtime binary and argv skeleton come from operator
-		// config and this package's code; the only task-supplied value is the
-		// command string, which runs via `sh -c` inside the locked-down container
-		// (network-off, caps dropped, read-only rootfs, resource-capped), never in a
-		// host shell. The container is the trust boundary.
+		// #nosec G204 -- the operator's config picks the container runtime, and a task's command runs only inside the locked-down container
 		return exec.CommandContext(runCtx, target.binary, argv[1:]...)
 	})
 	if err != nil {
@@ -674,9 +670,7 @@ func (*SandboxExec) killContainer(parent context.Context, target *launchArgs) {
 	// timeout. rm -f then removes a container the deadline caught before it
 	// started: kill refuses that one, and --rm never fires because it never ran.
 	for _, step := range [][]string{{"kill", target.container}, {"rm", "-f", target.container}} {
-		// #nosec G204 -- the binary is the path detection resolved and the
-		// container name is this package's sanitized one; each is a single argv
-		// element, so no shell parsing occurs.
+		// #nosec G204 -- the binary is the runtime the operator's config picked, and this package built and sanitized the container name
 		if err := exec.CommandContext(killCtx, target.binary, step...).Run(); err != nil {
 			slog.DebugContext(parent, "clean up sandbox container",
 				"step", step[0], "container", target.container, "error", err)

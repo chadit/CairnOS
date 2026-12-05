@@ -90,8 +90,8 @@ func (a *App) cmdAuthRevoke(ctx context.Context, args []string) int {
 }
 
 // revokeCeiling caps the CLI deny window for tokens whose exp this command
-// cannot look up: long enough that a shortened access_token_ttl cannot
-// resurrect a still-live token, and bounded so the row prunes. Callers take
-// the larger of it and the configured TTL, the authenticator's own fallback,
-// so the CLI and the served Revoke RPC agree.
+// cannot look up, taken with the configured TTL whichever is larger, so a
+// shortened TTL cannot resurrect a live token and the row still prunes. The
+// served Revoke RPC refuses a jti it has no record of in the caller's
+// workspace; this host command denies any jti.
 const revokeCeiling = 24 * time.Hour

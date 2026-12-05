@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -766,6 +768,25 @@ func TestChatSearchFlagPassesSessionAndLimit(t *testing.T) {
 	got := requireOneSearch(t, script)
 	if got.GetSessionId() != startSessionID || got.GetLimit() != 5 {
 		t.Errorf("search request = %v, want session %q and limit 5", got, startSessionID)
+	}
+}
+
+// TestChatSearchFlagPinsLimitPastInt32 sends the largest int the flag accepts.
+// On a 64-bit platform it is past the int32 the request carries, and the cap
+// must stay the int32 maximum rather than wrap to a negative "no cap".
+func TestChatSearchFlagPinsLimitPastInt32(t *testing.T) {
+	t.Parallel()
+
+	script := newScriptedChat()
+	chatServer := startScriptedChat(t, script)
+
+	code, _, stderr := runChatArgs(t, chatServer, searchArgs(chatServer.addr, searchQueryText, "--limit", strconv.Itoa(math.MaxInt)))
+	if code != cli.ExitOK {
+		t.Fatalf("exit = %d, want %d; stderr: %s", code, cli.ExitOK, stderr)
+	}
+
+	if got := requireOneSearch(t, script).GetLimit(); got != math.MaxInt32 {
+		t.Errorf("search limit = %d, want %d", got, math.MaxInt32)
 	}
 }
 

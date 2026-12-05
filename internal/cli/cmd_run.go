@@ -161,6 +161,8 @@ func (a *App) buildEngine(ctx context.Context, label string, env localEngine) (*
 		return nil, nil, nil, ExitFailure, false
 	}
 
+	db.redactWith(source.Known())
+
 	credManager, err := buildCredentialManager(ctx, cfg, source)
 	if err != nil {
 		a.closeTelemetry(ctx, tel)
@@ -170,7 +172,7 @@ func (a *App) buildEngine(ctx context.Context, label string, env localEngine) (*
 		return nil, nil, nil, ExitFailure, false
 	}
 
-	deps := a.registryDeps(cfg, a.logger)
+	deps := a.registryDeps(cfg, []string{workflowsDir}, a.logger)
 	deps.mem, deps.credLookup = mem, credManager
 
 	registry, err := newRegistry(ctx, cfg, deps)

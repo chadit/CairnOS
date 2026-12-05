@@ -186,19 +186,22 @@ func (s *SQLiteWebhooks) List(ctx context.Context) ([]*Registration, error) {
 	return regs, nil
 }
 
-// UpdateTokenHash rotates one endpoint's hash for a workflow. The column comes
-// from columnForEndpoint, so the endpoint value never reaches the SQL string;
-// zero rows affected is ErrNotFound.
+// The token-hash rotations SQLite runs, one per endpoint.
+const (
+	sqliteRotateProdHash = "UPDATE webhook_registrations SET prod_token_hash = ? WHERE workflow_name = ?"
+	sqliteRotateTestHash = "UPDATE webhook_registrations SET test_token_hash = ? WHERE workflow_name = ?"
+)
+
+// UpdateTokenHash rotates one endpoint's hash for a workflow. The endpoint only
+// picks a fixed statement through statementForEndpoint, so it never reaches the
+// SQL text; zero rows affected is ErrNotFound.
 func (s *SQLiteWebhooks) UpdateTokenHash(ctx context.Context, workflowName string, endpoint Endpoint, newHash string) error {
-	column, err := columnForEndpoint(endpoint)
+	statement, err := statementForEndpoint(endpoint, sqliteRotateProdHash, sqliteRotateTestHash)
 	if err != nil {
 		return err
 	}
 
-	// #nosec G202 -- column is one of two package constants chosen by
-	// columnForEndpoint, never caller input; the hash and name bind as parameters.
-	result, err := s.db.ExecContext(ctx,
-		"UPDATE webhook_registrations SET "+column+" = ? WHERE workflow_name = ?", newHash, workflowName)
+	result, err := s.db.ExecContext(ctx, statement, newHash, workflowName)
 	if err != nil {
 		return fmt.Errorf("rotate webhook token for %s: %w", workflowName, err)
 	}

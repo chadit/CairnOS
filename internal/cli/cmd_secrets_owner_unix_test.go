@@ -169,7 +169,7 @@ func TestSecretsPullReplacesALinkAtItsTarget(t *testing.T) {
 
 	theirs, theirUID := anotherAccountsFile(t)
 
-	before, err := os.ReadFile(theirs) // #nosec G304 -- the path is built by the test
+	before, err := os.ReadFile(theirs)
 	if err != nil {
 		t.Fatalf("read %s: %v", theirs, err)
 	}
@@ -198,7 +198,7 @@ func TestSecretsPullReplacesALinkAtItsTarget(t *testing.T) {
 
 	assertRendered(t, target)
 
-	after, err := os.ReadFile(theirs) // #nosec G304 -- the path is built by the test
+	after, err := os.ReadFile(theirs)
 	if err != nil {
 		t.Fatalf("read %s: %v", theirs, err)
 	}
@@ -273,7 +273,7 @@ func relinkConfig(t *testing.T, home string) (string, string) {
 	link := filepath.Join(home, cli.ConfigFileName)
 	target := filepath.Join(t.TempDir(), cli.ConfigFileName)
 
-	body, err := os.ReadFile(link) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(link)
 	if err != nil {
 		t.Fatalf("read the staged config: %v", err)
 	}
@@ -484,7 +484,7 @@ func TestSecretsAuthRestrictedRunLeavesALinkedConfigAlone(t *testing.T) {
 
 	link, target := relinkConfig(t, home)
 
-	before, err := os.ReadFile(target) // #nosec G304 -- the path is built by the test
+	before, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read the link's target: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestSecretsAuthRestrictedRunLeavesALinkedConfigAlone(t *testing.T) {
 		t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
 	}
 
-	after, err := os.ReadFile(target) // #nosec G304 -- the path is built by the test
+	after, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read the link's target back: %v", err)
 	}

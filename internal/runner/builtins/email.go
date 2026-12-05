@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/smtp"
@@ -20,10 +21,10 @@ import (
 // EmailName is the registry name of the SMTP notification runner.
 const EmailName = "email"
 
-// emailPasswordEnv names where the SMTP password comes from. The config file
+// emailAuthEnv names where the SMTP password comes from. The config file
 // never carries it, matching the repo-wide rule that secrets live in the
 // environment.
-const emailPasswordEnv = "CAIRNOS_RUNNER_EMAIL_PASSWORD" // #nosec G101 -- environment variable name, not a credential
+const emailAuthEnv = "CAIRNOS_RUNNER_EMAIL_PASSWORD"
 
 // Email config keys and defaults.
 const (
@@ -59,6 +60,12 @@ const crlf = "\r\n"
 // headerOverhead is the Grow headroom for the fixed header labels and CRLF
 // separators around the variable message parts.
 const headerOverhead = 64
+
+// smtpReplyGrace is how long a caller's stop that comes once the body is on the
+// wire waits before closing the connection. It is long enough to send the end
+// marker and read a reply the server already sent, and a stop is never held
+// longer than that.
+const smtpReplyGrace = 2 * time.Second
 
 // Email sends a notification message over SMTP, one of the terminal-action
 // sinks in the built-ins table.
@@ -192,8 +199,8 @@ func (e *Email) send(ctx context.Context, recipient, subject, body string) error
 	}
 
 	// net/smtp takes no context, so closing the connection when the caller's
-	// context ends is what unblocks a stalled exchange. Stopping the watch when
-	// the conversation ends keeps a later cancel away from it.
+	// context ends is what unblocks a stalled exchange. The watch stops before
+	// the end of the message goes out, and finishMessage takes over from there.
 	stopWatching := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopWatching()
 
@@ -224,16 +231,32 @@ func (e *Email) send(ctx context.Context, recipient, subject, body string) error
 		return err
 	}
 
-	if err := submitMessage(client, mailMessage{from: e.from, to: recipient, subject: subject, body: body}); err != nil {
+	writer, submitErr := submitMessage(client, mailMessage{from: e.from, to: recipient, subject: subject, body: body})
+	if submitErr != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("submit message: %w", ctx.Err())
 		}
 
+		return submitErr
+	}
+
+	// The message has no end yet, so a stop that already came still aborts it.
+	stopWatching()
+
+	if ctx.Err() != nil {
+		return fmt.Errorf("submit message: %w", ctx.Err())
+	}
+
+	if err := finishMessage(ctx, conn, writer); err != nil {
 		return err
 	}
 
-	// The server accepted the message when the data writer closed; a failed
-	// QUIT after that point is not a delivery failure, so it is only logged.
+	// Delivery is settled, so a stop cuts the QUIT at once again.
+	stopQuitWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopQuitWatch()
+
+	// A failed QUIT after the server accepted the message is not a delivery
+	// failure, so it is only logged.
 	if err := client.Quit(); err != nil {
 		slog.WarnContext(ctx, "smtp quit after delivery", "host", e.host, "error", err)
 	}
@@ -259,7 +282,7 @@ func (e *Email) handshake(client *smtp.Client) error {
 		return nil
 	}
 
-	auth := smtp.PlainAuth("", e.user, e.env.Get(emailPasswordEnv), e.host)
+	auth := smtp.PlainAuth("", e.user, e.env.Get(emailAuthEnv), e.host)
 
 	if err := client.Auth(auth); err != nil {
 		return &runner.Error{
@@ -280,21 +303,21 @@ type mailMessage struct {
 	body    string
 }
 
-// submitMessage runs the MAIL/RCPT/DATA sequence. A refusing reply at any
-// step is transient when it is a 4yz, since the server asks for a later try,
-// and permanent otherwise. A step that fails with no reply, such as a dropped
-// connection or an interrupted body, is transient, because the connection,
-// not the message, failed.
-func submitMessage(client *smtp.Client, msg mailMessage) error {
+// submitMessage runs the MAIL/RCPT/DATA sequence and writes the body, and the
+// returned writer's Close sends its end. A refusing reply is transient when it
+// is a 4yz, since the server asks for a later try, and permanent otherwise. A
+// step that fails with no reply is transient, because the connection, not the
+// message, failed.
+func submitMessage(client *smtp.Client, msg mailMessage) (io.WriteCloser, error) {
 	if err := client.Mail(msg.from); err != nil {
 		if class, replied := smtpReplyClass(err); replied {
-			return &runner.Error{
+			return nil, &runner.Error{
 				Class: class, Code: codeEmailAddress,
 				Message: "sender rejected: " + err.Error(), Cause: err,
 			}
 		}
 
-		return &runner.Error{
+		return nil, &runner.Error{
 			Class: runner.ClassTransient, Code: codeEmailSend,
 			Message: "send MAIL command: " + err.Error(), Cause: err,
 		}
@@ -302,13 +325,13 @@ func submitMessage(client *smtp.Client, msg mailMessage) error {
 
 	if err := client.Rcpt(msg.to); err != nil {
 		if class, replied := smtpReplyClass(err); replied {
-			return &runner.Error{
+			return nil, &runner.Error{
 				Class: class, Code: codeEmailAddress,
 				Message: "recipient rejected: " + err.Error(), Cause: err,
 			}
 		}
 
-		return &runner.Error{
+		return nil, &runner.Error{
 			Class: runner.ClassTransient, Code: codeEmailSend,
 			Message: "send RCPT command: " + err.Error(), Cause: err,
 		}
@@ -318,31 +341,62 @@ func submitMessage(client *smtp.Client, msg mailMessage) error {
 	if err != nil {
 		class, _ := smtpReplyClass(err)
 
-		return &runner.Error{
+		return nil, &runner.Error{
 			Class: class, Code: codeEmailSend,
 			Message: "open data: " + err.Error(), Cause: err,
 		}
 	}
 
-	if _, err := writer.Write(msg.compose()); err != nil {
+	// The data writer buffers a small body until Close. Flushing it here puts
+	// the body on the wire while a stop still aborts it, so the grace covers
+	// only the end marker.
+	_, err = writer.Write(msg.compose())
+	if err == nil {
+		err = client.Text.W.Flush()
+	}
+
+	if err != nil {
 		_ = writer.Close()
 
-		return &runner.Error{
+		return nil, &runner.Error{
 			Class: runner.ClassTransient, Code: codeEmailSend,
 			Message: "write message: " + err.Error(), Cause: err,
 		}
 	}
 
-	if err := writer.Close(); err != nil {
-		class, _ := smtpReplyClass(err)
+	return writer, nil
+}
 
-		return &runner.Error{
-			Class: class, Code: codeEmailSend,
-			Message: "finish message: " + err.Error(), Cause: err,
+// finishMessage sends the end of the message and reads the server's verdict.
+// The server may accept the message once the end arrives, so a stop from here
+// on gives the reply smtpReplyGrace to arrive. A reply that arrives is the
+// result whatever the context says, and a stop with no reply stays the
+// unclassified caller stop.
+func finishMessage(ctx context.Context, conn net.Conn, writer io.WriteCloser) error {
+	stopGrace := context.AfterFunc(ctx, func() {
+		// SetDeadline on a TCP connection fails only once it is closed, and a
+		// second close changes nothing. The close is there because errcheck
+		// does not allow the error to be dropped.
+		if err := conn.SetDeadline(time.Now().Add(smtpReplyGrace)); err != nil {
+			_ = conn.Close()
 		}
+	})
+	defer stopGrace()
+
+	err := writer.Close()
+	if err == nil {
+		return nil
 	}
 
-	return nil
+	class, replied := smtpReplyClass(err)
+	if !replied && ctx.Err() != nil {
+		return fmt.Errorf("submit message: %w", ctx.Err())
+	}
+
+	return &runner.Error{
+		Class: class, Code: codeEmailSend,
+		Message: "finish message: " + err.Error(), Cause: err,
+	}
 }
 
 // smtpReplyClass reports whether err carries an SMTP reply, and the class the

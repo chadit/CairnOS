@@ -179,7 +179,7 @@ func (e *Engine) runResolvedParams(ctx context.Context, launch actionLaunch, par
 	// to the next, so a dead provider does not fail an action another can serve.
 	var attempts int
 
-	result, execErr := reliability.Fallback(actCtx, e.fallbackChain(action),
+	result, execErr := reliability.Fallback(actCtx, FallbackChain(action, e.cfg.Fallback),
 		func(callCtx context.Context, provider string) (runner.Result, error) {
 			providerResult, providerAttempts, providerErr := e.runProvider(callCtx, action, provider, task)
 			attempts = providerAttempts
@@ -193,14 +193,15 @@ func (e *Engine) runResolvedParams(ctx context.Context, launch actionLaunch, par
 	return attemptOutcome{result: result, attempts: attempts}
 }
 
-// fallbackChain is the ordered provider list for an action: its own runner
-// first, then its fallback providers. A per-action fallback list replaces
-// the engine's [engine.fallback] default for that runner; with neither set the
-// chain is just the runner, so a single-provider action runs as it did before.
-func (e *Engine) fallbackChain(action *workflow.Action) []string {
+// FallbackChain is the ordered provider list for an action: its own runner
+// first, then its fallbacks. A per-action list replaces the [engine.fallback]
+// default for that runner, which defaults holds by runner name; with neither
+// the chain is just the runner. Exported so a check before any run, such as
+// `schedule add`, judges the chain a run uses.
+func FallbackChain(action *workflow.Action, defaults map[string][]string) []string {
 	fallbacks := action.Fallback
 	if len(fallbacks) == 0 {
-		fallbacks = e.cfg.Fallback[action.Runner]
+		fallbacks = defaults[action.Runner]
 	}
 
 	if len(fallbacks) == 0 {

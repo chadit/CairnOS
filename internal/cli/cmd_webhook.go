@@ -16,8 +16,8 @@ const webhookUsage = "usage: cairnos webhook <add|list|rotate|remove> [flags]\n"
 // both. The CLI prints the path form because it does not know the serve host,
 // so an operator prepends their own scheme and authority.
 const (
-	hookPathPrefix     = "/v1/hooks/"      // #nosec G101 -- route prefix, not a credential
-	hookTestPathPrefix = "/v1/hooks/test/" // #nosec G101 -- route prefix, not a credential
+	hookPathPrefix     = "/v1/hooks/"
+	hookTestPathPrefix = "/v1/hooks/test/"
 )
 
 // webhookTokenNotice fires once after tokens are printed: only hashes are
@@ -102,11 +102,22 @@ func (a *App) cmdWebhookAdd(ctx context.Context, args []string) int {
 
 	cmd := storeCommand{label: "webhook add", dir: *dirFlag}
 
-	scheds, _, code, proceed := openAt(ctx, a, cmd, scheduleBackends())
+	scheds, cfg, code, proceed := openAt(ctx, a, cmd, scheduleBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(scheds)
+
+	gateWarning, gateErr := checkGatedExec(&cfg, *dirFlag, a.envLookup(), flow)
+	if gateErr != nil {
+		a.printErrf("webhook add: %v\n", gateErr)
+
+		return ExitUsage
+	}
+
+	if gateWarning != "" {
+		a.printErrf("webhook add: warning: %s\n", gateWarning)
+	}
 
 	hooks, _, code, proceed := openAt(ctx, a, cmd, webhookBackends(scheds))
 	if !proceed {

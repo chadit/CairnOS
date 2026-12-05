@@ -14,6 +14,7 @@ import (
 	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/internal/store"
+	"github.com/chadit/CairnOS/internal/workflow"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -57,9 +58,22 @@ func TestExecStepStopsTheRunWithTheEngineCode(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			marker := filepath.Join(t.TempDir(), "started")
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "started")
 
-			eng, db := newEngineWithRunners(t, baseConfig(), map[string]runner.Factory{builtins.ExecName: execFactory("nap")})
+			// Loaded from a file, since allow_actions admits nothing an inline
+			// definition names.
+			path := filepath.Join(dir, "exec_stop.toml")
+			if err := os.WriteFile(path, fmt.Appendf(nil, execStopTOML, tt.runLines, tt.stepLines, marker), 0o600); err != nil {
+				t.Fatalf("write workflow: %v", err)
+			}
+
+			flow, err := workflow.Load(path)
+			if err != nil {
+				t.Fatalf("load workflow: %v", err)
+			}
+
+			eng, db := newEngineWithRunners(t, baseConfig(), map[string]runner.Factory{builtins.ExecName: execFactory(t, "nap")})
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -68,7 +82,7 @@ func TestExecStepStopsTheRunWithTheEngineCode(t *testing.T) {
 				go cancelOnceTouched(ctx, cancel, marker)
 			}
 
-			run, err := eng.RunWorkflow(ctx, parseFlow(t, fmt.Sprintf(execStopTOML, tt.runLines, tt.stepLines, marker)), nil, triggerCLI)
+			run, err := eng.RunWorkflow(ctx, flow, nil, triggerCLI)
 			if err != nil {
 				t.Fatalf("RunWorkflow: %v", err)
 			}

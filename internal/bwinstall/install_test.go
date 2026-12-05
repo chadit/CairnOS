@@ -29,6 +29,7 @@ import (
 	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/nettest"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // The version the fake binary reports, and the shell that reports it. A script
@@ -1266,7 +1267,7 @@ func TestProbeVersionRetriesABusyBinary(t *testing.T) {
 	path := filepath.Join(t.TempDir(), entryName)
 	stageBinary(t, path, fakeScript)
 
-	writer, err := os.OpenFile(path, os.O_WRONLY, installPerm) // #nosec G304 -- the path is built by the test
+	writer, err := os.OpenFile(path, os.O_WRONLY, installPerm)
 	if err != nil {
 		t.Fatalf("hold the staged binary open for writing: %v", err)
 	}
@@ -1325,6 +1326,46 @@ func TestFileDigestReportsAFileItCannotRead(t *testing.T) {
 
 	_, err = bwinstall.FileDigest(t.TempDir())
 	assertCode(t, err, bwinstall.CodeChecksum)
+}
+
+// TestInstallIgnoresALinkedRecord covers the digest record beside the binary
+// being a link out of the tools directory to a file that names the binary's
+// digest. The record is read confined to that directory, so such a link
+// vouches for nothing and the stranger binary is refused as it would be with
+// no record at all.
+func TestInstallIgnoresALinkedRecord(t *testing.T) {
+	t.Parallel()
+
+	dest := filepath.Join(t.TempDir(), entryName)
+	installPin(t, dest, olderPin)
+
+	record := dest + ".cairnos-sha256"
+	forged := filepath.Join(t.TempDir(), "forged-record")
+
+	if err := os.WriteFile(forged, []byte(digestOf(olderPin)+"\n"), filePerm); err != nil {
+		t.Fatalf("stage the forged record: %v", err)
+	}
+
+	if err := os.Remove(record); err != nil {
+		t.Fatalf("remove the record: %v", err)
+	}
+
+	symlinktest.Link(t, forged, record)
+
+	client, requests := refusingClient()
+
+	opts := options(t, map[string]string{entryName: fakeScript}, "")
+	opts.Dest = dest
+	opts.Client = client
+
+	_, err := bwinstall.Install(t.Context(), opts)
+	assertCode(t, err, bwinstall.CodeExisting)
+
+	if count := requests.Load(); count != 0 {
+		t.Fatalf("a refused install sent %d requests, want none", count)
+	}
+
+	assertContents(t, dest, olderPin)
 }
 
 // TestEntryDigestHashesTheStream checks a stream against the same published
@@ -1478,7 +1519,7 @@ func stageBinary(t *testing.T, path, script string) {
 func assertContents(t *testing.T, path, want string) {
 	t.Helper()
 
-	body, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}

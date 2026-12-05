@@ -363,7 +363,7 @@ func newGuardServer(t *testing.T, grpcAddr, httpAddr string, policy api.BindPoli
 	t.Cleanup(func() { _ = mem.Close() })
 
 	manager := api.NewManager(nil)
-	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t, dir), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	return api.NewServer(&api.Config{
 		GRPCAddr:     grpcAddr,
@@ -377,7 +377,7 @@ func newGuardServer(t *testing.T, grpcAddr, httpAddr string, policy api.BindPoli
 		Spend:        db,
 		Audit:        db,
 		Memory:       mem,
-		Registry:     testRegistry(t),
+		Registry:     testRegistry(t, dir),
 		Manager:      manager,
 		BindPolicy:   policy,
 		Logger:       logger,

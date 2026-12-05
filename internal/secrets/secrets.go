@@ -13,9 +13,11 @@
 //     process that can inject environment variables. Env stays trusted in the
 //     single-operator model, and Chain(env, store) puts env first, so an env
 //     value always wins.
-//   - A secret interpolated into an action's output is recoverable in plaintext
-//     from run history. This package encrypts the secret store, not the run
-//     store; run-output redaction is a separate concern.
+//   - This package encrypts the secret store, not the run store. ChainSource
+//     records each value it resolves in a redact.Known, and the CLI wraps the run
+//     store's writers to replace those values before they are stored. A value
+//     this process never resolved, or one an action transformed, still lands in
+//     run history in plaintext.
 //   - Env-sourced secrets stay visible to child CLI runners through the
 //     inherited process environment.
 //

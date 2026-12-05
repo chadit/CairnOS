@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/rootfile"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -187,7 +187,7 @@ func (l *LanguageRules) resolveRules(ctx context.Context, language, project stri
 // loadRules reads the base language file and overlays the optional project
 // file, project keys winning, per the merge contract.
 func (l *LanguageRules) loadRules(language, project string) (map[string]string, error) {
-	rules, err := readFlatRules(filepath.Join(l.dir, language+rulesExt))
+	rules, err := ReadFlatRules(filepath.Join(l.dir, language+rulesExt))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, &runner.Error{
 			Class: runner.ClassPermanent, Code: codePrefixRules + ".unknown_language",
@@ -203,7 +203,7 @@ func (l *LanguageRules) loadRules(language, project string) (map[string]string, 
 		return rules, nil
 	}
 
-	overlay, err := readFlatRules(filepath.Join(l.dir, language+"."+project+rulesExt))
+	overlay, err := ReadFlatRules(filepath.Join(l.dir, language+"."+project+rulesExt))
 	if errors.Is(err, fs.ErrNotExist) {
 		// A missing project overlay is normal: most projects ride the
 		// language defaults.
@@ -235,7 +235,10 @@ func validateRuleNames(task *runner.Task) error {
 		}
 
 		if !safeFileStem(name) {
-			return paramError(codePrefixRules, key, "may only contain letters, digits, dash, and underscore")
+			return &runner.Error{
+				Class: runner.ClassPermanent, Code: codePrefixRules + ".bad_" + key,
+				Message: key + " may only contain letters, digits, dash, and underscore",
+			}
 		}
 	}
 
@@ -259,13 +262,12 @@ func isStemChar(ch rune) bool {
 		(ch >= '0' && ch <= '9') || ch == '-' || ch == '_'
 }
 
-// readFlatRules parses one flat key = "value" rules file. A hand-rolled
-// reader keeps this stub on the standard library; the files are flat
-// string maps by contract, never nested TOML.
-func readFlatRules(path string) (map[string]string, error) {
-	// #nosec G304 -- path is the operator-configured rules dir joined with
-	// params validated against a letters-digits-dash-underscore allowlist.
-	raw, err := os.ReadFile(path)
+// ReadFlatRules parses one flat key = "value" rules file, for this stub and the
+// CLI's rules import. The files are flat string maps by contract, so the
+// standard library is enough. Blank lines and # comments are skipped, and a
+// line with no = fails the file, because skipping it would hide a typo.
+func ReadFlatRules(path string) (map[string]string, error) {
+	raw, err := rootfile.ReadIn(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		return nil, fmt.Errorf("read rules file: %w", err)
 	}
@@ -285,17 +287,16 @@ func readFlatRules(path string) (map[string]string, error) {
 				ErrMalformedRules, filepath.Base(path), lineNo+1)
 		}
 
-		rules[strings.TrimSpace(key)] = UnquoteFlatRuleValue(strings.TrimSpace(value))
+		rules[strings.TrimSpace(key)] = unquoteFlatRuleValue(strings.TrimSpace(value))
 	}
 
 	return rules, nil
 }
 
-// UnquoteFlatRuleValue strips TOML basic-string quoting from a value in a flat
+// unquoteFlatRuleValue strips TOML basic-string quoting from a value in a flat
 // key = "value" rules file. A bare or badly quoted value comes back as written,
-// so hand-written files stay forgiving. The CLI's import reader shares it from
-// here, because this runner does not import the rules store package.
-func UnquoteFlatRuleValue(value string) string {
+// so hand-written files stay forgiving.
+func unquoteFlatRuleValue(value string) string {
 	if len(value) >= 2 && strings.HasPrefix(value, `"`) {
 		if unquoted, err := strconv.Unquote(value); err == nil {
 			return unquoted

@@ -145,7 +145,7 @@ func noteEnv(settings bwFakeSettings, command string) error {
 		fmt.Fprintf(&lines, "%s %s\n", command, pair)
 	}
 
-	envLog, err := os.OpenFile(settings.EnvLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, pullPerm) // #nosec G304 -- a fixture path
+	envLog, err := os.OpenFile(settings.EnvLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, pullPerm)
 	if err != nil {
 		return fmt.Errorf("open the env log: %w", err)
 	}
@@ -165,7 +165,7 @@ func noteRun(settings bwFakeSettings, command string) error {
 		return nil
 	}
 
-	runLog, err := os.OpenFile(settings.RunLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, pullPerm) // #nosec G304 -- a fixture path
+	runLog, err := os.OpenFile(settings.RunLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, pullPerm)
 	if err != nil {
 		return fmt.Errorf("open the run log: %w", err)
 	}
@@ -260,7 +260,7 @@ func bwFakeHandler(settings bwFakeSettings) http.Handler {
 			return
 		}
 
-		items, err := os.ReadFile(settings.ItemsFile) // #nosec G304 -- a fixture path
+		items, err := os.ReadFile(settings.ItemsFile)
 		if err != nil {
 			http.Error(writer, "no items fixture", http.StatusInternalServerError)
 
@@ -288,7 +288,7 @@ const lockRequest = "POST /lock"
 func runLogLines(t *testing.T, runLog string) []string {
 	t.Helper()
 
-	body, err := os.ReadFile(runLog) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(runLog)
 	if err != nil {
 		t.Fatalf("read the run log: %v", err)
 	}
@@ -308,7 +308,7 @@ func writeFakeBody(writer http.ResponseWriter, body []byte) {
 func loadBWFakeSettings() (bwFakeSettings, error) {
 	path := filepath.Join(filepath.Dir(os.Args[0]), bwFakeSettingsFile)
 
-	raw, err := os.ReadFile(path) // #nosec G304 -- a fixture path beside the fake
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return bwFakeSettings{}, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -556,7 +556,7 @@ func TestSecretsPullWritesTheEnvFile(t *testing.T) {
 
 	path := filepath.Join(dir, "secrets.env")
 
-	body, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the rendered file: %v", err)
 	}
@@ -653,7 +653,7 @@ func runPullAndRead(t *testing.T, binDir, dir, path string) string {
 		t.Fatalf("exit = %d, want ok\nstderr: %s", code, stderr)
 	}
 
-	body, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the rendered file: %v", err)
 	}
@@ -776,7 +776,7 @@ func sourceEnvFile(t *testing.T, path string) map[string]string {
 	script := "set -a; . " + path + "; set +a; " +
 		"printf '%s\\n' \"${" + pullVarOne + "}\" \"${" + pullVarTwo + "}\""
 
-	out, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", script).Output() // #nosec G204 -- a test-built script over a test-owned path
+	out, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", script).Output()
 	if err != nil {
 		t.Fatalf("source the generated file: %v", err)
 	}
@@ -1171,7 +1171,7 @@ func TestSecretsPullIsQuietAboutALocalRunner(t *testing.T) {
 func runPullRead(t *testing.T, path string) string {
 	t.Helper()
 
-	body, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the rendered file: %v", err)
 	}
@@ -1363,7 +1363,7 @@ func TestSecretsPullNamesTheAuthCommandWhenCredentialsAreMissing(t *testing.T) {
 				path := filepath.Join(dir, "bitwarden.env")
 				writePullFile(t, path, credentialsFixture())
 
-				if err := os.Chmod(path, 0o644); err != nil { // #nosec G302 -- the loose mode is the case
+				if err := os.Chmod(path, 0o644); err != nil {
 					t.Fatalf("loosen the credentials file: %v", err)
 				}
 

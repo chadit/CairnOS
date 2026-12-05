@@ -248,7 +248,7 @@ func assertRefusedAtTheClosedProxy(t *testing.T, err error) {
 func envSeenBy(t *testing.T, envLog, command string) map[string]string {
 	t.Helper()
 
-	body, err := os.ReadFile(envLog) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(envLog)
 	if err != nil {
 		t.Fatalf("read the env log: %v", err)
 	}

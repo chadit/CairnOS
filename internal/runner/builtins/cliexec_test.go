@@ -49,7 +49,6 @@ func writeShim(t *testing.T, dir, name, script string) string {
 
 	path := filepath.Join(dir, name)
 
-	// #nosec G306 -- the shim must be executable; it lives in t.TempDir.
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
 		t.Fatalf("write shim: %v", err)
 	}

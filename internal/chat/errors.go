@@ -39,8 +39,4 @@ var (
 	// ErrSkillNotFound is what a SkillSource returns for an unknown name; the
 	// CLI adapter maps skills.ErrNotFound onto it.
 	ErrSkillNotFound = errors.New("skill not found")
-
-	// errNotTheAllowedFile refuses a read whose name is no longer the regular
-	// file an allowlist entry named, such as one swapped for a link.
-	errNotTheAllowedFile = errors.New("not the allowed file")
 )

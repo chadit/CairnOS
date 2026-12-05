@@ -49,6 +49,36 @@ depends_on = ["signoff"]
 params = { fn = "mark" }
 `
 
+// apActionSide is the action skipBeforeHoldFlowTOML skips before the hold.
+const apActionSide = "side"
+
+// skipBeforeHoldFlowTOML is approvalFlowTOML plus side, a sibling of signoff
+// after draft whose condition is false for the token the tests pass, so side
+// skips before the run holds. on_error = "continue" keeps a denied gate from
+// halting the run, so nothing but the skip itself keeps side from running.
+const skipBeforeHoldFlowTOML = `
+[workflow]
+name = "skip_before_hold_flow"
+on_error = "continue"
+[workflow.inputs.token]
+type = "string"
+[action.draft]
+runner = "local_fn"
+params = { fn = "emit_count" }
+[action.signoff]
+kind = "approval"
+depends_on = ["draft"]
+[action.send]
+runner = "local_fn"
+depends_on = ["signoff"]
+params = { fn = "mark" }
+[action.side]
+runner = "local_fn"
+depends_on = ["draft"]
+condition = "${{ inputs.token }} != 'fake-token-for-tests'"
+params = { fn = "mark" }
+`
+
 // approvalFuncs registers the local_fn helpers the approval tests use: emit_count
 // yields the draft output the message reads, mark records that a downstream
 // action ran, and boom fails a parallel branch.
@@ -162,6 +192,34 @@ func sameActionColumns(before, after *store.ActionResult) bool {
 		before.Usage == after.Usage &&
 		before.StartedAt.Equal(after.StartedAt) &&
 		before.FinishedAt.Equal(after.FinishedAt)
+}
+
+// TestApprovalResumeKeepsAConditionSkippedActionSkipped proves an approve
+// resume runs send and leaves side, which skipped before the hold, skipped with
+// its stored row unchanged, rather than checking its condition again.
+func TestApprovalResumeKeepsAConditionSkippedActionSkipped(t *testing.T) {
+	t.Parallel()
+
+	rec := &recorder{}
+	eng, db := newTestEngine(t, baseConfig(), approvalFuncs(rec))
+	flow := parseFlow(t, skipBeforeHoldFlowTOML)
+
+	run := mustRun(t, eng, flow, map[string]any{tokenInput: fakeTokenValue})
+	wantRunStatus(t, run, store.RunHeld)
+
+	sideBefore := db.wantActionStatus(t, run.ID, apActionSide, store.ActionSkipped)
+	decide(t, db, run.ID, store.Decision{Status: store.ApprovalApproved, Actor: apActorAlice})
+
+	resumed := db.mustResume(t, eng, run.ID, flow)
+	wantRunStatus(t, resumed, store.RunSucceeded)
+
+	if ran := rec.order(); !slices.Equal(ran, []string{apActionSend}) {
+		t.Fatalf("actions executed after the approval = %v, want [%s]", ran, apActionSend)
+	}
+
+	if sideAfter := db.storedAction(run.ID, apActionSide); !sameActionRow(sideBefore, sideAfter) {
+		t.Fatalf("resume changed the skipped side row:\n before %#v\n after  %#v", sideBefore, sideAfter)
+	}
 }
 
 func TestApprovalDenyFailsRun(t *testing.T) {

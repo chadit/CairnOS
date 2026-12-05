@@ -59,7 +59,7 @@ func TestStdinFileExpandsReferencesAtRunTime(t *testing.T) {
 	eng, _ := newEngineWithRunners(t, baseConfig(), map[string]runner.Factory{
 		builtins.MockName:    builtins.MockFactory(),
 		builtins.LocalFnName: builtins.LocalFnFactory(map[string]builtins.Func{fnCapture: sink.capture}),
-		builtins.ExecName:    execFactory("down"),
+		builtins.ExecName:    execFactory(t, "down"),
 	})
 
 	wantRunStatus(t, mustRun(t, eng, flow, nil), store.RunSucceeded)

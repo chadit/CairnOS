@@ -1,6 +1,7 @@
 package builtins_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,9 @@ const (
 	echoOutput   = echoPrefix + echoInput
 	exampleMCP   = "http://mcp.test"
 	stubCommand  = "mcp-server"
+
+	// failTool answers every call with its text argument as a tool error.
+	failTool = "fail"
 )
 
 // echoArgs is the echo tool's typed input; the SDK derives the input schema
@@ -43,8 +47,8 @@ type echoArgs struct {
 	Text string `json:"text" jsonschema:"the text to echo back"`
 }
 
-// newMCPHandler builds an in-process MCP server with one echo tool behind a
-// streamable HTTP endpoint. egress_test.go puts it on a real loopback listener
+// newMCPHandler builds an in-process MCP server with an echo tool and a fail
+// tool behind a streamable HTTP endpoint. egress_test.go puts it on a real loopback listener
 // because the guard it exercises works at dial; everything else here serves it
 // in memory.
 func newMCPHandler() http.Handler {
@@ -54,6 +58,14 @@ func newMCPHandler() http.Handler {
 		func(_ context.Context, _ *mcp.CallToolRequest, args echoArgs) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: echoPrefix + args.Text}},
+			}, nil, nil
+		})
+
+	mcp.AddTool(server, &mcp.Tool{Name: failTool, Description: "fails with the given text"},
+		func(_ context.Context, _ *mcp.CallToolRequest, args echoArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: args.Text}},
+				IsError: true,
 			}, nil, nil
 		})
 
@@ -733,9 +745,9 @@ func TestMCPClientStdioLaunchFailureKeepsItsText(t *testing.T) {
 
 // TestMCPClientWireErrorKeepsTheServersAnswerApart covers a server answering
 // tools/list and tools/call with a JSON-RPC error. A code servers send, such
-// as MCP's resource-not-found -32002, keeps the server's own message. A code
-// only go-sdk's client produces, -32005 or -32001, reads as the fixed
-// transport text, even when its message holds the whole address.
+// as MCP's resource-not-found -32002, keeps the server's own message, with any
+// quoted address or query value replaced by a placeholder. A code only go-sdk's
+// client produces, -32005 or -32001, reads as the fixed transport text.
 func TestMCPClientWireErrorKeepsTheServersAnswerApart(t *testing.T) {
 	t.Parallel()
 
@@ -743,10 +755,24 @@ func TestMCPClientWireErrorKeepsTheServersAnswerApart(t *testing.T) {
 	quotesAddress := `upstream: Get "` + address + `": refused`
 	connectionFailed := "call " + builtins.MCPClientName + ": the connection to the server failed"
 
-	const resourceNotFound = "resource not found: memo://notes"
+	// encodedToken is a query value of realistic length that needs percent
+	// encoding, and shortValue one too short to be a secret on its own.
+	const (
+		resourceNotFound = "resource not found: memo://notes"
+		encodedToken     = "ab%2Bcd%2Fef%3D%3D"
+		decodedToken     = "ab+cd/ef=="
+		withEncodedToken = "/mcp/" + secretPath + "?" + secretQueryKey + "=" + encodedToken
+		withShortValue   = "/mcp?v=2"
+		answered429      = "upstream answered HTTP 429"
+		with429Token     = "/mcp?token=ab429cdef"
+		remoteCode       = builtins.MCPClientName + ".remote"
+		rateLimitedCode  = builtins.MCPClientName + ".rate_limited"
+	)
 
+	// A row with no serverURL runs against address.
 	cases := []struct {
 		name        string
+		serverURL   string
 		message     string
 		wantCode    string
 		wantMessage string
@@ -756,6 +782,81 @@ func TestMCPClientWireErrorKeepsTheServersAnswerApart(t *testing.T) {
 		{
 			name: "server code -32002", code: -32002, message: resourceNotFound,
 			wantClass: runner.ClassPermanent, wantCode: builtins.MCPClientName + ".remote", wantMessage: resourceNotFound,
+		},
+		{
+			name: "server code -32002 quoting the address", code: -32002, message: quotesAddress,
+			wantClass: runner.ClassPermanent, wantCode: builtins.MCPClientName + ".remote", wantMessage: `upstream: Get "[redacted]": refused`,
+		},
+		{
+			name: "invalid params quoting a query value", code: jsonrpc.CodeInvalidParams, message: "token " + secretQuery + " is not allowed",
+			wantClass: runner.ClassPermanent, wantCode: builtins.MCPClientName + ".invalid_params", wantMessage: "token [redacted] is not allowed",
+		},
+		{
+			name: "rate limit quoting the address", code: -32000, message: "rate limit reached for " + address,
+			wantClass: runner.ClassRateLimited, wantCode: builtins.MCPClientName + ".rate_limited", wantMessage: "rate limit reached for [redacted]",
+		},
+		{
+			name: "echoed request URI with a percent-encoded token", serverURL: nettest.BaseURL + withEncodedToken,
+			code: -32002, message: "unauthorized request " + withEncodedToken,
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "unauthorized request [redacted]",
+		},
+		{
+			name: "encoded token on its own", serverURL: nettest.BaseURL + withEncodedToken,
+			code: -32002, message: "token " + encodedToken + " rejected",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "token [redacted] rejected",
+		},
+		{
+			name: "decoded token on its own", serverURL: nettest.BaseURL + withEncodedToken,
+			code: -32002, message: "token " + decodedToken + " expired",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "token [redacted] expired",
+		},
+		{
+			name: "key=value pair with a short value", serverURL: nettest.BaseURL + withShortValue,
+			code: -32002, message: "unsupported version v=2",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "unsupported version [redacted]",
+		},
+		{
+			name: "short value on its own left alone", serverURL: nettest.BaseURL + withShortValue,
+			code: -32000, message: answered429,
+			wantClass: runner.ClassRateLimited, wantCode: rateLimitedCode, wantMessage: answered429,
+		},
+		{
+			name: "host on its own", code: -32002, message: "cannot reach " + strings.TrimPrefix(nettest.BaseURL, "http://") + " right now",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "cannot reach [redacted] right now",
+		},
+		{
+			name: "path on its own", code: -32002, message: "no route for /mcp/" + secretPath,
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "no route for [redacted]",
+		},
+		{
+			name: "user name on its own", serverURL: strings.Replace(nettest.BaseURL, "://", "://operatorname@", 1) + "/mcp",
+			code: -32002, message: "user operatorname has no access",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "user [redacted] has no access",
+		},
+		{
+			name: "host printed in lowercase", serverURL: strings.ToUpper(nettest.BaseURL) + "/mcp",
+			code: -32002, message: "cannot connect to " + strings.TrimPrefix(nettest.BaseURL, "http://"),
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "cannot connect to [redacted]",
+		},
+		{
+			name: "value in its + form", serverURL: nettest.BaseURL + "/mcp?q=two%20words%20here",
+			code: -32002, message: "no results for two+words+here",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "no results for [redacted]",
+		},
+		{
+			name: "pair in its + form", serverURL: nettest.BaseURL + "/mcp?q=a%20b",
+			code: -32002, message: "bad query q=a+b",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "bad query [redacted]",
+		},
+		{
+			name: "query value holding the path", serverURL: nettest.BaseURL + "/redirect?next=/redirect/target",
+			code: -32002, message: "cannot follow /redirect/target",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "cannot follow [redacted]",
+		},
+		{
+			name: "429 only inside the quoted address", serverURL: nettest.BaseURL + with429Token,
+			code: -32000, message: "request to " + nettest.BaseURL + with429Token + " failed",
+			wantClass: runner.ClassPermanent, wantCode: remoteCode, wantMessage: "request to [redacted] failed",
 		},
 		{
 			name: "client code -32005", code: -32005, message: quotesAddress,
@@ -773,7 +874,7 @@ func TestMCPClientWireErrorKeepsTheServersAnswerApart(t *testing.T) {
 
 			server := olderProtocolServer(t, &jsonrpc.Error{Code: tt.code, Message: tt.message})
 
-			client, err := builtins.NewMCPClient(map[string]any{serverURLKey: address, toolKey: echoTool}, nil, nettest.Transport(server))
+			client, err := builtins.NewMCPClient(map[string]any{serverURLKey: cmp.Or(tt.serverURL, address), toolKey: echoTool}, nil, nettest.Transport(server))
 			if err != nil {
 				t.Fatalf("new mcp client: %v", err)
 			}
@@ -799,6 +900,73 @@ func TestMCPClientWireErrorKeepsTheServersAnswerApart(t *testing.T) {
 
 			if description := client.Describe().Description; description != "remote MCP tool (schema fetch failed: "+tt.wantMessage+")" {
 				t.Fatalf("description = %q, want it to carry %q", description, tt.wantMessage)
+			}
+		})
+	}
+}
+
+// TestMCPClientToolErrorKeepsTheAddressOut covers a tool that fails with its own
+// text, which can quote the server address the way a wire error can. The text
+// comes back redacted, and the rate limit is read from the redacted text, so a
+// 429 the tool says counts and a 429 inside the quoted address does not.
+func TestMCPClientToolErrorKeepsTheAddressOut(t *testing.T) {
+	t.Parallel()
+
+	const (
+		toolErrorCode = builtins.MCPClientName + ".tool_error"
+		with429Value  = secretQueryKey + "=ab429cdef"
+		toolSays429   = "HTTP 429 from the tool backend"
+	)
+
+	cases := []struct {
+		name        string
+		query       string
+		message     string
+		wantCode    string
+		wantMessage string
+		wantClass   runner.ErrorClass
+	}{
+		{
+			name: "tool error quoting the address", query: secretQueryKey + "=" + secretQuery, message: "upstream refused {address}",
+			wantClass: runner.ClassPermanent, wantCode: toolErrorCode, wantMessage: "upstream refused [redacted]",
+		},
+		{
+			name: "tool error saying HTTP 429", query: secretQueryKey + "=" + secretQuery, message: toolSays429,
+			wantClass: runner.ClassRateLimited, wantCode: builtins.MCPClientName + "." + classRateLimited, wantMessage: toolSays429,
+		},
+		{
+			name: "tool error with 429 only inside the address", query: with429Value, message: "call to {address} refused",
+			wantClass: runner.ClassPermanent, wantCode: toolErrorCode, wantMessage: "call to [redacted] refused",
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := newMCPServer(t)
+			address := server.URL + "/mcp/" + secretPath + "?" + tt.query
+
+			client, err := builtins.NewMCPClient(map[string]any{serverURLKey: address, toolKey: failTool}, nil, server.Transport())
+			if err != nil {
+				t.Fatalf("new mcp client: %v", err)
+			}
+
+			text := strings.ReplaceAll(tt.message, "{address}", address)
+
+			_, err = client.Execute(t.Context(), mcpTask(map[string]any{textKey: text}))
+
+			classified := classifiedError(t, err)
+			if classified.Class != tt.wantClass || classified.Code != tt.wantCode {
+				t.Fatalf("class/code = %v/%q, want %v/%q (%v)", classified.Class, classified.Code, tt.wantClass, tt.wantCode, err)
+			}
+
+			requireOmitsAddressSecrets(t, err)
+
+			// The message is what an operator and the model provider read, so
+			// its text is the behavior under test.
+			if classified.Message != tt.wantMessage {
+				t.Fatalf("message = %q, want %q", classified.Message, tt.wantMessage)
 			}
 		})
 	}

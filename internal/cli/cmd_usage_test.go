@@ -52,7 +52,6 @@ func usageHome(t *testing.T, usageBlock string) (string, string) {
 	for name, body := range map[string]string{
 		usageClaudeLauncher: usageClaudeShim, usageSecondClaude: usageClaudeShim, usageCodexLauncher: usageCodexShim,
 	} {
-		// #nosec G306 -- the shim must be executable; it lives in t.TempDir.
 		if err := os.WriteFile(filepath.Join(shims, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
 			t.Fatalf("write %s shim: %v", name, err)
 		}
@@ -221,7 +220,6 @@ func TestUsageReadsAStaleScriptReportWithoutRunningTheScript(t *testing.T) {
 	script := filepath.Join(files, "usage-report")
 	output := filepath.Join(files, "usage.json")
 
-	// #nosec G306 -- the script must be executable; it lives in t.TempDir.
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'run\\n' >> \"$0.runs\"\n"), 0o700); err != nil {
 		t.Fatalf("write script: %v", err)
 	}

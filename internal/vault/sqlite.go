@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/oklog/ulid/v2"
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
@@ -17,23 +18,32 @@ import (
 	"github.com/chadit/CairnOS/internal/store"
 )
 
-// vaultSchema mirrors the run store's sqlite conventions: a workspace_id
-// column for multi-tenancy and external-content FTS5 kept in sync by triggers.
-// Links live in their own table so backlink derivation is a reverse lookup
-// over an indexed target_id rather than a JSON scan.
-//
-// The sqlite-vec path stays a stub: a semantic Query falls back to
-// keyword and flags it.
-const vaultSchema = `
-CREATE TABLE IF NOT EXISTS documents (
-    id           TEXT PRIMARY KEY,
+// documentsColumns is the documents table body. An id is unique within its
+// workspace. seq aliases the rowid the keyword index joins on, so a dump and
+// restore keeps every document on its index entry; Postgres searches the base
+// row and has no seq. migrateDocumentsKey builds its replacement table from
+// this text, so the fresh and migrated tables cannot drift apart.
+const documentsColumns = `(
+    seq          INTEGER PRIMARY KEY,
+    id           TEXT NOT NULL,
     workspace_id TEXT NOT NULL DEFAULT 'default',
     title        TEXT NOT NULL,
     body         TEXT NOT NULL,
     tags_json    TEXT NOT NULL DEFAULT '[]',
     created_at   TIMESTAMP NOT NULL,
-    updated_at   TIMESTAMP NOT NULL
-);
+    updated_at   TIMESTAMP NOT NULL,
+    UNIQUE (workspace_id, id)
+)`
+
+// vaultSchema mirrors the run store's sqlite conventions: a workspace_id
+// column for multi-tenancy and external-content FTS5, joined only by rowid
+// and kept in sync by triggers. Links live in their own table so backlink
+// derivation is a reverse lookup over an indexed target_id.
+//
+// The sqlite-vec path stays a stub: a semantic Query falls back to
+// keyword and flags it.
+const vaultSchema = `
+CREATE TABLE IF NOT EXISTS documents ` + documentsColumns + `;
 
 CREATE INDEX IF NOT EXISTS idx_documents_workspace ON documents(workspace_id, created_at DESC);
 
@@ -93,6 +103,10 @@ func OpenSQLite(path string) (*SQLite, error) {
 		return nil, fmt.Errorf("create vault schema: %w", errors.Join(execErr, db.Close()))
 	}
 
+	if migrateErr := migrateDocumentsKey(setupCtx, db); migrateErr != nil {
+		return nil, fmt.Errorf("migrate vault schema: %w", errors.Join(migrateErr, db.Close()))
+	}
+
 	return &SQLite{db: db}, nil
 }
 
@@ -111,6 +125,10 @@ func (s *SQLite) Close() error {
 // empty ID generates a fresh ULID; zero timestamps default to now, with
 // CreatedAt preserved across an overwrite of an existing id.
 func (s *SQLite) Put(ctx context.Context, doc *Document) (string, error) {
+	if err := checkUTF8(doc); err != nil {
+		return "", err
+	}
+
 	id := doc.ID
 	if id == "" {
 		id = ulid.Make().String()
@@ -177,33 +195,33 @@ func (w docWrite) createdAt(ctx context.Context, declared time.Time) (time.Time,
 	}
 }
 
-// upsertDocument writes the document row, replacing an existing id in place so
-// Put doubles as an update. updated_at is always now.
+// upsertDocument writes the document row, replacing the workspace's existing
+// row for the id in place so Put doubles as an update. updated_at is always
+// now. The conflict target is the (workspace_id, id) key, so the same id in
+// another workspace is a separate row this write never touches.
 func (w docWrite) upsertDocument(ctx context.Context, doc *Document, createdAt time.Time) error {
 	tags, err := marshalTags(doc.Tags)
 	if err != nil {
 		return err
 	}
 
-	_, err = w.tx.ExecContext(ctx,
+	if _, err := w.tx.ExecContext(ctx,
 		`INSERT INTO documents (id, workspace_id, title, body, tags_json, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET
+		 ON CONFLICT(workspace_id, id) DO UPDATE SET
 		     title = excluded.title, body = excluded.body, tags_json = excluded.tags_json,
 		     updated_at = excluded.updated_at`,
-		w.id, w.workspace, doc.Title, doc.Body, tags, storedTime(createdAt), storedTime(time.Now()))
-	if err != nil {
+		w.id, w.workspace, doc.Title, doc.Body, tags, storedTime(createdAt), storedTime(time.Now())); err != nil {
 		return fmt.Errorf("upsert document %s: %w", w.id, err)
 	}
 
 	return nil
 }
 
-// rewriteLinks replaces a document's outbound link rows wholesale: delete the
-// old set, insert the new in one batch statement. Doing it inside Put's
-// transaction keeps the links table consistent with the document's Links
-// field, which is what backlink derivation reads in reverse. The single
-// multi-row INSERT avoids a per-link round trip (the N+1 the linter flags).
+// rewriteLinks replaces a document's outbound link rows wholesale inside Put's
+// transaction, so the links table always matches the Links field that backlink
+// derivation reads in reverse. One INSERT reads the targets from a JSON array:
+// no per-link round trip, and three bound variables however many links.
 func (w docWrite) rewriteLinks(ctx context.Context, links []string) error {
 	if _, err := w.tx.ExecContext(ctx,
 		"DELETE FROM document_links WHERE doc_id = ? AND workspace_id = ?", w.id, w.workspace); err != nil {
@@ -215,34 +233,20 @@ func (w docWrite) rewriteLinks(ctx context.Context, links []string) error {
 		return nil
 	}
 
-	query, args := buildLinkInsert(w.id, w.workspace, targets)
+	idList, err := json.Marshal(targets)
+	if err != nil {
+		return fmt.Errorf("encode links for %s: %w", w.id, err)
+	}
 
-	if _, err := w.tx.ExecContext(ctx, query, args...); err != nil {
+	// SQLite reads a bare ON after INSERT ... SELECT FROM as a join constraint,
+	// so WHERE true marks the start of the upsert clause.
+	if _, err := w.tx.ExecContext(ctx,
+		"INSERT INTO document_links (workspace_id, doc_id, target_id) SELECT ?, ?, value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING",
+		w.workspace, w.id, string(idList)); err != nil {
 		return fmt.Errorf("insert links for %s: %w", w.id, err)
 	}
 
 	return nil
-}
-
-// buildLinkInsert assembles one multi-row INSERT for a document's link
-// targets: a (?, ?, ?) tuple per target, flattened into the args slice in
-// matching order. ON CONFLICT DO NOTHING tolerates a target already present
-// from a partial earlier write.
-func buildLinkInsert(id, workspace string, targets []string) (string, []any) {
-	const columnsPerRow = 3 // workspace_id, doc_id, target_id
-
-	placeholders := make([]string, 0, len(targets))
-	args := make([]any, 0, len(targets)*columnsPerRow)
-
-	for _, target := range targets {
-		placeholders = append(placeholders, "(?, ?, ?)")
-		args = append(args, workspace, id, target)
-	}
-
-	query := "INSERT INTO document_links (workspace_id, doc_id, target_id) VALUES " +
-		strings.Join(placeholders, ", ") + " ON CONFLICT DO NOTHING"
-
-	return query, args
 }
 
 // Get fetches one document by id within the request workspace and populates
@@ -382,6 +386,22 @@ func rollback(tx *sql.Tx) {
 	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 		slog.Warn("roll back vault transaction", "error", err)
 	}
+}
+
+// checkUTF8 refuses a document whose id or any link is not valid UTF-8, before
+// either backend writes it.
+func checkUTF8(doc *Document) error {
+	if !utf8.ValidString(doc.ID) {
+		return fmt.Errorf("%w: id %q", ErrInvalidText, doc.ID)
+	}
+
+	for _, link := range doc.Links {
+		if !utf8.ValidString(link) {
+			return fmt.Errorf("%w: link %q", ErrInvalidText, link)
+		}
+	}
+
+	return nil
 }
 
 // dedupeLinks removes duplicate and self-referential link targets, so a

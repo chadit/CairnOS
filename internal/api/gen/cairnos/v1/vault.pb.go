@@ -30,8 +30,10 @@ const (
 // are the derived inbound set, populated on a get and read-only on a put.
 type VaultDocument struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Title string                 `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
+	// id is unique within the caller's workspace. Another workspace can hold a
+	// document with the same id, and neither sees the other's.
+	Id    string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Title string `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
 	// body is markdown.
 	Body string   `protobuf:"bytes,3,opt,name=body,proto3" json:"body,omitempty"`
 	Tags []string `protobuf:"bytes,4,rep,name=tags,proto3" json:"tags,omitempty"`

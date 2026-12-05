@@ -319,7 +319,7 @@
     },
     "/v1/auth/revoke": {
       "post": {
-        "summary": "Revoke denylists one token by jti, or every live token minted from one\naccess key by key id. Requires the admin scope.",
+        "summary": "Revoke denylists one token by jti, or every live token minted from one\naccess key by key id. Requires the admin scope, and is scoped to the\ncaller's workspace: a target in another workspace answers NOT_FOUND with\napi.revoke_target_not_found, exactly as an id that does not exist does.\nThe host CLI `cairnos auth revoke` stays unscoped.",
         "operationId": "LoginService_Revoke",
         "responses": {
           "200": {
@@ -3230,7 +3230,8 @@
       "type": "object",
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "description": "id is unique within the caller's workspace. Another workspace can hold a\ndocument with the same id, and neither sees the other's."
         },
         "title": {
           "type": "string"

@@ -727,13 +727,19 @@ func (u *Usage) validateLaunchers(task *runner.Task) error {
 
 	items, isList := raw.([]any)
 	if !isList {
-		return paramError(UsageName, paramUsageLaunchers, "must be a list of strings")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeUsageBadLaunchers,
+			Message: paramUsageLaunchers + " must be a list of strings",
+		}
 	}
 
 	// An empty list narrows the run to nothing, which reads at a glance like
 	// "probe them all". Refusing it at load beats a run that quietly did none.
 	if len(items) == 0 {
-		return paramError(UsageName, paramUsageLaunchers, "must name at least one configured launcher")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codeUsageBadLaunchers,
+			Message: paramUsageLaunchers + " must name at least one configured launcher",
+		}
 	}
 
 	for index, item := range items {

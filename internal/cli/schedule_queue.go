@@ -15,6 +15,7 @@ import (
 	"github.com/chadit/CairnOS/internal/poll"
 	"github.com/chadit/CairnOS/internal/reach"
 	"github.com/chadit/CairnOS/internal/reauth"
+	"github.com/chadit/CairnOS/internal/rootfile"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
 	"github.com/chadit/CairnOS/internal/scheduler"
 	"github.com/chadit/CairnOS/internal/store"
@@ -26,7 +27,7 @@ import (
 // NotifyDiscordWebhookEnv holds the Discord webhook URL re-auth alerts post to.
 // The webhook URL grants posting rights, so it is a secret read from the
 // environment, never a config file. Unset disables re-auth notifications.
-const NotifyDiscordWebhookEnv = "CAIRNOS_NOTIFY_DISCORD_WEBHOOK" // #nosec G101 -- environment variable name, not a credential
+const NotifyDiscordWebhookEnv = "CAIRNOS_NOTIFY_DISCORD_WEBHOOK"
 
 // queueMetricsAdapter forwards the worker's queue metrics to the telemetry
 // recorder, so the work-queue panels (depth, runs, dead-letters, reclaimed
@@ -267,7 +268,7 @@ func newQueueWorker(deps *queueWorkerDeps, logger *slog.Logger) *scheduler.Worke
 		HoldKey:       HoldKey,
 		OnHold:        SkipReachHolds(NewReauthOnHold(fanout, logger)),
 		OnDeadLetter:  NewDeadLetterFanout(fanout),
-		ResumeProbe:   ResumeProbe(deps.monitor, newReauthResumeProbe(logger)),
+		ResumeProbe:   ResumeProbe(deps.monitor, newReauthResumeProbe(reauthHomeDir(logger), logger)),
 		Logger:        logger,
 	})
 }
@@ -333,15 +334,20 @@ func newReachMonitor(fanout *notify.Fanout, logger *slog.Logger) *reach.Monitor 
 }
 
 // newReauthResumeProbe builds the worker's resume probe: it reports whether a
-// held item's credential is valid again by re-reading the tool's creds file and
-// checking its expiry, never a real call. It returns nil when the user home
-// cannot be resolved, which disables auto-resume so held items wait for a manual
+// held item's credential is valid again by re-reading the tool's creds file
+// under home and checking its expiry, never a real call. It returns nil when
+// home is empty, which disables auto-resume so held items wait for a manual
 // resume.
-func newReauthResumeProbe(logger *slog.Logger) func(string, time.Time) bool {
-	home := reauthHomeDir(logger)
+func newReauthResumeProbe(home string, logger *slog.Logger) func(string, time.Time) bool {
 	if home == "" {
 		return nil
 	}
+
+	// warned holds the refusal last logged for each hold key, so a sweep repeats
+	// the warning only when the cause changes. Every item on one key waits on
+	// the same credential file. The worker probes from its one sweep goroutine,
+	// so the map needs no lock.
+	warned := map[string]string{}
 
 	return func(holdKey string, now time.Time) bool {
 		provider := reauth.Provider(holdKey)
@@ -350,6 +356,21 @@ func newReauthResumeProbe(logger *slog.Logger) func(string, time.Time) bool {
 		}
 
 		cred, err := reauth.ReadCredential(provider, home)
+		if errors.Is(err, rootfile.ErrEscapes) || errors.Is(err, rootfile.ErrNotRegular) {
+			// A refused file never turns into a login, so the job would stay held
+			// with no visible cause unless this says why.
+			if warned[holdKey] != err.Error() {
+				warned[holdKey] = err.Error()
+
+				logger.Warn("re-auth resume probe refused the credential file, so the job stays held",
+					"provider", holdKey, "error", err)
+			}
+
+			return false
+		}
+
+		delete(warned, holdKey)
+
 		if err != nil {
 			// A missing or unreadable credential is the held state's normal case:
 			// the operator has not signed back in yet. Debug, not error.

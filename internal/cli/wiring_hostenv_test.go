@@ -50,7 +50,7 @@ func TestRunPassesTheHostTableToAnExecAction(t *testing.T) {
 
 	dir := initDir(t)
 	appendHostBlocks(t, dir)
-	path := writeWorkflow(t, dir, hostWorkflow)
+	path := writeOperatorWorkflow(t, hostWorkflow)
 
 	code, stdout, stderr := runCLI(t, runCmd, path, flagDirArg, dir)
 	if code != cli.ExitOK {

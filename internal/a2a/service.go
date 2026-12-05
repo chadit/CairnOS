@@ -106,7 +106,7 @@ func (s *Service) GetTask(ctx context.Context, req *a2av1.GetTaskRequest) (*a2av
 
 	actions := make([]*cairnosv1.ActionResult, 0, len(results))
 	for _, result := range results {
-		actions = append(actions, protoActionResult(result))
+		actions = append(actions, api.ProtoActionResult(result))
 	}
 
 	return &a2av1.GetTaskResponse{Task: taskFromRun(run), Actions: actions}, nil
@@ -192,7 +192,7 @@ func (s *Service) sendTerminalSnapshot(ctx context.Context, taskID string, strea
 		TaskId: run.ID,
 		Type:   a2av1.TaskUpdateType_TASK_UPDATE_TYPE_FINISHED,
 		Task:   taskFromRun(run),
-		Error:  protoError(run.Error),
+		Error:  api.ProtoError(run.Error),
 	}
 
 	if err := stream.Send(final); err != nil {
@@ -215,7 +215,7 @@ func sendFinished(handle *api.RunHandle, stream a2av1.A2AService_TaskUpdatesServ
 		TaskId: out.Run.ID,
 		Type:   a2av1.TaskUpdateType_TASK_UPDATE_TYPE_FINISHED,
 		Task:   taskFromRun(out.Run),
-		Error:  protoError(out.Run.Error),
+		Error:  api.ProtoError(out.Run.Error),
 	}
 
 	if err := stream.Send(final); err != nil {

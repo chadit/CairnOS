@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
@@ -28,20 +29,21 @@ func protoRun(run *store.Run) *cairnosv1.Run {
 		Status:       string(run.Status),
 		Trigger:      run.Trigger,
 		Inputs:       protoStruct(run.Inputs),
-		Error:        protoError(run.Error),
+		Error:        ProtoError(run.Error),
 		CreatedAt:    protoTime(run.CreatedAt),
 		StartedAt:    protoTime(run.StartedAt),
 		FinishedAt:   protoTime(run.FinishedAt),
 	}
 }
 
-// protoActionResult maps a persisted action row onto the wire shape.
-func protoActionResult(result *store.ActionResult) *cairnosv1.ActionResult {
+// ProtoActionResult maps a persisted action row onto the wire shape. It is
+// exported so A2A reports the same per-action detail as the native API.
+func ProtoActionResult(result *store.ActionResult) *cairnosv1.ActionResult {
 	return &cairnosv1.ActionResult{
 		Name:    result.ActionName,
 		Runner:  result.Runner,
 		Status:  string(result.Status),
-		Attempt: int32(result.Attempt), // #nosec G115 -- attempts are small positive retry counts
+		Attempt: SaturateInt32(result.Attempt),
 		Output:  protoValue(result.Output),
 		Usage: &cairnosv1.Usage{
 			InputTokens:  result.Usage.InputTokens,
@@ -49,9 +51,9 @@ func protoActionResult(result *store.ActionResult) *cairnosv1.ActionResult {
 			CachedTokens: result.Usage.CachedTokens,
 			CostUsd:      result.Usage.CostUSD,
 			LatencyMs:    result.Usage.Latency.Milliseconds(),
-			Retries:      int32(result.Usage.Retries), // #nosec G115 -- retry counts are small and positive
+			Retries:      SaturateInt32(result.Usage.Retries),
 		},
-		Error:      protoError(result.Error),
+		Error:      ProtoError(result.Error),
 		StartedAt:  protoTime(result.StartedAt),
 		FinishedAt: protoTime(result.FinishedAt),
 	}
@@ -64,14 +66,14 @@ func protoEvent(evt *engine.Event) *cairnosv1.RunEvent {
 	out := &cairnosv1.RunEvent{
 		RunId: evt.RunID,
 		Type:  protoEventType(evt.Type),
-		Error: protoError(evt.Err),
+		Error: ProtoError(evt.Err),
 	}
 
 	if evt.Type == engine.EventActionTransition {
 		out.Action = &cairnosv1.ActionState{
 			Name:    evt.Action,
 			Status:  evt.Status,
-			Attempt: int32(evt.Attempt), // #nosec G115 -- attempts are small positive retry counts
+			Attempt: SaturateInt32(evt.Attempt),
 		}
 	}
 
@@ -117,9 +119,9 @@ func protoMemoryEntry(entry *memory.Entry) *cairnosv1.MemoryEntry {
 		Id:         entry.ID,
 		Scope:      entry.Scope,
 		Content:    entry.Content,
-		Importance: int32(entry.Importance), // #nosec G115 -- importance is bounded 0..100
+		Importance: SaturateInt32(entry.Importance),
 		Tags:       entry.Tags,
-		TokenCost:  int32(entry.TokenCost), // #nosec G115 -- token costs stay far below int32
+		TokenCost:  SaturateInt32(entry.TokenCost),
 		CreatedAt:  protoTime(entry.CreatedAt),
 		UpdatedAt:  protoTime(entry.UpdatedAt),
 	}
@@ -185,6 +187,13 @@ func ruleFromProto(wire *cairnosv1.LanguageRule) *rules.Rule {
 		Value:       wire.GetValue(),
 		Description: wire.GetDescription(),
 	}
+}
+
+// SaturateInt32 narrows a count to the int32 the wire messages carry. A value
+// past either int32 bound pins to that bound, because a wrapped count would
+// reach clients as a small or negative number that looks valid.
+func SaturateInt32(n int) int32 {
+	return int32(min(max(n, math.MinInt32), math.MaxInt32))
 }
 
 // protoTime renders a timestamp, with nil for the zero time so "not yet"

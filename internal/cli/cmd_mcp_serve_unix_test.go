@@ -21,6 +21,9 @@ const (
 	mcpChildName  = "mcp_child"
 )
 
+// mcpWorkflowArg is the run_workflow argument that names the workflow to run.
+const mcpWorkflowArg = "workflow"
+
 const mcpParentFlow = `
 [workflow]
 name = "mcp_parent"
@@ -64,7 +67,7 @@ func TestMCPServeRunsTheSubWorkflowAWorkflowCalls(t *testing.T) {
 
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
 		Name:      mcpRunWorkflowTool,
-		Arguments: map[string]any{"workflow": mcpParentName},
+		Arguments: map[string]any{mcpWorkflowArg: mcpParentName},
 	})
 	if err != nil {
 		t.Fatalf("call run_workflow: %v\nserver log: %s", err, serverLog.String())

@@ -76,11 +76,15 @@ func (s *vaultService) QueryVault(ctx context.Context, req *cairnosv1.QueryVault
 	return &cairnosv1.QueryVaultResponse{Documents: documents, Fallback: result.Fallback}, nil
 }
 
-// vaultStatus classifies a vault store failure.
+// vaultStatus classifies a vault store failure. A caller's bad id or link is
+// the caller's problem, not a server fault, and keeps the store's own text.
 func vaultStatus(err error) error {
-	if errors.Is(err, vault.ErrDocumentNotFound) {
+	switch {
+	case errors.Is(err, vault.ErrDocumentNotFound):
 		return errorStatus(codes.NotFound, &cairnerr.Error{Code: codeDocumentNotFound, Message: err.Error()})
+	case errors.Is(err, vault.ErrInvalidText):
+		return errorStatus(codes.InvalidArgument, &cairnerr.Error{Code: CodeInvalidArgument, Message: err.Error()})
+	default:
+		return CanonicalStatus(err)
 	}
-
-	return CanonicalStatus(err)
 }

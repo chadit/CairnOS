@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/reauth"
+	"github.com/chadit/CairnOS/internal/rootfile"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 const (
@@ -21,6 +23,9 @@ const (
 	keyIDToken     = "id_token"
 	claimExpiry    = "exp"
 	keyEmail       = "email"
+
+	keyClaudeOAuth   = "claudeAiOauth"
+	keyClaudeExpires = "expiresAt"
 
 	codexAccount = "dev@example.com"
 	qwenAccount  = "q@example.com"
@@ -93,7 +98,7 @@ func TestReadCredentialClaude(t *testing.T) {
 	expiryMs := time.Now().Add(time.Hour).UnixMilli()
 
 	writeCreds(t, filepath.Join(home, ".claude"), ".credentials.json", map[string]any{
-		"claudeAiOauth": map[string]any{"expiresAt": expiryMs},
+		keyClaudeOAuth: map[string]any{keyClaudeExpires: expiryMs},
 	})
 
 	cred, err := reauth.ReadCredential(reauth.ProviderClaude, home)
@@ -116,6 +121,80 @@ func TestReadCredentialMissingFileIsNoCredential(t *testing.T) {
 	_, err := reauth.ReadCredential(reauth.ProviderCodex, t.TempDir())
 	if !errors.Is(err, reauth.ErrNoCredential) {
 		t.Fatalf("err = %v, want ErrNoCredential", err)
+	}
+}
+
+// TestReadCredentialLinks proves the probe reads a credential through the
+// tool's own directory: a relative link to a file there is read, and a link
+// out of it is a read failure that says why, never a login that could resume
+// a held job.
+func TestReadCredentialLinks(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name   string
+		inside bool
+	}{
+		{name: "relative link in the provider directory is read", inside: true},
+		{name: "link out of the provider directory is refused"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := t.TempDir()
+			home := filepath.Join(base, "home")
+			providerDir := filepath.Join(home, ".claude")
+			expiry := time.Now().Add(time.Hour).UnixMilli()
+			creds := map[string]any{keyClaudeOAuth: map[string]any{keyClaudeExpires: expiry}}
+
+			target := "target.json"
+			writeCreds(t, providerDir, target, creds)
+
+			if !testCase.inside {
+				writeCreds(t, base, target, creds)
+				target = filepath.Join(base, target)
+			}
+
+			symlinktest.Link(t, target, filepath.Join(providerDir, ".credentials.json"))
+
+			cred, err := reauth.ReadCredential(reauth.ProviderClaude, home)
+			if testCase.inside {
+				if err != nil || cred.ExpiresAt.UnixMilli() != expiry {
+					t.Fatalf("ReadCredential = %+v, %v; want the linked credential read", cred, err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, rootfile.ErrEscapes) || errors.Is(err, reauth.ErrNoCredential) {
+				t.Fatalf("err = %v, want a refusal (%v), not a missing login", err, rootfile.ErrEscapes)
+			}
+		})
+	}
+}
+
+// TestReadCredentialThroughALinkedProviderDirectory proves a tool directory
+// that is itself a link, such as ~/.claude kept in a dotfiles repo, is read:
+// the probe confines the read to that directory, wherever it lives.
+func TestReadCredentialThroughALinkedProviderDirectory(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	elsewhere := filepath.Join(base, "dotfiles", "claude")
+	expiry := time.Now().Add(time.Hour).UnixMilli()
+
+	writeCreds(t, elsewhere, ".credentials.json", map[string]any{keyClaudeOAuth: map[string]any{keyClaudeExpires: expiry}})
+
+	if err := os.MkdirAll(home, dirPerm); err != nil {
+		t.Fatalf("mkdir %s: %v", home, err)
+	}
+
+	symlinktest.Link(t, elsewhere, filepath.Join(home, ".claude"))
+
+	cred, err := reauth.ReadCredential(reauth.ProviderClaude, home)
+	if err != nil || cred.ExpiresAt.UnixMilli() != expiry {
+		t.Fatalf("ReadCredential = %+v, %v; want the credential in the linked directory", cred, err)
 	}
 }
 

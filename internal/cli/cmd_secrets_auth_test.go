@@ -126,7 +126,7 @@ func chezmoiHome(t *testing.T, body string) map[string]string {
 func readCredentials(t *testing.T, dir string) string {
 	t.Helper()
 
-	body, err := os.ReadFile(filepath.Join(dir, credentialsFileName)) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(filepath.Join(dir, credentialsFileName))
 	if err != nil {
 		t.Fatalf("read the credentials file: %v", err)
 	}
@@ -546,7 +546,7 @@ func TestSecretsAuthRefusesAChezmoiConfigOthersCanRead(t *testing.T) {
 	home := t.TempDir()
 	path := stageChezmoiConfig(t, filepath.Join(home, ".config"), chezmoiBody())
 
-	if err := os.Chmod(path, 0o644); err != nil { // #nosec G302 -- the loose mode is the case
+	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatalf("loosen the chezmoi config: %v", err)
 	}
 

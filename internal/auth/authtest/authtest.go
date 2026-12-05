@@ -79,7 +79,7 @@ func RunConformance[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 		{name: "DenyExtendsButNeverShortens", run: testDenyExtendsButNeverShortens},
 		{name: "RemoveKeyDenialsLiftsOnlySubRows", run: testRemoveKeyDenialsLiftsOnlySubRows},
 		{name: "PruneDenylistDropsExpiredRows", run: testPruneDenylistDropsExpiredRows},
-		{name: "IssuedExpRoundTrip", run: testIssuedExpRoundTrip},
+		{name: "IssuedRoundTrip", run: testIssuedRoundTrip},
 		{name: "MaxIssuedExp", run: testMaxIssuedExp},
 		{name: "DenyKeySinceSparesFreshTokens", run: testDenyKeySinceSparesFreshTokens},
 		{name: "PruneDropsExpiredIssuedRows", run: testPruneDropsExpiredIssuedRows},
@@ -385,40 +385,50 @@ func testPruneDenylistDropsExpiredRows[S auth.Store](t *testing.T, openFn OpenFu
 	}
 }
 
-// testIssuedExpRoundTrip records one token's exp and reads it back, and
-// confirms an unknown jti reports not-found rather than an error.
-func testIssuedExpRoundTrip[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
+// testIssuedRoundTrip records one token and reads every field back, the
+// workspace included, since a scoped revoke compares it, and confirms an
+// unknown jti reports not-found rather than an error.
+func testIssuedRoundTrip[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 	t.Helper()
 
 	store := openFn(t)
 	ctx := t.Context()
-	exp := baseTime().Add(threeHours * time.Hour)
+	want := auth.IssuedToken{
+		JTI: deniedJTI, Subject: deniedKey, Workspace: "teamA", Expires: baseTime().Add(threeHours * time.Hour),
+	}
 
-	if err := store.RecordIssued(ctx, deniedJTI, deniedKey, exp); err != nil {
+	if err := store.RecordIssued(ctx, want); err != nil {
 		t.Fatalf("RecordIssued: %v", err)
 	}
 
-	got, found, err := store.IssuedExp(ctx, deniedJTI)
+	got, found, err := store.Issued(ctx, deniedJTI)
 	if err != nil {
-		t.Fatalf("IssuedExp: %v", err)
+		t.Fatalf("Issued: %v", err)
 	}
 
 	if !found {
-		t.Fatal("IssuedExp reported no record for a token just recorded")
+		t.Fatal("Issued reported no record for a token just recorded")
 	}
 
-	if !got.Equal(exp) {
-		t.Fatalf("IssuedExp = %v, want %v", got, exp)
+	if got.JTI != want.JTI || got.Subject != want.Subject || got.Workspace != want.Workspace ||
+		!got.Expires.Equal(want.Expires) {
+		t.Fatalf("Issued = %+v, want %+v", got, want)
 	}
 
-	_, found, err = store.IssuedExp(ctx, "no-such-jti")
+	_, found, err = store.Issued(ctx, "no-such-jti")
 	if err != nil {
-		t.Fatalf("IssuedExp unknown: %v", err)
+		t.Fatalf("Issued unknown: %v", err)
 	}
 
 	if found {
-		t.Fatal("IssuedExp reported a record for an unknown jti")
+		t.Fatal("Issued reported a record for an unknown jti")
 	}
+}
+
+// issuedTo is a default-workspace ledger row for deniedKey, for the cases that
+// only read the exp back.
+func issuedTo(jti string, exp time.Time) auth.IssuedToken {
+	return auth.IssuedToken{JTI: jti, Subject: deniedKey, Workspace: "default", Expires: exp}
 }
 
 // testMaxIssuedExp confirms MaxIssuedExp returns the latest exp across a
@@ -432,11 +442,11 @@ func testMaxIssuedExp[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 	early := baseTime().Add(time.Hour)
 	late := baseTime().Add(fourHours * time.Hour)
 
-	if err := store.RecordIssued(ctx, "jti-early", deniedKey, early); err != nil {
+	if err := store.RecordIssued(ctx, issuedTo("jti-early", early)); err != nil {
 		t.Fatalf("RecordIssued early: %v", err)
 	}
 
-	if err := store.RecordIssued(ctx, "jti-late", deniedKey, late); err != nil {
+	if err := store.RecordIssued(ctx, issuedTo("jti-late", late)); err != nil {
 		t.Fatalf("RecordIssued late: %v", err)
 	}
 
@@ -509,11 +519,11 @@ func testPruneDropsExpiredIssuedRows[S auth.Store](t *testing.T, openFn OpenFunc
 	expired := baseTime().Add(time.Hour)
 	live := baseTime().Add(threeHours * time.Hour)
 
-	if err := store.RecordIssued(ctx, "jti-expired", deniedKey, expired); err != nil {
+	if err := store.RecordIssued(ctx, issuedTo("jti-expired", expired)); err != nil {
 		t.Fatalf("RecordIssued expired: %v", err)
 	}
 
-	if err := store.RecordIssued(ctx, "jti-live", deniedKey, live); err != nil {
+	if err := store.RecordIssued(ctx, issuedTo("jti-live", live)); err != nil {
 		t.Fatalf("RecordIssued live: %v", err)
 	}
 
@@ -521,11 +531,11 @@ func testPruneDropsExpiredIssuedRows[S auth.Store](t *testing.T, openFn OpenFunc
 		t.Fatalf("PruneDenylist: %v", err)
 	}
 
-	if _, ok, err := store.IssuedExp(ctx, "jti-expired"); err != nil || ok {
+	if _, ok, err := store.Issued(ctx, "jti-expired"); err != nil || ok {
 		t.Fatalf("expired issued row survived prune (ok=%t, err=%v)", ok, err)
 	}
 
-	if _, ok, err := store.IssuedExp(ctx, "jti-live"); err != nil || !ok {
+	if _, ok, err := store.Issued(ctx, "jti-live"); err != nil || !ok {
 		t.Fatalf("prune dropped a live issued row (ok=%t, err=%v)", ok, err)
 	}
 }

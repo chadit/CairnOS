@@ -106,9 +106,7 @@ func runGit(ctx context.Context, parent []string, dir string, argv []string) (st
 	var stderr bytes.Buffer
 
 	stdout, err := execretry.Output(ctx, func() (*exec.Cmd, error) {
-		// #nosec G204 -- argv comes from this package's own fixed command sequences,
-		// a repo and ref config load refused if they could pass as an option, and a
-		// workflow file's path relative to dest, which always follows "--".
+		// #nosec G204 -- the subcommands are this package's own; config refuses a repo or ref that reads as an option, and paths follow --
 		cmd := exec.CommandContext(ctx, binary, full...)
 
 		cmd.Env = gitEnv(parent)

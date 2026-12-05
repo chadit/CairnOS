@@ -121,7 +121,10 @@ func requireStringParam(task *runner.Task, key, codePrefix string) error {
 	}
 
 	if _, isString := raw.(string); !isString {
-		return paramError(codePrefix, key, "must be a string")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codePrefix + ".bad_" + key,
+			Message: key + " must be a string",
+		}
 	}
 
 	return nil
@@ -138,7 +141,10 @@ func optionalNumberParam(task *runner.Task, key, codePrefix string) error {
 	}
 
 	if _, isNum := toFloat(raw); !isNum {
-		return paramError(codePrefix, key, "must be a number")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codePrefix + ".bad_" + key,
+			Message: key + " must be a number",
+		}
 	}
 
 	return nil
@@ -154,7 +160,10 @@ func optionalStringParam(task *runner.Task, key, codePrefix string) error {
 	}
 
 	if _, isString := raw.(string); !isString {
-		return paramError(codePrefix, key, "must be a string")
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: codePrefix + ".bad_" + key,
+			Message: key + " must be a string",
+		}
 	}
 
 	return nil

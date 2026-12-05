@@ -7,7 +7,8 @@
 //
 // Every backend method scopes to the workspace on its context, because vault
 // documents isolate the way memory entries and runs do: the boundary lives on
-// the context.
+// the context. Document ids are unique within a workspace, so two workspaces
+// can each hold a document with the same id and neither sees the other's.
 package vault
 
 import (
@@ -29,7 +30,8 @@ type Store interface {
 type DocumentStore interface {
 	// Put persists a new document or overwrites an existing one when the
 	// document carries an id, returning the id. It rewrites the document's
-	// outbound links so backlink derivation stays in sync.
+	// outbound links so backlink derivation stays in sync. The same id can
+	// exist in another workspace, and neither Put touches the other's copy.
 	Put(ctx context.Context, doc *Document) (string, error)
 
 	// Get fetches one document by id, with its derived Backlinks populated.
@@ -60,7 +62,7 @@ type Retriever interface {
 type Document struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	ID        string
+	ID        string // unique within the workspace, not across workspaces
 	Title     string
 	Body      string // markdown
 	Tags      []string

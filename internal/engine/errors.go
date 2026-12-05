@@ -17,6 +17,10 @@ var (
 	// failure or cancel that beat the park must stay terminal.
 	ErrRunNotHeld = errors.New("run not held")
 
+	// ErrRedactedInput is the cause behind a replay or resume refused because
+	// the writer replaced a secret in the run's stored inputs.
+	ErrRedactedInput = errors.New("stored run input is redacted")
+
 	// ErrNoSecretSource reports a secrets reference with no secret source
 	// configured on the engine.
 	ErrNoSecretSource = errors.New("no secret source configured")

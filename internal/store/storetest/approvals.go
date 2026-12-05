@@ -36,6 +36,7 @@ func ApprovalSuite[S approvalSuite](openFn OpenFunc[S]) Suite {
 		{name: "ApprovalListPending", run: testApprovalListPending},
 		{name: "ApprovalIsolatesByWorkspace", run: testApprovalIsolatesByWorkspace},
 		{name: "ApprovalHeldSurvivesReconcile", run: testApprovalHeldSurvivesReconcile},
+		{name: "PruneDeletesApprovalsOfPrunedRuns", run: testPruneDeletesApprovalsOfPrunedRuns},
 	})
 }
 
@@ -330,4 +331,37 @@ func approvalActionNames(approvals []*store.Approval) []string {
 	}
 
 	return names
+}
+
+// testPruneDeletesApprovalsOfPrunedRuns proves a gate goes with the run it
+// belongs to: pruning an old run removes its approval and its message, while a
+// recent run's approval stays.
+func testPruneDeletesApprovalsOfPrunedRuns[S approvalSuite](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+	ctx := t.Context()
+	now := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
+
+	oldRun, recentRun := store.NewID(), store.NewID()
+
+	for runID, created := range map[string]time.Time{oldRun: now.Add(-100 * day), recentRun: now.Add(-day)} {
+		createRun(t, db, &store.Run{ID: runID, WorkflowName: workflowAlpha, Status: store.RunHeld, CreatedAt: created})
+
+		if err := db.CreateApproval(ctx, &store.Approval{RunID: runID, ActionName: actionFetch, Message: approvalMessage, CreatedAt: created}); err != nil {
+			t.Fatalf("create approval for run %s: %v", runID, err)
+		}
+	}
+
+	if _, err := db.Prune(ctx, store.PruneOptions{RunsOlderThan: retentionWindow, Now: now}); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+
+	if _, err := db.GetApproval(ctx, oldRun, actionFetch); !errors.Is(err, store.ErrApprovalNotFound) {
+		t.Errorf("pruned run's approval: err = %v, want ErrApprovalNotFound", err)
+	}
+
+	if _, err := db.GetApproval(ctx, recentRun, actionFetch); err != nil {
+		t.Errorf("recent run's approval after prune: %v, want it kept", err)
+	}
 }

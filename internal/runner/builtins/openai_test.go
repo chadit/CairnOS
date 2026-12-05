@@ -20,7 +20,7 @@ const (
 	priceOutKey     = "price_out"
 	testModel       = "test-model"
 	servedModel     = "test-model-1"
-	testAPIKey      = "sk-test" // #nosec G101 -- fixture value for httptest servers, not a credential
+	testAPIKey      = "sk-test"
 	actionLLM       = "llm"
 	unresolved      = "${{ pick.output }}"
 	outputFormatKey = "output_format"

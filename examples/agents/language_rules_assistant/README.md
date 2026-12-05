@@ -28,7 +28,9 @@ dir = "rules"
 
 Rule files are flat `key = "value"` TOML, one file per language. The base
 set lives in `<language>.toml` and an optional `<language>.<project>.toml`
-overrides it key by key. A minimal `rules/go.toml`:
+overrides it key by key. Each file in `dir`, and in a directory you pass to
+`cairnos rules import`, has to be a regular file or a symlink with a relative
+target that stays in that directory. A minimal `rules/go.toml`:
 
 ```toml
 formatting = "gofmt is not optional; CI rejects unformatted code"

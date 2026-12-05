@@ -59,6 +59,10 @@ var (
 	// file to the caller, which only root can avoid with a chown.
 	errForeignOwner = errors.New("the file belongs to another user")
 
+	// errDanglingConfig refuses to add to a config.toml that is a symlink to a
+	// file that does not exist, since writing would replace the link.
+	errDanglingConfig = errors.New("config.toml is a symlink to nothing")
+
 	// errNoPinnedBitwarden reports a platform this build has no pinned release
 	// for, which is every platform but the two CairnOS runs on.
 	errNoPinnedBitwarden = errors.New("no Bitwarden CLI release is pinned for")

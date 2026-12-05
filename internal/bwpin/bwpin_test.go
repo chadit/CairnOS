@@ -24,12 +24,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/bwpin"
 	"github.com/chadit/CairnOS/internal/nettest"
+	"github.com/chadit/CairnOS/internal/rootfile"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // The version already pinned in the fixture file, the one the fake feed is
@@ -1021,7 +1022,7 @@ func TestCurrentVersionReadsThePinOnDisk(t *testing.T) {
 		{name: "a pin file", path: stagePinFile(t), version: pinnedVersion},
 		{name: "no pin file yet", path: filepath.Join(dir, "missing.go")},
 		{name: "a file with no version line", path: unversioned, want: bwpin.ErrNoVersionLine},
-		{name: "a directory where the file should be", path: dir, want: syscall.EISDIR},
+		{name: "a directory where the file should be", path: dir, want: rootfile.ErrNotRegular},
 	} {
 		t.Run(pin.name, func(t *testing.T) {
 			t.Parallel()
@@ -1031,6 +1032,22 @@ func TestCurrentVersionReadsThePinOnDisk(t *testing.T) {
 				t.Fatalf("CurrentVersion = %q, %v, want %q, %v", version, err, pin.version, pin.want)
 			}
 		})
+	}
+}
+
+// TestCurrentVersionRefusesALinkThatLeadsOutOfItsDirectory covers a pin file
+// that is a link to a pin elsewhere. Run would replace the link rather than
+// write through it, so the read refuses it instead of reporting the version
+// the other file holds.
+func TestCurrentVersionRefusesALinkThatLeadsOutOfItsDirectory(t *testing.T) {
+	t.Parallel()
+
+	link := filepath.Join(t.TempDir(), "bw_pin.go")
+	symlinktest.Link(t, stagePinFile(t), link)
+
+	version, err := bwpin.CurrentVersion(link)
+	if version != "" || !errors.Is(err, rootfile.ErrEscapes) {
+		t.Fatalf("CurrentVersion = %q, %v, want no version and rootfile.ErrEscapes", version, err)
 	}
 }
 
@@ -1737,7 +1754,7 @@ func modeOf(t *testing.T, path string) fs.FileMode {
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 
-	body, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}

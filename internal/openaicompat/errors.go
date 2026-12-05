@@ -31,7 +31,7 @@ const (
 const (
 	codeAuthUnauthenticated = "auth.unauthenticated"
 	codeAuthForbidden       = "auth.forbidden"
-	codeAuthTokenExpired    = "auth.token_expired" // #nosec G101 -- canonical error code name, not a credential
+	codeAuthTokenExpired    = "auth.token_expired" // #nosec G101 -- holds the error code a client gets when its token has expired, not a token
 
 	codeModelNotFound   = "model_not_found"
 	codeInvalidBody     = "invalid_body"

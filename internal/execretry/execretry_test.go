@@ -53,7 +53,7 @@ func stageShim(t *testing.T) string {
 // forks, so this drives the retry on every system, macOS included, where that
 // refusal never happens.
 func busyCommand(ctx context.Context, path string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, path) // #nosec G204 -- the test names the binary
+	cmd := exec.CommandContext(ctx, path)
 	cmd.Err = &os.PathError{Op: "fork/exec", Path: path, Err: syscall.ETXTBSY}
 
 	return cmd
@@ -70,7 +70,7 @@ func builder(ctx context.Context, path string, busyCalls int64) (execretry.Build
 			return busyCommand(ctx, path), nil
 		}
 
-		return exec.CommandContext(ctx, path), nil // #nosec G204 -- the test names the binary
+		return exec.CommandContext(ctx, path), nil
 	}, &calls
 }
 
@@ -127,7 +127,7 @@ func holdOpenInChild(t *testing.T, path string) func() {
 func skipUnlessExecRefusesWriters(t *testing.T, path string) {
 	t.Helper()
 
-	err := exec.CommandContext(t.Context(), path).Run() // #nosec G204 -- the test names the binary
+	err := exec.CommandContext(t.Context(), path).Run()
 	if err == nil {
 		t.Skip("this kernel runs a file that is open for writing, as macOS does, so exec never reports ETXTBSY here; " +
 			"TestOutputRetriesABusyExecutable covers the retry on every system, and Linux runs this case")
@@ -180,7 +180,7 @@ func TestOutputSucceedsOnceTheWriteHandleCloses(t *testing.T) {
 			release()
 		}
 
-		return exec.CommandContext(t.Context(), path), nil // #nosec G204 -- the test names the binary
+		return exec.CommandContext(t.Context(), path), nil
 	})
 	if err != nil {
 		t.Fatalf("output: %v", err)

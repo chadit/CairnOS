@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,22 +15,23 @@ import (
 	"github.com/chadit/CairnOS/internal/store"
 )
 
-// pgVaultSchema mirrors the sqlite vault tables, down to the links table and
-// its target index, so backlink derivation behaves identically. Keyword search
-// uses a GIN index over to_tsvector(title||body) because Postgres full-text
-// search runs against the base row, not a separate virtual table.
+// pgVaultSchema mirrors the sqlite vault tables, down to the (workspace_id,
+// id) document key and the links table's target index, so backlink derivation
+// behaves identically. Keyword search uses a GIN index over
+// to_tsvector(title||body) because Postgres searches the base row.
 //
 // The pgvector path stays a stub: a semantic Query falls back to keyword
 // and flags it.
 const pgVaultSchema = `
 CREATE TABLE IF NOT EXISTS documents (
-    id           TEXT PRIMARY KEY,
+    id           TEXT NOT NULL,
     workspace_id TEXT NOT NULL DEFAULT 'default',
     title        TEXT NOT NULL,
     body         TEXT NOT NULL,
     tags_json    JSONB NOT NULL DEFAULT '[]',
     created_at   TIMESTAMPTZ NOT NULL,
-    updated_at   TIMESTAMPTZ NOT NULL
+    updated_at   TIMESTAMPTZ NOT NULL,
+    CONSTRAINT documents_pkey PRIMARY KEY (workspace_id, id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_documents_workspace ON documents(workspace_id, created_at DESC);
@@ -77,10 +77,10 @@ func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 		return nil, fmt.Errorf("ping vault postgres: %w", pingErr)
 	}
 
-	if _, execErr := pool.Exec(ctx, pgVaultSchema); execErr != nil {
+	if schemaErr := applyPGSchema(ctx, pool); schemaErr != nil {
 		pool.Close()
 
-		return nil, fmt.Errorf("create vault schema: %w", execErr)
+		return nil, fmt.Errorf("create vault schema: %w", schemaErr)
 	}
 
 	return &Postgres{pool: pool}, nil
@@ -98,6 +98,10 @@ func (s *Postgres) Close() error {
 // together, the same atomicity the sqlite backend gives. CreatedAt is
 // preserved across an overwrite so an edit does not reset age.
 func (s *Postgres) Put(ctx context.Context, doc *Document) (string, error) {
+	if err := checkUTF8(doc); err != nil {
+		return "", err
+	}
+
 	id := doc.ID
 	if id == "" {
 		id = ulid.Make().String()
@@ -163,22 +167,23 @@ func (w pgDocWrite) createdAt(ctx context.Context, declared time.Time) (time.Tim
 	}
 }
 
-// upsertDocument writes the document row, replacing an existing id in place
-// so Put doubles as an update. updated_at is always now.
+// upsertDocument writes the document row, replacing the workspace's existing
+// row for the id in place so Put doubles as an update. updated_at is always
+// now. The conflict target is the (workspace_id, id) key, so the same id in
+// another workspace is a separate row this write never touches.
 func (w pgDocWrite) upsertDocument(ctx context.Context, doc *Document, createdAt time.Time) error {
 	tags, err := marshalTagsJSON(doc.Tags)
 	if err != nil {
 		return err
 	}
 
-	_, err = w.tx.Exec(ctx,
+	if _, err := w.tx.Exec(ctx,
 		`INSERT INTO documents (id, workspace_id, title, body, tags_json, created_at, updated_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)
-		 ON CONFLICT(id) DO UPDATE SET
+		 ON CONFLICT(workspace_id, id) DO UPDATE SET
 		     title = excluded.title, body = excluded.body, tags_json = excluded.tags_json,
 		     updated_at = excluded.updated_at`,
-		w.id, w.workspace, doc.Title, doc.Body, tags, createdAt.UTC(), time.Now().UTC())
-	if err != nil {
+		w.id, w.workspace, doc.Title, doc.Body, tags, createdAt.UTC(), time.Now().UTC()); err != nil {
 		return fmt.Errorf("upsert document %s: %w", w.id, err)
 	}
 
@@ -187,7 +192,8 @@ func (w pgDocWrite) upsertDocument(ctx context.Context, doc *Document, createdAt
 
 // rewriteLinks replaces a document's outbound link rows wholesale in one
 // batch insert, matching the sqlite backend's behavior and avoiding a per-link
-// round trip.
+// round trip. The targets travel as one text array, so the statement binds
+// three parameters however many links there are.
 func (w pgDocWrite) rewriteLinks(ctx context.Context, links []string) error {
 	if _, err := w.tx.Exec(ctx,
 		"DELETE FROM document_links WHERE doc_id = $1 AND workspace_id = $2", w.id, w.workspace); err != nil {
@@ -199,46 +205,13 @@ func (w pgDocWrite) rewriteLinks(ctx context.Context, links []string) error {
 		return nil
 	}
 
-	query, args := pgBuildLinkInsert(w.id, w.workspace, targets)
-
-	if _, err := w.tx.Exec(ctx, query, args...); err != nil {
+	if _, err := w.tx.Exec(ctx,
+		"INSERT INTO document_links (workspace_id, doc_id, target_id) SELECT $1::text, $2::text, unnest($3::text[]) ON CONFLICT DO NOTHING",
+		w.workspace, w.id, targets); err != nil {
 		return fmt.Errorf("insert links for %s: %w", w.id, err)
 	}
 
 	return nil
-}
-
-// pgBuildLinkInsert assembles one multi-row INSERT for a document's link
-// targets using numbered placeholders ($1, $2, ...), Postgres's parameter
-// style. ON CONFLICT DO NOTHING tolerates a target already present.
-func pgBuildLinkInsert(id, workspace string, targets []string) (string, []any) {
-	const columnsPerRow = 3 // workspace_id, doc_id, target_id
-
-	tuples := make([]string, 0, len(targets))
-	args := make([]any, 0, len(targets)*columnsPerRow)
-
-	for i, target := range targets {
-		base := i * columnsPerRow
-		tuples = append(tuples, "("+placeholderRun(base, columnsPerRow)+")")
-		args = append(args, workspace, id, target)
-	}
-
-	query := "INSERT INTO document_links (workspace_id, doc_id, target_id) VALUES " +
-		strings.Join(tuples, ", ") + " ON CONFLICT DO NOTHING"
-
-	return query, args
-}
-
-// placeholderRun renders count comma-joined numbered placeholders starting
-// after base, e.g. base 0 count 3 yields "$1, $2, $3". It keeps the link
-// insert free of inline parameter arithmetic.
-func placeholderRun(base, count int) string {
-	parts := make([]string, count)
-	for i := range count {
-		parts[i] = fmt.Sprintf("$%d", base+i+1)
-	}
-
-	return strings.Join(parts, ", ")
 }
 
 // Get fetches one document by id within the request workspace and populates

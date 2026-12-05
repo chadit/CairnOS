@@ -36,7 +36,7 @@ const (
 const (
 	// DefaultBitwardenCredentialsFile is where the block looks for the vault API
 	// key when it names no path.
-	// #nosec G101 -- a file name, not a credential.
+	// #nosec G101 -- holds the name of the file the API key lives in, not the key
 	DefaultBitwardenCredentialsFile = "bitwarden.env"
 
 	// DefaultBitwardenEnvFile is the generated file `secrets pull` writes.

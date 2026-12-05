@@ -52,7 +52,7 @@ func newFireRunner(t *testing.T) (*api.FireRunner, *sqlite.Store, string) {
 
 	logger := slog.New(slog.DiscardHandler)
 	manager := api.NewManager(logger)
-	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t, filepath.Join(dir, "workflows")), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	writeWorkflow(t, dir, fireFlowName+".toml", fireWorkflow)
 

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/localmodel"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // TestManifestRoundTripsAndComparesToPins proves the install record survives a
@@ -61,6 +62,48 @@ func TestMissingManifestReadsAsNothingInstalled(t *testing.T) {
 
 	if manifest.Runtime.Version != "" {
 		t.Errorf("manifest = %+v, want the zero value", manifest)
+	}
+}
+
+// TestLoadManifestLinks proves the install record is read through its own
+// directory: a relative link to a sibling there is read, and a link out of the
+// layout is an error instead of a record status and upgrade would trust.
+func TestLoadManifestLinks(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name   string
+		inside bool
+	}{
+		{name: "relative link to a sibling in the layout is read", inside: true},
+		{name: "link out of the layout is an error"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			layout := t.TempDir()
+
+			target := filepath.Join(t.TempDir(), "record.json")
+			if testCase.inside {
+				target = filepath.Join(layout, "record.json")
+			}
+
+			if err := localmodel.SaveManifest(target, &localmodel.Manifest{}, time.Unix(1, 0).UTC()); err != nil {
+				t.Fatalf("save the link target: %v", err)
+			}
+
+			if testCase.inside {
+				target = "record.json"
+			}
+
+			path := filepath.Join(layout, localmodel.ManifestFileName)
+			symlinktest.Link(t, target, path)
+
+			_, found, err := localmodel.LoadManifest(path)
+			if testCase.inside != (err == nil && found) {
+				t.Fatalf("LoadManifest through a link: found=%t err=%v, want read=%t", found, err, testCase.inside)
+			}
+		})
 	}
 }
 

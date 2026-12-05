@@ -68,7 +68,8 @@ is `--network=none` precisely so an agent-callable shell can't reach the network
 Keep that difference in mind before you put `browser_nav` in an agent action's
 `tools`: you are handing the loop a tool that reaches the public web. The same
 agent posture the sandbox docs recommend applies here. Grant it deliberately,
-scope the goal tightly, and read the transcript.
+scope the goal tightly, and read the transcript with
+`cairnos runs steps <run-id> <action>`.
 
 This example uses the stdio `command` transport, so the boundary is the spawned
 container process, not an HTTP call, and the shared egress guard does not sit in

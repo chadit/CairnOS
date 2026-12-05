@@ -120,8 +120,7 @@ func New(ctx context.Context, cfg Config) (*Plugin, error) {
 		// its cancellation: the plugin's lifetime belongs to Close, not to
 		// whatever deadline the caller built the runner under.
 		//
-		// #nosec G204 -- the argv comes from the operator's own [runner.<name>]
-		// config block, not from workflow params or network input.
+		// #nosec G204 -- starting the plugin the operator's [runner.<name>] block names is this runner's job
 		built := exec.CommandContext(context.WithoutCancel(ctx), cfg.Command[0], cfg.Command[1:]...)
 
 		built.Env = pluginEnv(cfg.env(), socketPath, cfg.EnvPassthrough)

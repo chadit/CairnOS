@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
+
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // jsonIndent is the two-space indent every JSON document this package writes
@@ -42,16 +45,16 @@ type InstalledModel struct {
 
 // LoadManifest reads the install record. A missing file is not an error: it
 // means nothing is installed yet, which the zero Manifest says, and the found
-// result distinguishes that from an empty record someone wrote.
+// result distinguishes that from an empty record someone wrote. The read is
+// confined to the record's directory, so a link that leaves it is an error.
 func LoadManifest(path string) (Manifest, bool, error) {
-	// #nosec G304 -- path is a managed layout location
-	raw, err := os.ReadFile(path)
+	raw, err := rootfile.ReadIn(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Manifest{}, false, nil
 		}
 
-		return Manifest{}, false, fmt.Errorf("read %s: %w", path, err)
+		return Manifest{}, false, fmt.Errorf("read the install record: %w", err)
 	}
 
 	var manifest Manifest

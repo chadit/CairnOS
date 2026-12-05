@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"go.uber.org/goleak"
+
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // offlineProxy is a loopback port nothing listens on. A run sent there fails
@@ -274,6 +276,44 @@ func TestCommandExitsOneOnAnyFailureButAYoungVersion(t *testing.T) {
 			if ran.stdout != "" || ran.stderr == "" {
 				t.Fatalf("%v printed %q and reported %q, want no output and a reason on stderr",
 					failing.args, ran.stdout, ran.stderr)
+			}
+		})
+	}
+}
+
+// TestCommandRefusesAnInputLinkThatLeadsOutOfItsDirectory covers the inputs
+// named on the command line: each is read only from its own directory, so a
+// link to a file elsewhere exits 1 and says why, where the same file named
+// directly would pass offline.
+func TestCommandRefusesAnInputLinkThatLeadsOutOfItsDirectory(t *testing.T) {
+	t.Parallel()
+
+	binary := buildCommand(t)
+	elsewhere := t.TempDir()
+	graph := writeFile(t, elsewhere, "graph.json", graphBefore)
+	manifest := writeFile(t, elsewhere, "package.json", noDependencies)
+
+	dir := t.TempDir()
+	graphLink := filepath.Join(dir, "graph.json")
+	manifestLink := filepath.Join(dir, "package.json")
+
+	symlinktest.Link(t, graph, graphLink)
+	symlinktest.Link(t, manifest, manifestLink)
+
+	for _, linked := range []struct {
+		name string
+		args []string
+	}{
+		{name: "check over a linked graph", args: []string{checkCommand, cutoffFlag, cutoffValue, graphLink, graph}},
+		{name: "npm over a linked package.json", args: []string{npmCommand, cutoffFlag, cutoffValue, manifestLink}},
+	} {
+		t.Run(linked.name, func(t *testing.T) {
+			t.Parallel()
+
+			ran := runCommand(t, binary, runInput{network: offline()}, linked.args...)
+			if ran.code != 1 || ran.stdout != "" || !strings.Contains(ran.stderr, "symlink") {
+				t.Fatalf("%v exited %d, printed %q and reported %q, want 1, no output and a reason naming the symlink",
+					linked.args, ran.code, ran.stdout, ran.stderr)
 			}
 		})
 	}

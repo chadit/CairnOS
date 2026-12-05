@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
+	"github.com/chadit/CairnOS/internal/atomicfile"
 	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/store"
@@ -90,7 +92,7 @@ func (s *workflowService) GetRun(ctx context.Context, req *cairnosv1.GetRunReque
 
 	actions := make([]*cairnosv1.ActionResult, 0, len(results))
 	for _, result := range results {
-		actions = append(actions, protoActionResult(result))
+		actions = append(actions, ProtoActionResult(result))
 	}
 
 	return &cairnosv1.GetRunResponse{Run: protoRun(run), Actions: actions}, nil
@@ -208,7 +210,7 @@ func (s *workflowService) ValidateWorkflow(ctx context.Context, req *cairnosv1.V
 
 	problems := make([]*cairnosv1.Error, 0, len(list))
 	for _, item := range list {
-		problems = append(problems, protoError(item))
+		problems = append(problems, ProtoError(item))
 	}
 
 	return &cairnosv1.ValidateWorkflowResponse{Valid: false, Errors: problems}, nil
@@ -232,7 +234,22 @@ func (s *workflowService) SaveWorkflow(ctx context.Context, req *cairnosv1.SaveW
 		return nil, err
 	}
 
-	if writeFileErr := os.WriteFile(path, req.GetToml(), savedFilePerm); writeFileErr != nil {
+	// A rename replaces the directory entry, so a hard link there never carries
+	// the caller's bytes into a file outside the workflows directory. The new
+	// file keeps the old one's mode and is owned by the serve user.
+	mode := atomicfile.Mode{Perm: atomicfile.ExistingPerm(path, savedFilePerm)}
+	writeFileErr := atomicfile.Replace(path, req.GetToml(), mode, s.logger)
+
+	// The temp file's name means nothing to the caller, so a directory serve
+	// cannot write is reported by the directory alone.
+	if errors.Is(writeFileErr, fs.ErrPermission) {
+		return nil, errorStatus(codes.FailedPrecondition, &cairnerr.Error{
+			Code:    codeWorkflowsDirNotWritable,
+			Message: fmt.Sprintf("save workflow %q: the server cannot write the workflows directory %s", name, s.workflowsDir),
+		})
+	}
+
+	if writeFileErr != nil {
 		return nil, errorStatus(codes.Internal, &cairnerr.Error{Code: codeInternal, Message: fmt.Sprintf("write workflow %q: %v", name, writeFileErr)})
 	}
 
@@ -286,6 +303,16 @@ func (s *workflowService) ApproveRun(ctx context.Context, req *cairnosv1.Approve
 	flow, err := NewWorkflowResolver(s.workflowsDir, s.logger).Resolve(held.WorkflowName)
 	if err != nil {
 		return nil, err
+	}
+
+	// Unless the workflow changed during the hold, a deny fails the gate, skips
+	// the actions after it, and keeps the actions that skipped before the hold
+	// skipped, so only an approve is refused over a redacted input, the same
+	// split ResumeRun makes.
+	if req.GetApprove() {
+		if err := engine.CheckStoredInputs(held); err != nil {
+			return nil, CanonicalStatus(err)
+		}
 	}
 
 	approvalStatus := store.ApprovalApproved
@@ -442,11 +469,11 @@ func approvalActionNames(pending []*store.Approval) []string {
 	return names
 }
 
-// resolveRunFlow picks the definition a run executes. An empty toml resolves the
-// named file from the workflows directory. A non-empty toml runs inline: parsed,
-// name-checked against the path param, and hash-stamped so the run records a
-// saved file's identity, all before any stream event. Running unsaved is
-// scope-equivalent to save-then-run, so no extra privilege is needed.
+// resolveRunFlow picks the definition a run executes: the named file from the
+// workflows directory for an empty toml, else the inline bytes, name-checked
+// and hash-stamped before any stream event. Running unsaved needs no more scope
+// than save-then-run, and neither reaches exec through allow_actions: an inline
+// definition has no file, and the exec gate refuses the workflows directory.
 func (s *workflowService) resolveRunFlow(req *cairnosv1.RunWorkflowRequest) (*workflow.Workflow, error) {
 	if len(req.GetToml()) == 0 {
 		return NewWorkflowResolver(s.workflowsDir, s.logger).Resolve(req.GetWorkflowName())
@@ -469,29 +496,38 @@ func (s *workflowService) resolveRunFlow(req *cairnosv1.RunWorkflowRequest) (*wo
 
 // captureRollbackPoint resolves the save target and, for an existing name,
 // records its prior bytes in the version store first. Capturing before the write
-// makes the save revertible.
+// makes the save revertible. A target that is a symlink is refused before
+// anything is recorded, since os.WriteFile would follow it out of the directory.
 func (s *workflowService) captureRollbackPoint(ctx context.Context, name string) (string, string, bool, error) {
 	path, priorFlow, err := NewWorkflowResolver(s.workflowsDir, s.logger).ResolvePath(name)
-	if err != nil {
-		if status.Code(err) != codes.NotFound {
-			return "", "", false, err
-		}
-
-		return filepath.Join(s.workflowsDir, name+workflowFileSuffix), "", true, nil
+	if err != nil && status.Code(err) != codes.NotFound {
+		return "", "", false, err
 	}
 
-	priorBytes, err := os.ReadFile(path) // #nosec G304 -- path comes from the workflows directory scan, not external input
 	if err != nil {
-		return "", "", false, errorStatus(codes.Internal,
-			&cairnerr.Error{Code: codeInternal, Message: fmt.Sprintf("read prior workflow %q: %v", name, err)})
+		path = filepath.Join(s.workflowsDir, name+workflowFileSuffix)
+	}
+
+	if info, lstatErr := os.Lstat(path); lstatErr == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return "", "", false, errorStatus(codes.FailedPrecondition, &cairnerr.Error{
+			Code:    codeWorkflowSymlink,
+			Message: fmt.Sprintf("workflow %q is saved at %s, which is a symlink; replace it with a regular file to save through the API", name, path),
+		})
+	}
+
+	if priorFlow == nil {
+		return path, "", true, nil
 	}
 
 	// Saving the same (hash, workflow) twice is a store-level no-op, so
 	// re-saving identical bytes is safe (the applier's captureVersion shape).
+	// The stored text is the file Load hashed, from the same read. The hash
+	// also covers any stdin_file includes, which the text names but does not
+	// hold.
 	if err := s.versions.SaveWorkflowVersion(ctx, &store.WorkflowVersion{
 		Hash:           priorFlow.Hash,
 		WorkflowName:   name,
-		DefinitionTOML: string(priorBytes),
+		DefinitionTOML: string(priorFlow.Source()),
 	}); err != nil {
 		return "", "", false, CanonicalStatus(err)
 	}
@@ -553,7 +589,7 @@ func (*workflowService) sendFinished(handle *RunHandle, stream cairnosv1.Workflo
 		RunId: out.Run.ID,
 		Type:  cairnosv1.RunEventType_RUN_EVENT_TYPE_RUN_FINISHED,
 		Run:   protoRun(out.Run),
-		Error: protoError(out.Run.Error),
+		Error: ProtoError(out.Run.Error),
 	}
 
 	if err := stream.Send(final); err != nil {

@@ -101,8 +101,8 @@ func (s *Store) Prune(ctx context.Context, opts store.PruneOptions) (store.Prune
 }
 
 // deleteRunsBefore removes runs created before cutoff together with their
-// action results and agent steps, in one transaction so a crash cannot
-// orphan child rows. Suggestions created before the same cutoff go with
+// action results, agent steps, and approvals, in one transaction so a crash
+// cannot orphan child rows. Suggestions created before the same cutoff go with
 // them: their evidence cites runs that no longer exist, so an aged
 // suggestion is stale regardless of its review status.
 func (s *Store) deleteRunsBefore(ctx context.Context, cutoff time.Time) (int, int, error) {
@@ -124,6 +124,12 @@ func (s *Store) deleteRunsBefore(ctx context.Context, cutoff time.Time) (int, in
 		"DELETE FROM action_results WHERE run_id IN (SELECT id FROM runs WHERE created_at < ?)", encodedCutoff)
 	if err != nil {
 		return 0, 0, fmt.Errorf("prune runs: delete action results: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx,
+		"DELETE FROM run_approvals WHERE run_id IN (SELECT id FROM runs WHERE created_at < ?)", encodedCutoff)
+	if err != nil {
+		return 0, 0, fmt.Errorf("prune runs: delete approvals: %w", err)
 	}
 
 	suggestionResult, err := tx.ExecContext(ctx,

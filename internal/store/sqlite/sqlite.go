@@ -11,6 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
@@ -27,6 +30,10 @@ const (
 	// workspaceClause is the first WHERE clause of every list, so a token bound
 	// to one workspace never sees another's rows.
 	workspaceClause = "workspace_id = ?"
+
+	// statusFilter narrows a list that already has its workspace clause to one
+	// status; runs and suggestions both filter this way.
+	statusFilter = " AND status = ?"
 
 	// newestFirst orders by created_at with the ULID id as tie-break, so rows
 	// created in the same instant still list deterministically.
@@ -232,11 +239,11 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("create schema: %w", errors.Join(execErr, db.Close()))
 	}
 
-	// runs.parent_run_id rides a guarded ALTER because the schema has no
-	// migration framework: CREATE TABLE IF NOT EXISTS never adds a column to a
-	// database an older binary already created, and sqlite lacks ADD COLUMN IF
-	// NOT EXISTS, so this probes first.
-	if alterErr := addRunsParentColumn(setupCtx, db); alterErr != nil {
+	// The runs columns added after the first release ride guarded ALTERs
+	// because the schema has no migration framework: CREATE TABLE IF NOT EXISTS
+	// never adds a column to a database an older binary already created, and
+	// sqlite lacks ADD COLUMN IF NOT EXISTS, so this probes first.
+	if alterErr := addRunsColumns(setupCtx, db); alterErr != nil {
 		return nil, fmt.Errorf("upgrade runs schema: %w", errors.Join(alterErr, db.Close()))
 	}
 
@@ -267,35 +274,54 @@ func chatSearchIndexPresent(ctx context.Context, db *sql.DB) (bool, error) {
 	return count > 0, nil
 }
 
-// addRunsParentColumn adds runs.parent_run_id when a pre-upgrade database
-// lacks it. sqlite has no ADD COLUMN IF NOT EXISTS, so it probes
-// pragma table_info first and only ALTERs when the column is missing, which
-// keeps a reopen of an already-upgraded database a no-op.
-func addRunsParentColumn(ctx context.Context, db *sql.DB) error {
-	present, err := runsHasParentColumn(ctx, db)
+// The ALTERs that add the runs columns added after the first release to a
+// database created before them.
+const (
+	alterRunsParentRunID    = "ALTER TABLE runs ADD COLUMN parent_run_id TEXT;"
+	alterRunsInputsRedacted = "ALTER TABLE runs ADD COLUMN inputs_redacted INTEGER NOT NULL DEFAULT 0;"
+)
+
+// addRunsColumns adds each runs column a pre-upgrade database lacks. sqlite has
+// no ADD COLUMN IF NOT EXISTS, so it probes pragma table_info first and only
+// ALTERs for a missing column, which keeps a reopen of an already-upgraded
+// database a no-op.
+func addRunsColumns(ctx context.Context, db *sql.DB) error {
+	present, err := runsColumnNames(ctx, db)
 	if err != nil {
 		return err
 	}
 
-	if present {
+	alters := map[string]string{"parent_run_id": alterRunsParentRunID, "inputs_redacted": alterRunsInputsRedacted}
+
+	var missing []string
+
+	for _, column := range slices.Sorted(maps.Keys(alters)) {
+		if !present[column] {
+			missing = append(missing, alters[column])
+		}
+	}
+
+	if len(missing) == 0 {
 		return nil
 	}
 
-	if _, err := db.ExecContext(ctx, "ALTER TABLE runs ADD COLUMN parent_run_id TEXT"); err != nil {
-		return fmt.Errorf("add runs.parent_run_id: %w", err)
+	if _, err := db.ExecContext(ctx, strings.Join(missing, "\n")); err != nil {
+		return fmt.Errorf("add runs columns: %w", err)
 	}
 
 	return nil
 }
 
-// runsHasParentColumn reports whether the runs table already carries the
-// parent_run_id column, the guard that decides if Open owes the one-time ALTER.
-func runsHasParentColumn(ctx context.Context, db *sql.DB) (bool, error) {
+// runsColumnNames returns the names of the columns the runs table carries, the
+// guard that decides which one-time ALTERs Open owes.
+func runsColumnNames(ctx context.Context, db *sql.DB) (map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, "PRAGMA table_info(runs)")
 	if err != nil {
-		return false, fmt.Errorf("probe runs columns: %w", err)
+		return nil, fmt.Errorf("probe runs columns: %w", err)
 	}
 	defer closeQuietly(rows)
+
+	names := make(map[string]bool)
 
 	for rows.Next() {
 		var (
@@ -308,19 +334,17 @@ func runsHasParentColumn(ctx context.Context, db *sql.DB) (bool, error) {
 		)
 
 		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &primaryPK); scanErr != nil {
-			return false, fmt.Errorf("scan runs column: %w", scanErr)
+			return nil, fmt.Errorf("scan runs column: %w", scanErr)
 		}
 
-		if name == "parent_run_id" {
-			return true, nil
-		}
+		names[name] = true
 	}
 
 	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("probe runs columns: %w", err)
+		return nil, fmt.Errorf("probe runs columns: %w", err)
 	}
 
-	return false, nil
+	return names, nil
 }
 
 // Close releases the underlying database.

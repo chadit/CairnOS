@@ -18,7 +18,7 @@ const (
 
 	// secondBotTokenEnv is what an identity names when it must post as another
 	// bot on the same server.
-	secondBotTokenEnv = "CAIRNOS_SECOND_BOT_TOKEN" // #nosec G101 -- a variable name, not a credential
+	secondBotTokenEnv = "CAIRNOS_SECOND_BOT_TOKEN"
 )
 
 // TestMattermostTokenEnvsResolutionOrder covers every branch of the order an

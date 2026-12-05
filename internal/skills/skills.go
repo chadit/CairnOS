@@ -21,6 +21,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // Byte caps applied at load, so a runaway file cannot dominate a prompt. The
@@ -141,7 +143,7 @@ func (lib *Library) loadEntry(entry os.DirEntry) (*Skill, bool) {
 
 	path := filepath.Join(lib.dir, entry.Name())
 
-	skill, err := loadFile(path)
+	skill, err := loadFile(lib.dir, entry.Name())
 	if err != nil {
 		lib.logger.Warn("skipping unloadable skill file", "path", path, "error", err)
 
@@ -151,15 +153,16 @@ func (lib *Library) loadEntry(entry os.DirEntry) (*Skill, bool) {
 	return skill, true
 }
 
-// loadFile reads and parses one skill file.
-func loadFile(path string) (*Skill, error) {
-	// #nosec G304 -- the skills directory is the operator's own CairnOS home, same trust as workflow files
-	data, err := os.ReadFile(path)
+// loadFile reads and parses the skill file name in dir. The read is confined
+// to dir, so a link that leaves it, or a FIFO, fails to load rather than
+// reading elsewhere or hanging the turn.
+func loadFile(dir, name string) (*Skill, error) {
+	data, err := rootfile.ReadIn(dir, name)
 	if err != nil {
 		return nil, fmt.Errorf("read skill file: %w", err)
 	}
 
-	return parseSkill(path, data)
+	return parseSkill(filepath.Join(dir, name), data)
 }
 
 // skillDoc is one skill file parsed but not yet capped.

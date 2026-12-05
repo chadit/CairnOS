@@ -1,12 +1,13 @@
 package workflow
 
 import (
-	"crypto/sha1" // #nosec G505 -- git names objects by SHA-1; matching its IDs secures nothing on its own
+	"crypto/sha1" // #nosec G505 -- git names blobs by SHA-1, so the exec gate needs it to compute the id a commit recorded
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -34,7 +35,7 @@ const (
 	// value would be persisted: a workflow-call action's inputs (which become
 	// the child run's stored inputs) or an approval message. Both round-trip
 	// through the store, so a secret there would leak.
-	CodeSecretNotAllowed = "workflow.secret_not_allowed" // #nosec G101 -- canonical error code, not a credential
+	CodeSecretNotAllowed = "workflow.secret_not_allowed"
 )
 
 // Budget periods and on-exceed actions.
@@ -93,6 +94,10 @@ type Workflow struct {
 	// includes are the stdin_file texts read at load, which DefinitionHash
 	// folds into the identity alongside the file bytes.
 	includes []includedFile
+
+	// source is the file bytes Load read. Source hands them out so a caller
+	// storing the definition stores the bytes Hash was computed from.
+	source []byte
 
 	// Hash is the hex SHA-256 of the file bytes, stamped by Load so run
 	// records can prove which definition they executed. ParseInDir leaves it
@@ -279,7 +284,7 @@ func (decl InputDecl) MustBeSupplied() bool {
 // identify the exact definition, plus each action's Definition. The returned
 // error is a cairnerr.Errors carrying every problem found, not just the first.
 func Load(path string) (*Workflow, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- the path is the operator's own CLI argument; reading it is the command's purpose
+	data, err := os.ReadFile(path) // #nosec G304 -- the operator names the file, or it is in their workflows directory or a trusted checkout, whose own links are followed on purpose
 	if err != nil {
 		return nil, fmt.Errorf("read workflow: %w", err)
 	}
@@ -295,9 +300,18 @@ func Load(path string) (*Workflow, error) {
 	}
 
 	flow.Hash = flow.DefinitionHash(data)
+	flow.source = data
 	flow.stampDefinitions(absPath, data)
 
 	return flow, nil
+}
+
+// Source returns a copy of the file bytes Load read, the same read Hash and
+// each action's Definition come from. A second read of the file could see an
+// edit made since, so a caller recording the definition next to Hash takes it
+// from here. It is nil for a workflow ParseInDir built from other bytes.
+func (flow *Workflow) Source() []byte {
+	return slices.Clone(flow.source)
 }
 
 // stampDefinitions records on each action the files it was built from. Each
@@ -327,7 +341,7 @@ func (flow *Workflow) stampDefinitions(absPath string, data []byte) {
 // SHA-256 repository names objects differently, so its files never match and
 // the gate denies.
 func GitBlobID(data []byte) string {
-	hasher := sha1.New() // #nosec G401 -- git's object naming, not a security primitive here
+	hasher := sha1.New() // #nosec G401 -- git's blob id; matching a committed blob with other bytes takes a SHA-1 second preimage, which no known attack finds
 	hasher.Write([]byte("blob " + strconv.Itoa(len(data)) + "\x00"))
 	hasher.Write(data)
 

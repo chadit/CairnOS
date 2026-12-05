@@ -81,7 +81,7 @@ func setBitwardenKey(t *testing.T, home, key, value string) {
 
 	configPath := filepath.Join(home, "config.toml")
 
-	body, err := os.ReadFile(configPath) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatalf("read the staged config: %v", err)
 	}

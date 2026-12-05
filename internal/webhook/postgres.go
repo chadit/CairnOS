@@ -158,19 +158,22 @@ func (p *PostgresWebhooks) List(ctx context.Context) ([]*Registration, error) {
 	return regs, nil
 }
 
-// UpdateTokenHash rotates one endpoint's hash for a workflow. The column comes
-// from columnForEndpoint, so the endpoint value never reaches the SQL string;
-// zero rows affected is ErrNotFound.
+// The token-hash rotations Postgres runs, one per endpoint.
+const (
+	postgresRotateProdHash = "UPDATE webhook_registrations SET prod_token_hash = $1 WHERE workflow_name = $2"
+	postgresRotateTestHash = "UPDATE webhook_registrations SET test_token_hash = $1 WHERE workflow_name = $2"
+)
+
+// UpdateTokenHash rotates one endpoint's hash for a workflow. The endpoint only
+// picks a fixed statement through statementForEndpoint, so it never reaches the
+// SQL text; zero rows affected is ErrNotFound.
 func (p *PostgresWebhooks) UpdateTokenHash(ctx context.Context, workflowName string, endpoint Endpoint, newHash string) error {
-	column, err := columnForEndpoint(endpoint)
+	statement, err := statementForEndpoint(endpoint, postgresRotateProdHash, postgresRotateTestHash)
 	if err != nil {
 		return err
 	}
 
-	// #nosec G202 -- column is one of two package constants chosen by
-	// columnForEndpoint, never caller input; the hash and name bind as parameters.
-	tag, err := p.pool.Exec(ctx,
-		"UPDATE webhook_registrations SET "+column+" = $1 WHERE workflow_name = $2", newHash, workflowName)
+	tag, err := p.pool.Exec(ctx, statement, newHash, workflowName)
 	if err != nil {
 		return fmt.Errorf("rotate webhook token for %s: %w", workflowName, err)
 	}

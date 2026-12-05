@@ -4,11 +4,9 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/chadit/CairnOS/internal/api"
 	a2av1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/a2a/v1"
-	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
-	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/engine"
 	"github.com/chadit/CairnOS/internal/store"
 )
@@ -37,7 +35,7 @@ func taskFromRun(run *store.Run) *a2av1.Task {
 		Skill:      run.WorkflowName,
 		State:      taskState(string(run.Status)),
 		Params:     protoStruct(run.Inputs),
-		Error:      protoError(run.Error),
+		Error:      api.ProtoError(run.Error),
 		CreatedAt:  rfc3339(run.CreatedAt),
 		StartedAt:  rfc3339(run.StartedAt),
 		FinishedAt: rfc3339(run.FinishedAt),
@@ -82,14 +80,14 @@ func taskUpdateFromEvent(evt *engine.Event) *a2av1.TaskUpdate {
 	out := &a2av1.TaskUpdate{
 		TaskId: evt.RunID,
 		Type:   taskUpdateType(evt.Type),
-		Error:  protoError(evt.Err),
+		Error:  api.ProtoError(evt.Err),
 	}
 
 	if evt.Type == engine.EventActionTransition {
 		out.Step = &a2av1.TaskStep{
 			Name:    evt.Action,
 			Status:  evt.Status,
-			Attempt: int32(evt.Attempt), // #nosec G115 -- attempts are small positive retry counts
+			Attempt: api.SaturateInt32(evt.Attempt),
 		}
 	}
 
@@ -110,49 +108,6 @@ func taskUpdateType(eventType engine.EventType) a2av1.TaskUpdateType {
 	}
 }
 
-// protoActionResult maps a persisted action row onto the WorkflowService
-// ActionResult wire shape, reused verbatim so A2A and the native API report
-// the same per-action detail.
-func protoActionResult(result *store.ActionResult) *cairnosv1.ActionResult {
-	return &cairnosv1.ActionResult{
-		Name:    result.ActionName,
-		Runner:  result.Runner,
-		Status:  string(result.Status),
-		Attempt: int32(result.Attempt), // #nosec G115 -- attempts are small positive retry counts
-		Output:  protoValue(result.Output),
-		Usage: &cairnosv1.Usage{
-			InputTokens:  result.Usage.InputTokens,
-			OutputTokens: result.Usage.OutputTokens,
-			CachedTokens: result.Usage.CachedTokens,
-			CostUsd:      result.Usage.CostUSD,
-			LatencyMs:    result.Usage.Latency.Milliseconds(),
-			Retries:      int32(result.Usage.Retries), // #nosec G115 -- retry counts are small and positive
-		},
-		Error:      protoError(result.Error),
-		StartedAt:  protoTime(result.StartedAt),
-		FinishedAt: protoTime(result.FinishedAt),
-	}
-}
-
-// protoError renders a canonical error onto the shared cairnos.v1.Error wire
-// shape, so an A2A consumer sees the same code and message a native client
-// does.
-func protoError(cerr *cairnerr.Error) *cairnosv1.Error {
-	if cerr == nil {
-		return nil
-	}
-
-	out := &cairnosv1.Error{Code: cerr.Code, Message: cerr.Message}
-
-	if len(cerr.Details) > 0 {
-		if details, err := structpb.NewStruct(cerr.Details); err == nil {
-			out.Details = details
-		}
-	}
-
-	return out
-}
-
 // protoStruct renders run inputs as a JSON struct, dropping a value that
 // cannot become a Struct; run inputs are JSON-shaped by the runner contract,
 // so a failure here is a programming error upstream, not a request problem.
@@ -167,31 +122,6 @@ func protoStruct(values map[string]any) *structpb.Struct {
 	}
 
 	return converted
-}
-
-// protoValue renders one action output, degrading a non-JSON value to nil
-// rather than failing the response.
-func protoValue(value any) *structpb.Value {
-	if value == nil {
-		return nil
-	}
-
-	converted, err := structpb.NewValue(value)
-	if err != nil {
-		return nil
-	}
-
-	return converted
-}
-
-// protoTime renders a timestamp, with nil for the zero time so "not yet"
-// fields stay absent.
-func protoTime(value time.Time) *timestamppb.Timestamp {
-	if value.IsZero() {
-		return nil
-	}
-
-	return timestamppb.New(value)
 }
 
 // rfc3339 renders a timestamp as an RFC 3339 string, empty for the zero time.

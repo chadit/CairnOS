@@ -5,9 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/chadit/CairnOS/internal/rootfile"
 	"github.com/chadit/CairnOS/internal/runner/builtins"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -27,6 +30,9 @@ const (
 	keyMaxLine = "max_line"
 
 	codeUnknownLanguage = "rules.unknown_language"
+
+	// goRulesFile is the base rules file for langGo.
+	goRulesFile = "go.toml"
 )
 
 // errDownstream stands in for a non-unknown-language failure from a wired
@@ -352,10 +358,11 @@ func TestLanguageRulesServiceValidatesWithoutDir(t *testing.T) {
 	}
 }
 
-// TestUnquoteFlatRuleValue covers the values a hand-written flat rules file
-// holds: a TOML basic string loses its quotes and has its escapes read, and a
-// bare or badly quoted value comes back as written.
-func TestUnquoteFlatRuleValue(t *testing.T) {
+// TestReadFlatRulesUnquotesValues covers the values a hand-written flat rules
+// file holds, read through the file reader: a TOML basic string loses its
+// quotes and has its escapes read, and a bare or badly quoted value comes back
+// as written.
+func TestReadFlatRulesUnquotesValues(t *testing.T) {
 	t.Parallel()
 
 	// unterminated opens a quote it never closes, so it comes back as written.
@@ -379,8 +386,119 @@ func TestUnquoteFlatRuleValue(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := builtins.UnquoteFlatRuleValue(tt.value); got != tt.want {
-				t.Fatalf("UnquoteFlatRuleValue(%q) = %q, want %q", tt.value, got, tt.want)
+			dir := t.TempDir()
+			writeRules(t, dir, goRulesFile, keyMaxLine+" = "+tt.value+"\n")
+
+			rules, err := builtins.ReadFlatRules(filepath.Join(dir, goRulesFile))
+			if err != nil {
+				t.Fatalf("read flat rules: %v", err)
+			}
+
+			got, stored := rules[keyMaxLine]
+			if !stored || got != tt.want {
+				t.Fatalf("value of %s = %q (stored %v), want %q stored", tt.value, got, stored, tt.want)
+			}
+		})
+	}
+}
+
+// TestLanguageRulesLinks covers a base rules file that is a link. The read is
+// confined to the rules dir: a relative link to a sibling there answers with
+// its rules, and a link out of the dir fails the run permanently, naming the
+// refusal, instead of answering with the rules the link points at.
+func TestLanguageRulesLinks(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name   string
+		inside bool
+	}{
+		{name: "relative link to a sibling in the rules dir", inside: true},
+		{name: "link out of the rules dir"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+
+			target := "target.txt"
+			writeRules(t, dir, target, keyMaxLine+" = \"80\"\n")
+
+			if !testCase.inside {
+				outside := t.TempDir()
+				writeRules(t, outside, target, keyMaxLine+" = \"80\"\n")
+				target = filepath.Join(outside, target)
+			}
+
+			symlinktest.Link(t, target, filepath.Join(dir, goRulesFile))
+
+			result, err := newRulesRunner(t, dir).Execute(t.Context(), rulesTask(langGo, ""))
+			if testCase.inside {
+				output, _ := result.Output.(map[string]any)
+				ruleSet, _ := output[rulesKey].(map[string]string)
+
+				if err != nil || ruleSet[keyMaxLine] != "80" {
+					t.Fatalf("output = %#v, err = %v; want the linked file's rules", result.Output, err)
+				}
+
+				return
+			}
+
+			if classified := classifiedError(t, err); classified.Class != runner.ClassPermanent {
+				t.Fatalf("class = %v, want permanent (%v)", classified.Class, err)
+			}
+
+			if !errors.Is(err, rootfile.ErrEscapes) {
+				t.Fatalf("error = %v, want %v", err, rootfile.ErrEscapes)
+			}
+		})
+	}
+}
+
+// TestLanguageRulesRefusesALineWithNoPair covers a base rules file and a
+// project overlay that each hold a line with no = sign. The run fails as a
+// permanent rules.read error naming the malformed file, rather than returning
+// the other rules with the typo silently dropped.
+func TestLanguageRulesRefusesALineWithNoPair(t *testing.T) {
+	t.Parallel()
+
+	// badFile is the file that holds the line with no = sign.
+	cases := []struct {
+		files   map[string]string
+		name    string
+		project string
+		badFile string
+	}{
+		{name: "base file", badFile: goRulesFile, files: map[string]string{goRulesFile: keyMaxLine + " = 100\nindent tabs\n"}},
+		{
+			name: "project overlay", project: projName, badFile: "go." + projName + ".toml",
+			files: map[string]string{goRulesFile: keyMaxLine + " = 100\n", "go." + projName + ".toml": "indent tabs\n"},
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			for name, content := range tt.files {
+				writeRules(t, dir, name, content)
+			}
+
+			_, err := newRulesRunner(t, dir).Execute(t.Context(), rulesTask(langGo, tt.project))
+
+			classified := classifiedError(t, err)
+			if classified.Class != runner.ClassPermanent || classified.Code != "rules.read" {
+				t.Fatalf("class/code = %v/%q, want permanent rules.read (%v)", classified.Class, classified.Code, err)
+			}
+
+			if !errors.Is(err, builtins.ErrMalformedRules) {
+				t.Fatalf("errors.Is(%v, ErrMalformedRules) = false, want the malformed file in the chain", err)
+			}
+
+			// The message names the file to fix, which errors.Is cannot answer.
+			if !strings.Contains(classified.Message, tt.badFile) {
+				t.Fatalf("message %q does not name %s", classified.Message, tt.badFile)
 			}
 		})
 	}

@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // Provider names a subscription CLI tool whose OAuth credential CairnOS can probe
@@ -84,7 +85,7 @@ type codexAuth struct {
 // exp claim; the account from the id token's email claim, falling back to the id
 // token's exp when the access token carries none.
 func readCodex(homeDir string) (Credential, error) {
-	raw, err := readCredFile(filepath.Join(homeDir, ".codex", "auth.json"))
+	raw, err := readCredFile(filepath.Join(homeDir, ".codex"), "auth.json")
 	if err != nil {
 		return Credential{}, err
 	}
@@ -117,7 +118,7 @@ type qwenCreds struct {
 // readQwen reads ~/.qwen/oauth_creds.json, taking the expiry from the explicit
 // expiry_date (epoch ms) and the account from an email field when present.
 func readQwen(homeDir string) (Credential, error) {
-	raw, err := readCredFile(filepath.Join(homeDir, ".qwen", "oauth_creds.json"))
+	raw, err := readCredFile(filepath.Join(homeDir, ".qwen"), "oauth_creds.json")
 	if err != nil {
 		return Credential{}, err
 	}
@@ -143,7 +144,7 @@ type claudeCreds struct {
 // block's expiresAt (epoch ms). The file carries no plain account field, so
 // Account is left empty.
 func readClaude(homeDir string) (Credential, error) {
-	raw, err := readCredFile(filepath.Join(homeDir, ".claude", ".credentials.json"))
+	raw, err := readCredFile(filepath.Join(homeDir, ".claude"), ".credentials.json")
 	if err != nil {
 		return Credential{}, err
 	}
@@ -156,10 +157,14 @@ func readClaude(homeDir string) (Credential, error) {
 	return Credential{ExpiresAt: millisToTime(creds.OAuth.ExpiresAt)}, nil
 }
 
-// readCredFile reads a credential file, mapping "not found" to ErrNoCredential so
-// the caller distinguishes a missing login from a read or parse failure.
-func readCredFile(path string) ([]byte, error) {
-	raw, err := os.ReadFile(path) // #nosec G304 -- fixed per-provider credential file under the user home
+// readCredFile reads the credential file name in the tool's providerDir,
+// mapping "not found" to ErrNoCredential so the caller distinguishes a missing
+// login from a read or parse failure. The read is confined to providerDir, so
+// a link that leaves it, or a FIFO, is a read failure rather than a login.
+func readCredFile(providerDir, name string) ([]byte, error) {
+	path := filepath.Join(providerDir, name)
+
+	raw, err := rootfile.ReadIn(providerDir, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", ErrNoCredential, path)
 	}

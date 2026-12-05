@@ -66,7 +66,7 @@ func ResolveSigningKey(keyFile string, authKey ed25519.PrivateKey, logger *slog.
 // the auth package's key file format so an operator can point both at the same
 // key when running the asymmetric tier.
 func loadEd25519PEM(path string) (ed25519.PrivateKey, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- the key file path is the operator's own [a2a] config
+	data, err := os.ReadFile(path) // #nosec G304 -- card_signing_key_file in the operator's own [a2a] config names this key, wherever they keep it
 	if err != nil {
 		return nil, fmt.Errorf("read a2a card signing key: %w", err)
 	}

@@ -3,11 +3,10 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -185,21 +184,26 @@ func (q *SQLiteQueue) Claim(ctx context.Context, now time.Time, ackWait time.Dur
 	return items, nil
 }
 
-// leaseClaimed marks the selected items leased in one UPDATE with an IN list, so
-// a prefetch of N rows costs one statement rather than N.
+// leaseClaimed marks the selected items leased in one UPDATE, so a prefetch of N
+// rows costs one statement rather than N. The ids travel as one JSON array,
+// which keeps the statement fixed and the batch clear of SQLite's limit on
+// bound variables.
 func leaseClaimed(ctx context.Context, tx *sql.Tx, items []WorkItem, leaseUntil time.Time) error {
-	args := slices.Grow([]any{string(WorkLeased), storedTime(leaseUntil), string(WorkReady)}, len(items))
-
+	ids := make([]string, 0, len(items))
 	for idx := range items {
-		args = append(args, items[idx].ID)
+		ids = append(ids, items[idx].ID)
 	}
 
-	// #nosec G202 -- the id list is a comma-joined run of "?" generated from the
-	// item count; every value, the states and ids alike, binds as a parameter.
-	query := "UPDATE work_item SET state = ?, lease_until = ?, deliveries = deliveries + 1 WHERE state = ? AND id IN (" +
-		idPlaceholders(len(items)) + ")"
+	idList, err := json.Marshal(ids)
+	if err != nil {
+		return fmt.Errorf("encode %d claimed work item ids: %w", len(ids), err)
+	}
 
-	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+	// The unary plus keeps SQLite off the claim index, which would walk every
+	// ready row, so it updates the claimed ids by primary key.
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE work_item SET state = ?, lease_until = ?, deliveries = deliveries + 1 WHERE +state = ? AND id IN (SELECT value FROM json_each(?))",
+		string(WorkLeased), storedTime(leaseUntil), string(WorkReady), string(idList)); err != nil {
 		return fmt.Errorf("claim lease: %w", err)
 	}
 
@@ -215,26 +219,18 @@ func (q *SQLiteQueue) Renew(ctx context.Context, ids []string, leaseUntil time.T
 		return nil
 	}
 
-	args := slices.Grow([]any{storedTime(leaseUntil), string(WorkLeased)}, len(ids))
-
-	for _, id := range ids {
-		args = append(args, id)
+	idList, err := json.Marshal(ids)
+	if err != nil {
+		return fmt.Errorf("encode %d work item ids: %w", len(ids), err)
 	}
 
-	// #nosec G202 -- the id list is a comma-joined run of "?" generated from the
-	// id count; every value, the state and ids alike, binds as a parameter.
-	query := "UPDATE work_item SET lease_until = ? WHERE state = ? AND id IN (" + idPlaceholders(len(ids)) + ")"
-
-	if _, err := q.db.ExecContext(ctx, query, args...); err != nil {
+	if _, err := q.db.ExecContext(ctx,
+		"UPDATE work_item SET lease_until = ? WHERE state = ? AND id IN (SELECT value FROM json_each(?))",
+		storedTime(leaseUntil), string(WorkLeased), string(idList)); err != nil {
 		return fmt.Errorf("renew %d work item leases: %w", len(ids), err)
 	}
 
 	return nil
-}
-
-// idPlaceholders builds the comma-joined run of "?" an IN list of n ids needs.
-func idPlaceholders(count int) string {
-	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
 }
 
 // Ack removes a finished item. A missing row is not an error: a lease sweep may

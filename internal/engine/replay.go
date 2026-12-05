@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/cairnerr"
+	"github.com/chadit/CairnOS/internal/redact"
 	"github.com/chadit/CairnOS/internal/store"
 	"github.com/chadit/CairnOS/internal/workflow"
 )
@@ -37,6 +39,10 @@ func (e *Engine) ReplayRun(ctx context.Context, prior *store.Run, priorResults [
 
 	if prior == nil {
 		return nil, ErrNilRun
+	}
+
+	if err := CheckStoredInputs(prior); err != nil {
+		return nil, err
 	}
 
 	// The prior run's inputs are the already-validated set (engine.RunWorkflow
@@ -76,9 +82,29 @@ func (e *Engine) ReplayRun(ctx context.Context, prior *store.Run, priorResults [
 	return run, nil
 }
 
+// CheckStoredInputs refuses a run whose InputsRedacted record shows the writer
+// replaced a secret in its stored inputs, which replay and resume would hand an
+// action as the placeholder. Typed placeholder text passes. Callers check
+// before an approve. Unless the workflow changed, a deny needs no check:
+// ResumeRun fails the denied gate, skips what follows it, and keeps earlier
+// skips skipped.
+func CheckStoredInputs(run *store.Run) error {
+	if !run.InputsRedacted {
+		return nil
+	}
+
+	return &cairnerr.Error{
+		Code: CodePreconditionFailed,
+		Message: fmt.Sprintf("run %s was stored with a secret in its inputs replaced by %s, so running it again would hand an action that text; "+
+			"have the workflow reference ${{ secrets.NAME }} itself instead of taking the secret as an input, then start a new run",
+			run.ID, redact.Placeholder),
+		Cause: ErrRedactedInput,
+	}
+}
+
 // succeededSeeds selects the prior run's succeeded actions whose output carries
 // forward, the seed set both a replay (new run) and a resume (held run) reuse.
-// Failed, skipped, and never-started actions re-execute through the loop. An
+// Failed and never-started actions re-execute, skipped ones only on a replay. An
 // action absent from the current workflow is dropped, so a replay after an edit
 // that removed a stage doesn't seed a missing one.
 func succeededSeeds(flow *workflow.Workflow, priorResults []*store.ActionResult) map[string]any {

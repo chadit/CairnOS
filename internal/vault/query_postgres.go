@@ -85,20 +85,12 @@ func (s *Postgres) traverseLinks(ctx context.Context, source string, hops int, w
 }
 
 // linkTargetsFor reads every outbound target of the given source ids in one
-// query, the per-level BFS expansion. The query is assembled from fixed
-// fragments and a generated placeholder run; every value binds through args,
-// following the store package's clause-builder convention (no fmt.Sprintf on
-// SQL).
+// query, the per-level BFS expansion. The sources travel as one text array, so
+// the query binds two parameters however wide the level is.
 func (s *Postgres) linkTargetsFor(ctx context.Context, sources []string, workspace string) ([]string, error) {
-	clause, args, next := pgInClause(sources, 1)
-	wsPlaceholder := "$" + strconv.Itoa(next)
-
-	args = append(args, workspace)
-
-	query := "SELECT DISTINCT target_id FROM document_links WHERE doc_id IN (" + clause +
-		") AND workspace_id = " + wsPlaceholder
-
-	rows, err := s.pool.Query(ctx, query, args...)
+	rows, err := s.pool.Query(ctx,
+		"SELECT DISTINCT target_id FROM document_links WHERE doc_id = ANY($1::text[]) AND workspace_id = $2",
+		sources, workspace)
 	if err != nil {
 		return nil, fmt.Errorf("traverse links: %w", err)
 	}
@@ -116,11 +108,12 @@ func (s *Postgres) filterDocuments(ctx context.Context, query *Query, workspace 
 	args := []any{workspace}
 	next++
 
+	// The scope travels as one text array, so it binds one parameter however
+	// many documents the traversal reached.
 	if scope.bounded {
-		clause, idArgs, after := pgInClause(scope.ids, next)
-		where = append(where, "id IN ("+clause+")")
-		args = append(args, idArgs...)
-		next = after
+		where = append(where, "id = ANY($"+strconv.Itoa(next)+"::text[])")
+		args = append(args, scope.ids)
+		next++
 	}
 
 	for _, tag := range queryTags(query) {
@@ -162,24 +155,4 @@ func (s *Postgres) runDocumentQuery(ctx context.Context, sqlText string, args []
 	}
 
 	return docs, nil
-}
-
-// pgInClause renders numbered placeholders starting at start for an IN list,
-// returning the placeholder text, the bound args, and the next free parameter
-// index. An empty input yields NULL and no args so the caller never builds
-// "IN ()", leaving start unchanged.
-func pgInClause(values []string, start int) (string, []any, int) {
-	if len(values) == 0 {
-		return emptyInList, nil, start
-	}
-
-	placeholders := make([]string, len(values))
-	args := make([]any, len(values))
-
-	for i, value := range values {
-		placeholders[i] = "$" + strconv.Itoa(start+i)
-		args[i] = value
-	}
-
-	return strings.Join(placeholders, ", "), args, start + len(values)
 }

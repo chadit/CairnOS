@@ -51,7 +51,8 @@ Commands:
   init      Scaffold the config file, data directory, and example workflows
   run       Run a workflow file once, locally
   validate  Parse and validate a workflow file without running it
-  runs      Inspect persisted runs: list, show <run-id>
+  runs      Inspect persisted runs: list, show <run-id>, steps <run-id> <action>,
+            replay <run-id>, approve <run-id> [<action>]
   memory    Manage memory entries: add, get <id>, rm <id>, search, export, import
   vault     Manage vault documents: put, get <id>, query
   rules     Language rules: set <lang> [<project>] <key> <value>, get <lang> [<project>], import <dir>

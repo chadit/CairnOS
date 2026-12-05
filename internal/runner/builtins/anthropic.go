@@ -19,7 +19,7 @@ const AnthropicName = "anthropic"
 // AnthropicKeyEnv is the API-key variable an anthropic-type block falls back
 // to, behind its own CAIRNOS_RUNNER_<NAME>_API_KEY. Exported for the same
 // reason as OpenAIKeyEnv.
-const AnthropicKeyEnv = "CAIRNOS_RUNNER_ANTHROPIC_API_KEY" // #nosec G101 -- environment variable name, not a credential
+const AnthropicKeyEnv = "CAIRNOS_RUNNER_ANTHROPIC_API_KEY"
 
 // defaultAnthropicBaseURL targets the hosted API; base_url in config points
 // the runner at gateways and proxies instead.

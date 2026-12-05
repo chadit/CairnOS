@@ -21,6 +21,9 @@ import (
 // block, shared by the positive and negative assertions.
 const contextSectionHeader = "Workspace context:"
 
+// goosWindows is runtime.GOOS on Windows, where the FIFO cases skip.
+const goosWindows = "windows"
+
 // bigCap is a per-file cap large enough that a test file never truncates, used
 // where the test proves containment rather than truncation.
 const bigCap = 1 << 20
@@ -174,6 +177,101 @@ func TestContextDocUnreadableFailsTurn(t *testing.T) {
 
 	if _, err := sendMessage(t, agent, sessionID, "hello"); err == nil {
 		t.Fatal("unreadable context doc did not fail the turn")
+	}
+}
+
+// TestContextDocLinks proves the doc is read through its directory: a relative
+// link to a sibling in the context directory is followed into the prompt, and
+// a link out of it fails the turn without its text reaching the prompt.
+func TestContextDocLinks(t *testing.T) {
+	t.Parallel()
+
+	const linkedDoc = "doc text reached through a link"
+
+	for _, testCase := range []struct {
+		name   string
+		inside bool
+	}{
+		{name: "relative link to a sibling is read", inside: true},
+		{name: "link out of the context directory fails the turn"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := t.TempDir()
+			contextDir := filepath.Join(base, contextDirName())
+			writeContextDoc(t, contextDir, "sibling", linkedDoc)
+
+			target := "sibling.md"
+			if !testCase.inside {
+				target = filepath.Join(base, "outside.md")
+				if err := os.WriteFile(target, []byte(linkedDoc), 0o600); err != nil {
+					t.Fatalf("write outside doc: %v", err)
+				}
+			}
+
+			symlinktest.Link(t, target, filepath.Join(contextDir, store.DefaultWorkspace+".md"))
+
+			driver := &scriptedDriver{turns: []runner.Result{finalTurn(plainAnswer)}}
+			agent := newContextAgent(t, driver, contextDeps{contextDir: contextDir})
+			sessionID := newSession(t, agent)
+
+			_, err := sendMessage(t, agent, sessionID, "hello")
+			reached := strings.Contains(strings.Join(driver.allPrompts(), "\n"), linkedDoc)
+
+			switch {
+			case testCase.inside && (err != nil || !reached):
+				t.Errorf("a relative link inside the directory: err = %v, doc in prompt = %t; want it read", err, reached)
+			case !testCase.inside && (err == nil || reached):
+				t.Errorf("a link out of the directory: err = %v, doc in prompt = %t; want the turn to fail", err, reached)
+			}
+		})
+	}
+}
+
+// TestContextDocFIFOFailsTurnWithoutHanging proves a FIFO at the doc's name
+// fails the turn at once. With no writer, a blocking read would hang the turn
+// for good.
+func TestContextDocFIFOFailsTurnWithoutHanging(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == goosWindows {
+		t.Skip("Windows has no FIFO a file read could block on")
+	}
+
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		t.Skipf("no mkfifo to stage a FIFO: %v", err)
+	}
+
+	contextDir := filepath.Join(t.TempDir(), contextDirName())
+	if err := os.MkdirAll(contextDir, 0o755); err != nil {
+		t.Fatalf("mkdir context dir: %v", err)
+	}
+
+	fifo := filepath.Join(contextDir, store.DefaultWorkspace+".md")
+	if out, err := exec.CommandContext(t.Context(), mkfifo, fifo).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo %s: %v: %s", fifo, err, out)
+	}
+
+	driver := &scriptedDriver{turns: []runner.Result{finalTurn(plainAnswer)}}
+	agent := newContextAgent(t, driver, contextDeps{contextDir: contextDir})
+	sessionID := newSession(t, agent)
+
+	sent := make(chan error, sendResults)
+
+	go func() {
+		_, sendErr := sendMessage(t, agent, sessionID, "hello")
+		sent <- sendErr
+	}()
+
+	select {
+	case sendErr := <-sent:
+		if sendErr == nil {
+			t.Fatal("a FIFO context doc did not fail the turn")
+		}
+	case <-time.After(fifoReadBound):
+		t.Fatalf("the context doc read was still blocked on a FIFO after %s", fifoReadBound)
 	}
 }
 
@@ -534,7 +632,7 @@ func TestFileRefRefusesBelowASearchOnlyFolder(t *testing.T) {
 func TestFileRefRefusesAFIFOWithoutHanging(t *testing.T) {
 	t.Parallel()
 
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == goosWindows {
 		t.Skip("Windows has no FIFO a file read could block on")
 	}
 

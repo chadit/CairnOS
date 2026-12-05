@@ -106,7 +106,7 @@ func (n *serveFailNotifier) clear() {
 // A missing or unreadable file counts as never sent: the notice matters more
 // than the throttle, and a corrupt file is not evidence anyone was told.
 func (n *serveFailNotifier) silenced(digest string) bool {
-	raw, err := os.ReadFile(filepath.Join(n.dir, serveFailedStateFile)) // #nosec G304 -- the path is built from the serve data directory
+	raw, err := os.ReadFile(filepath.Join(n.dir, serveFailedStateFile))
 	if err != nil {
 		return false
 	}

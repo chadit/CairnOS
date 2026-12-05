@@ -43,9 +43,42 @@ func (*LocalFn) Name() string {
 // function. The check runs even at load time because fn is a literal in
 // practice; an unresolved reference in fn defers the check to launch.
 func (l *LocalFn) Validate(task *runner.Task) error {
+	_, err := l.functionName(task)
+
+	return err
+}
+
+// Execute implements runner.Runner.
+func (l *LocalFn) Execute(ctx context.Context, task *runner.Task) (runner.Result, error) {
+	name, err := l.functionName(task)
+	if err != nil {
+		return runner.Result{}, err
+	}
+
+	// Validate lets an unresolved reference through for launch time, so a task
+	// that still holds one here names no registered function.
+	function, known := l.funcs[name]
+	if !known {
+		return runner.Result{}, &runner.Error{
+			Class: runner.ClassPermanent, Code: LocalFnName + ".bad_fn",
+			Message: fmt.Sprintf("fn must name a registered function, got %q", name),
+		}
+	}
+
+	output, err := function(ctx, task)
+	if err != nil {
+		return runner.Result{}, fmt.Errorf("function %q: %w", name, err)
+	}
+
+	return runner.Result{Output: output}, nil
+}
+
+// functionName runs Validate's checks and returns the fn param they accepted,
+// so Execute uses that name instead of checking the param a second time.
+func (l *LocalFn) functionName(task *runner.Task) (string, error) {
 	name, exists := task.Params["fn"]
 	if !exists {
-		return &runner.Error{
+		return "", &runner.Error{
 			Class: runner.ClassPermanent, Code: "local_fn.missing_fn",
 			Message: "params must include fn",
 		}
@@ -53,40 +86,22 @@ func (l *LocalFn) Validate(task *runner.Task) error {
 
 	text, isString := name.(string)
 	if !isString {
-		return paramError(LocalFnName, "fn", "must be a string")
+		return "", &runner.Error{
+			Class: runner.ClassPermanent, Code: LocalFnName + ".bad_fn",
+			Message: "fn must be a string",
+		}
 	}
 
 	if !task.Resolved && strings.Contains(text, refOpen) {
-		return nil
+		return text, nil
 	}
 
 	if _, known := l.funcs[text]; !known {
-		return &runner.Error{
+		return "", &runner.Error{
 			Class: runner.ClassPermanent, Code: "local_fn.unknown",
 			Message: fmt.Sprintf("no registered function %q", text),
 		}
 	}
 
-	return nil
-}
-
-// Execute implements runner.Runner.
-func (l *LocalFn) Execute(ctx context.Context, task *runner.Task) (runner.Result, error) {
-	if err := l.Validate(task); err != nil {
-		return runner.Result{}, err
-	}
-
-	name, isString := task.Params["fn"].(string)
-	if !isString {
-		return runner.Result{}, paramError(LocalFnName, "fn", "must be a string")
-	}
-
-	fn := l.funcs[name]
-
-	output, err := fn(ctx, task)
-	if err != nil {
-		return runner.Result{}, fmt.Errorf("function %q: %w", name, err)
-	}
-
-	return runner.Result{Output: output}, nil
+	return text, nil
 }

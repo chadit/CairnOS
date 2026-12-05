@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/runner/builtins"
@@ -13,11 +14,11 @@ import (
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
-// Fixture values for the trusted-source gate: an action no allow list names,
-// the workflow paths inside the checkout, and the prompt one workflow feeds to
-// its command through stdin_file.
+// Fixture values for the trusted-source gate: the action every fixture workflow
+// runs, which execConfig(nil) does not list, the workflow paths inside the
+// checkout, and the prompt one workflow feeds to its command through stdin_file.
 const (
-	unlistedAction  = "deploy"
+	deployAction    = "deploy"
 	committedRel    = "engines/garmin/cairnos/sync.toml"
 	editedRel       = "engines/mail/cairnos/digest.toml"
 	plantedRel      = "engines/planted/cairnos/run.toml"
@@ -31,7 +32,7 @@ const (
 	trustedRef      = "main"
 )
 
-// workflowBody runs one exec action named unlistedAction. The command goes
+// workflowBody runs one exec action named deployAction. The command goes
 // through PATH, since true lives in /usr/bin on macOS and /bin elsewhere.
 const workflowBody = `[workflow]
 name = "sync"
@@ -135,11 +136,22 @@ func trustedCheckout(t *testing.T) source.Spec {
 	return source.Spec{Name: "automation", Dest: dest, Ref: trustedRef}
 }
 
-// trustedExec builds an exec runner from cfg whose trust covers specs.
+// trustedExec builds an exec runner from cfg whose trust covers specs and
+// protects a fresh workflows directory, as every real entry point does.
 func trustedExec(t *testing.T, cfg map[string]any, git source.Git, specs ...source.Spec) *builtins.Exec {
 	t.Helper()
 
-	built, err := builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{Git: git, Sources: specs})(cfg)
+	trust := workflowsTrust(t)
+	trust.Git, trust.Sources = git, specs
+
+	return gatedExec(t, cfg, trust)
+}
+
+// gatedExec builds an exec runner from cfg under trust.
+func gatedExec(t *testing.T, cfg map[string]any, trust builtins.ExecTrust) *builtins.Exec {
+	t.Helper()
+
+	built, err := builtins.ExecFactoryWithHostEnv(nil, nil, trust)(cfg)
 	if err != nil {
 		t.Fatalf("build exec: %v", err)
 	}
@@ -153,7 +165,7 @@ func trustedExec(t *testing.T, cfg map[string]any, git source.Git, specs ...sour
 }
 
 // loadedTask loads the workflow at path the way a run does and returns the
-// task for its unlistedAction, carrying the definition Load recorded.
+// task for its deployAction, carrying the definition Load recorded.
 func loadedTask(t *testing.T, path string) *runner.Task {
 	t.Helper()
 
@@ -162,11 +174,11 @@ func loadedTask(t *testing.T, path string) *runner.Task {
 		t.Fatalf("load %s: %v", path, err)
 	}
 
-	action := flow.Actions[unlistedAction]
+	action := flow.Actions[deployAction]
 
 	return &runner.Task{
 		RunID:      testRunID,
-		ActionName: unlistedAction,
+		ActionName: deployAction,
 		Definition: action.Definition,
 		Params:     action.Params,
 		Resolved:   true,
@@ -387,5 +399,220 @@ func TestExecAllowListStillAppliesWithTrust(t *testing.T) {
 
 	if err := trustedExec(t, execConfig(nil), isolatedGit(), spec).Validate(task); err != nil {
 		t.Fatalf("validate refused an allow-listed action: %v", err)
+	}
+}
+
+// listedDenial is how the gate's refusal starts for a listed action read from
+// somewhere allow_actions does not count.
+const listedDenial = "action " + deployAction + " is in exec allow_actions, but allow_actions admits only"
+
+// listingDeploy is an exec block whose allow list names the fixture action.
+func listingDeploy() map[string]any {
+	return execConfig(map[string]any{cfgAllow: []any{deployAction}})
+}
+
+// wantListedDenial asserts err is the permanent refusal of a listed action
+// read from a protected directory.
+func wantListedDenial(t *testing.T, err error) {
+	t.Helper()
+
+	wantDenied(t, err, runner.ClassPermanent)
+
+	if message := classifiedError(t, err).Message; !strings.HasPrefix(message, listedDenial) {
+		t.Fatalf("denial = %q, want it to start %q", message, listedDenial)
+	}
+}
+
+// TestExecAllowListAdmitsOnlyOperatorFiles covers a listed action by where it
+// was read from. Whoever writes a workflows directory or sends a definition
+// inline picks the action's name, so only a file outside every such directory
+// lets the name count, and a link in either direction does not move a file out.
+func TestExecAllowListAdmitsOnlyOperatorFiles(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	workflowsDir := filepath.Join(root, "workflows")
+	saved := writeTrustedFile(t, workflowsDir, "saved.toml", workflowBody)
+	operator := writeTrustedFile(t, root, "operator/sync.toml", workflowBody)
+
+	escape := filepath.Join(workflowsDir, "linked.toml")
+	if err := os.Symlink(operator, escape); err != nil {
+		t.Fatalf("symlink a file out of the workflows directory: %v", err)
+	}
+
+	pointsIn := filepath.Join(root, "operator", "points-in.toml")
+	if err := os.Symlink(saved, pointsIn); err != nil {
+		t.Fatalf("symlink a file into the workflows directory: %v", err)
+	}
+
+	realDir := filepath.Join(root, "real-workflows")
+	behindLink := writeTrustedFile(t, realDir, "saved.toml", workflowBody)
+
+	linkedDir := filepath.Join(root, "linked-workflows")
+	if err := os.Symlink(realDir, linkedDir); err != nil {
+		t.Fatalf("symlink the workflows directory: %v", err)
+	}
+
+	mcpDir := filepath.Join(root, "mcp-workflows")
+	listedByMCP := writeTrustedFile(t, mcpDir, "listed.toml", workflowBody)
+
+	inline := &runner.Task{RunID: testRunID, ActionName: deployAction, Params: map[string]any{cmdKey: "true"}, Resolved: true}
+	homeOnly := []string{workflowsDir}
+
+	cases := []struct {
+		task          *runner.Task
+		name          string
+		workflowsDirs []string
+		allowed       bool
+	}{
+		{name: "inline definition with no file", workflowsDirs: homeOnly, task: inline},
+		{name: "file in the workflows directory", workflowsDirs: homeOnly, task: loadedTask(t, saved)},
+		{name: "symlink in the workflows directory pointing out", workflowsDirs: homeOnly, task: loadedTask(t, escape)},
+		{name: "symlink outside pointing into the workflows directory", workflowsDirs: homeOnly, task: loadedTask(t, pointsIn)},
+		{name: "workflows directory reached through a symlink", workflowsDirs: []string{linkedDir}, task: loadedTask(t, behindLink)},
+		{name: "file in a second workflows directory", workflowsDirs: []string{workflowsDir, mcpDir}, task: loadedTask(t, listedByMCP)},
+		{name: "no workflows directory listed", task: loadedTask(t, operator)},
+		{name: "operator file outside the workflows directory", workflowsDirs: homeOnly, task: loadedTask(t, operator), allowed: true},
+		{
+			name: "workflows directory not created yet", workflowsDirs: []string{filepath.Join(root, "fresh-home", "workflows")},
+			task: loadedTask(t, operator), allowed: true,
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := gatedExec(t, listingDeploy(), builtins.ExecTrust{WorkflowsDirs: tt.workflowsDirs}).Validate(tt.task)
+
+			if tt.allowed {
+				if err != nil {
+					t.Fatalf("validate refused a listed action from an operator file: %v", err)
+				}
+
+				return
+			}
+
+			wantListedDenial(t, err)
+		})
+	}
+}
+
+// TestExecAllowListJudgesTheDirectoryNotItsSpelling covers paths that name the
+// workflows directory without matching its spelling and without a symlink: a
+// different letter case on a case-insensitive filesystem, and a second mount of
+// the same directory. Each is still inside, so a listed action there is denied.
+func TestExecAllowListJudgesTheDirectoryNotItsSpelling(t *testing.T) {
+	t.Parallel()
+
+	workflowsDir := filepath.Join(t.TempDir(), "workflows")
+	saved := writeTrustedFile(t, workflowsDir, "saved.toml", workflowBody)
+
+	cases := []struct {
+		alias func() string
+		name  string
+	}{
+		{name: "the directory in different letter case", alias: func() string {
+			return filepath.Join(filepath.Dir(workflowsDir), "WORKFLOWS", "saved.toml")
+		}},
+		{name: "a second mount of the same directory", alias: func() string {
+			resolved, err := filepath.EvalSymlinks(saved)
+			if err != nil {
+				return ""
+			}
+
+			return filepath.Join(dataVolumeRoot, resolved)
+		}},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			alias := tt.alias()
+			if !sameFileAs(saved, alias) {
+				t.Skipf("%s does not reach %s on this filesystem", alias, saved)
+			}
+
+			err := gatedExec(t, listingDeploy(), builtins.ExecTrust{WorkflowsDirs: []string{workflowsDir}}).Validate(loadedTask(t, alias))
+
+			wantListedDenial(t, err)
+		})
+	}
+}
+
+// dataVolumeRoot is where macOS mounts the data volume a second time. Every
+// path under /private and /Users also exists under it, with no symlink between
+// the two names, so it gives the test a second path to one directory.
+const dataVolumeRoot = "/System/Volumes/Data"
+
+// sameFileAs reports whether alias names the same file as path.
+func sameFileAs(path, alias string) bool {
+	want, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+
+	got, err := os.Stat(alias)
+
+	return err == nil && os.SameFile(want, got)
+}
+
+// TestExecAllowListDeniesAFileItCannotRead covers an operator file the gate can
+// no longer read after the workflow loaded: removed, or behind a directory it
+// may not search. The action stays denied, and the refusal says the gate could
+// not tell where the file is rather than that it sits in a workflows directory.
+func TestExecAllowListDeniesAFileItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		hide func(t *testing.T, path string)
+		name string
+	}{
+		{name: "removed since load", hide: func(t *testing.T, path string) {
+			t.Helper()
+
+			if err := os.Remove(path); err != nil {
+				t.Fatalf("remove the loaded file: %v", err)
+			}
+		}},
+		{name: "directory no longer searchable", hide: func(t *testing.T, path string) {
+			t.Helper()
+
+			if os.Geteuid() == 0 {
+				t.Skip("root searches any directory")
+			}
+
+			dir := filepath.Dir(path)
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatalf("lock the operator directory: %v", err)
+			}
+
+			t.Cleanup(func() {
+				if err := os.Chmod(dir, trustedDirMode); err != nil {
+					t.Errorf("unlock the operator directory: %v", err)
+				}
+			})
+		}},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			operator := writeTrustedFile(t, root, "operator/sync.toml", workflowBody)
+			task := loadedTask(t, operator)
+			tt.hide(t, operator)
+
+			err := gatedExec(t, listingDeploy(), builtins.ExecTrust{WorkflowsDirs: []string{filepath.Join(root, "workflows")}}).Validate(task)
+
+			wantDenied(t, err, runner.ClassPermanent)
+
+			message := classifiedError(t, err).Message
+			if !strings.Contains(message, "could not be read") || strings.HasPrefix(message, listedDenial) {
+				t.Fatalf("denial = %q, want it to say the file could not be read, not that it is inside", message)
+			}
+		})
 	}
 }

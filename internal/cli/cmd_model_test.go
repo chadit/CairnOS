@@ -2,9 +2,12 @@ package cli_test
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/localmodel"
 	"github.com/chadit/CairnOS/internal/nettest"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // cmdModelName is the top-level command under test.
@@ -216,6 +220,110 @@ func TestWriteConfigBlockKeepsAnEditedBlock(t *testing.T) {
 
 	if string(raw) != edited {
 		t.Errorf("config was rewritten:\n%s", raw)
+	}
+}
+
+// TestWriteConfigBlockReplacesTheFileWhole proves the block lands by replacing
+// config.toml rather than writing into it. A reader that opened the config
+// before setup, such as a serve starting up, keeps reading the complete old
+// file instead of catching the block half written.
+func TestWriteConfigBlockReplacesTheFileWhole(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == goosWindows {
+		t.Skip("Windows refuses to replace a file another handle holds open")
+	}
+
+	const original = "[engine]\nmax_concurrent_actions = 4\n"
+
+	home := t.TempDir()
+	seedConfig(t, home, original)
+
+	reader, err := os.Open(filepath.Join(home, cli.ConfigFileName))
+	if err != nil {
+		t.Fatalf("open config: %v", err)
+	}
+
+	defer func() { _ = reader.Close() }()
+
+	app := cli.New(&bytes.Buffer{}, &bytes.Buffer{})
+	if writeErr := app.WriteConfigBlock(home, "gemma-4-e4b", 8089); writeErr != nil {
+		t.Fatalf("writeConfigBlock: %v", writeErr)
+	}
+
+	held, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read through the held handle: %v", err)
+	}
+
+	if string(held) != original {
+		t.Errorf("a reader that opened the config first saw %q, want the old file whole", held)
+	}
+}
+
+// TestWriteConfigBlockKeepsASymlinkedConfig proves a config.toml that is a
+// link, such as one a dotfiles checkout provides, stays a link and its target
+// gains the block.
+func TestWriteConfigBlockKeepsASymlinkedConfig(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	target := filepath.Join(t.TempDir(), "dotfiles-config.toml")
+
+	if err := os.WriteFile(target, []byte("[engine]\nmax_concurrent_actions = 4\n"), 0o600); err != nil {
+		t.Fatalf("write link target: %v", err)
+	}
+
+	link := filepath.Join(home, cli.ConfigFileName)
+	symlinktest.Link(t, target, link)
+
+	app := cli.New(&bytes.Buffer{}, &bytes.Buffer{})
+	if err := app.WriteConfigBlock(home, "gemma-4-e4b", 8089); err != nil {
+		t.Fatalf("writeConfigBlock: %v", err)
+	}
+
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("lstat config: %v", err)
+	}
+
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("config.toml is no longer a link: mode %s", info.Mode())
+	}
+
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read link target: %v", err)
+	}
+
+	if !strings.Contains(string(raw), cli.LocalRunnerHeader) {
+		t.Errorf("the link target did not gain the block:\n%s", raw)
+	}
+}
+
+// TestWriteConfigBlockRefusesADanglingSymlinkedConfig proves a config.toml
+// that links to a file that does not exist is refused rather than replaced by
+// a plain file that hides where the operator meant the config to live.
+func TestWriteConfigBlockRefusesADanglingSymlinkedConfig(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	target := filepath.Join(t.TempDir(), "missing-config.toml")
+	link := filepath.Join(home, cli.ConfigFileName)
+	symlinktest.Link(t, target, link)
+
+	app := cli.New(&bytes.Buffer{}, &bytes.Buffer{})
+
+	if err := app.WriteConfigBlock(home, "gemma-4-e4b", 8089); !errors.Is(err, cli.ErrDanglingConfig) {
+		t.Fatalf("writeConfigBlock error = %v, want %v", err, cli.ErrDanglingConfig)
+	}
+
+	if info, lstatErr := os.Lstat(link); lstatErr != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("config.toml is no longer the link (lstat error %v)", lstatErr)
+	}
+
+	if _, statErr := os.Stat(target); statErr == nil {
+		t.Error("the link's target was created")
 	}
 }
 

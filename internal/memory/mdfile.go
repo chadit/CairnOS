@@ -14,6 +14,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"github.com/chadit/CairnOS/internal/commalist"
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // Markdown export layout. One file per entry, a fixed-key front matter block
@@ -302,13 +303,20 @@ func ImportDir(ctx context.Context, store EntryStore, dir string) (ImportSummary
 
 // parseImportDir is the first import pass: parse every .md file directly in dir
 // in filename order, non-recursively, returning the entries or the first parse
-// error. Nothing is written to the store here, so a bad file aborts before any
-// change lands.
+// error. Nothing is written to the store here, so a bad file, a link that
+// leaves dir, or a FIFO aborts before any change lands.
 func parseImportDir(dir string) ([]Entry, error) {
 	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read import directory %q: %w", dir, err)
 	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open import directory %q: %w", dir, err)
+	}
+
+	defer func() { _ = root.Close() }()
 
 	var parsed []Entry
 
@@ -319,9 +327,9 @@ func parseImportDir(dir string) ([]Entry, error) {
 
 		path := filepath.Join(dir, dirEntry.Name())
 
-		data, readErr := os.ReadFile(path) // #nosec G304 -- path is the operator's import dir joined with a directory entry name; reading local files is the command's purpose
+		data, readErr := rootfile.Read(root, dirEntry.Name())
 		if readErr != nil {
-			return nil, fmt.Errorf("read import file %q: %w", path, readErr)
+			return nil, fmt.Errorf("read import file: %w", readErr)
 		}
 
 		entry, parseErr := ParseMarkdown(data)

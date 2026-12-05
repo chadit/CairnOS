@@ -108,7 +108,7 @@ func startChatServer(t *testing.T, driver *scriptedChatDriver) *chatFixture {
 	db := openChatStore(t, dir)
 	transport := nettest.NewNetwork()
 	manager := api.NewManager(slog.New(slog.DiscardHandler))
-	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t, workflowsDir), engine.Stores{RunWriter: db, RunReader: db, ApprovalStore: db}))
 
 	tools := chat.BuildToolSet(nil)
 

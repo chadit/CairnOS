@@ -211,7 +211,7 @@ func startServerOver(t *testing.T, engineRuns func(store.RunWriter) store.RunWri
 		engineStores.RunWriter = engineRuns(db)
 	}
 
-	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t), engineStores))
+	manager.Bind(engine.New(new(testEngineConfig(manager)), testRegistry(t, workflowsDir), engineStores))
 
 	// The breaker set trips on a single failure so the reset test can open
 	// a breaker without arranging failing traffic through the engine.
@@ -237,7 +237,7 @@ func startServerOver(t *testing.T, engineRuns func(store.RunWriter) store.RunWri
 		Memory:       mem,
 		Vault:        vaultStore,
 		Rules:        rulesStore,
-		Registry:     testRegistry(t),
+		Registry:     testRegistry(t, workflowsDir),
 		Breakers:     breakers,
 		Manager:      manager,
 		Drain:        drain,
@@ -303,9 +303,10 @@ func testEngineConfig(manager *api.Manager) engine.Config {
 }
 
 // testRegistry builds a registry holding the mock runner, plus an exec runner
-// that may run only the stdin_file fixture's ask action, since stdin_file is
-// refused on any other runner.
-func testRegistry(t *testing.T) *runner.Registry {
+// that lists only the stdin_file fixture's ask action, since stdin_file is
+// refused on any other runner. Its gate knows workflowsDir the way serve's does,
+// so the exec cases see what an API caller would.
+func testRegistry(t *testing.T, workflowsDir string) *runner.Registry {
 	t.Helper()
 
 	registry := runner.NewRegistry()
@@ -314,8 +315,9 @@ func testRegistry(t *testing.T) *runner.Registry {
 		t.Fatalf("register mock: %v", err)
 	}
 
+	listed := builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{WorkflowsDirs: []string{workflowsDir}})
 	execRunner := func(map[string]any) (runner.Runner, error) {
-		return builtins.NewExec(map[string]any{"allow_actions": []any{"ask"}, "timeout": int64(30)})
+		return listed(map[string]any{"allow_actions": []any{"ask"}, "timeout": int64(30)})
 	}
 
 	if err := registry.Register(builtins.ExecName, execRunner); err != nil {

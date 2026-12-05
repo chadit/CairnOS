@@ -97,11 +97,22 @@ func (a *App) cmdScheduleAdd(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	scheds, _, code, proceed := openAt(ctx, a, storeCommand{label: "schedule add", dir: *dirFlag}, scheduleBackends())
+	scheds, cfg, code, proceed := openAt(ctx, a, storeCommand{label: "schedule add", dir: *dirFlag}, scheduleBackends())
 	if !proceed {
 		return code
 	}
 	defer a.closeStore(scheds)
+
+	gateWarning, gateErr := checkGatedExec(&cfg, *dirFlag, a.envLookup(), flow)
+	if gateErr != nil {
+		a.printErrf("schedule add: %v\n", gateErr)
+
+		return ExitUsage
+	}
+
+	if gateWarning != "" {
+		a.printErrf("schedule add: warning: %s\n", gateWarning)
+	}
 
 	id, err := scheds.Add(ctx, &scheduler.Schedule{
 		WorkflowPath: absPath,

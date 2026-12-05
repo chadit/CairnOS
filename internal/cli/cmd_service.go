@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/service"
 )
 
@@ -72,7 +71,7 @@ func (a *App) cmdServiceSetup(ctx context.Context, args []string) int {
 		return ExitFailure
 	}
 
-	opts, err := serviceOptions(*systemFlag, *dirFlag, a.envLookup())
+	opts, err := a.ServiceOptions(*systemFlag, *dirFlag)
 	if err != nil {
 		a.printErrf("%s: %v\n", prefix, err)
 
@@ -209,10 +208,12 @@ func (a *App) cmdServiceUninstall(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
-// serviceOptions resolves the home and binary the unit will reference. The
-// system-mode home defaults to the doc-11 layout instead of the invoking
-// root's own dotdir, which would tie a machine service to a human account.
-func serviceOptions(system bool, dirFlag string, lookup environ.Lookup) (service.Options, error) {
+// ServiceOptions resolves the home, binary and generated env file the unit
+// will reference. The system-mode home is the doc-11 layout rather than root's
+// own dotdir, which would tie a machine service to a human account. It is
+// exported so a test can check the env file without a supervisor, since
+// --dry-run prints neither the notices nor the unit.
+func (a *App) ServiceOptions(system bool, dirFlag string) (service.Options, error) {
 	home := dirFlag
 
 	if home == "" && system {
@@ -220,7 +221,7 @@ func serviceOptions(system bool, dirFlag string, lookup environ.Lookup) (service
 	}
 
 	if !system {
-		resolved, err := resolveDir(dirFlag, lookup)
+		resolved, err := resolveDir(dirFlag, a.envLookup())
 		if err != nil {
 			return service.Options{}, err
 		}
@@ -228,12 +229,17 @@ func serviceOptions(system bool, dirFlag string, lookup environ.Lookup) (service
 		home = resolved
 	}
 
+	secretsFile, err := a.pulledEnvFile(home, system)
+	if err != nil {
+		return service.Options{}, fmt.Errorf("resolve the secrets file: %w", err)
+	}
+
 	binary, err := executablePath()
 	if err != nil {
 		return service.Options{}, err
 	}
 
-	return service.Options{System: system, Home: home, Binary: binary}, nil
+	return service.Options{System: system, Home: home, Binary: binary, SecretsFile: secretsFile}, nil
 }
 
 // executablePath is the absolute, symlink-resolved path of this binary, so

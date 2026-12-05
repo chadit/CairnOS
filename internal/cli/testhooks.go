@@ -4,11 +4,15 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/chadit/CairnOS/internal/api"
 	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/reach"
+	"github.com/chadit/CairnOS/internal/redact"
 	"github.com/chadit/CairnOS/internal/scheduler"
+	"github.com/chadit/CairnOS/internal/store"
+	"github.com/chadit/CairnOS/internal/store/sqlite"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -24,6 +28,10 @@ const ConfigFileName = configFileName
 
 // LocalRunnerHeader is the TOML section header a model setup writes.
 const LocalRunnerHeader = localRunnerHeader
+
+// AutoUpdateAttemptName is the file under the home where serve's update loop
+// records the revision it is installing.
+const AutoUpdateAttemptName = autoUpdateAttemptName
 
 // FlagPort, FlagThreads, and FlagCtxSize are the model subcommand's numeric
 // flag names.
@@ -89,6 +97,10 @@ var ErrUpdateBusy = errUpdateBusy
 // another user's file, exported so a case names the sentinel.
 var ErrForeignOwner = errForeignOwner
 
+// ErrDanglingConfig is the refusal model setup gives a config.toml that links
+// to nothing, exported so a case names the sentinel.
+var ErrDanglingConfig = errDanglingConfig
+
 // UpdateSourceDir resolves the checkout `cairnos update` builds from, given a
 // --source override and the path of the running binary. A test passes a staged
 // layout where the real command passes its own executable.
@@ -100,6 +112,18 @@ func UpdateSourceDir(override, executable string) (string, error) {
 // uses a temporary one rather than the invoking user's ~/.local/bin.
 func UpdateLink(binary, linkDir string) error {
 	return ensureLink(binary, linkDir)
+}
+
+// ReauthResumeProbeFor builds the re-auth resume probe over home rather than
+// the user's own, so a test stages the credential files it reads.
+func ReauthResumeProbeFor(home string, logger *slog.Logger) func(string, time.Time) bool {
+	return newReauthResumeProbe(home, logger)
+}
+
+// DefaultUpdateSteps returns the real steps the command runs for a staged
+// invocation, so a test can drive one of them, such as the pull, on its own.
+func (a *App) DefaultUpdateSteps(run *UpdateRun) UpdateSteps {
+	return a.defaultSteps(run.options())
 }
 
 // RunUpdateSteps drives the update's step sequence against substitutes, which
@@ -201,4 +225,23 @@ func UpdateInstallBinary(target, staged string) error {
 // the runner registry is present, so a case can pin which runners chat reuses.
 func ServeChatReadTools(registry *runner.Registry) map[string]runner.Runner {
 	return chatReadTools(&chatDeps{registry: registry}, nil)
+}
+
+// RedactingStores are the run store roles that write run history, as the run,
+// serve, and MCP commands hold them once their secret source is built.
+type RedactingStores struct {
+	Writer    store.RunWriter
+	Steps     store.AgentStepStore
+	Chat      store.ChatStore
+	Approvals store.ApprovalStore
+}
+
+// RedactStores wraps db's history writers against known the way those commands
+// do, so a case can write an agent step or a chat message directly instead of
+// scripting a model server to produce one.
+func RedactStores(db *sqlite.Store, known *redact.Known) RedactingStores {
+	stores := &runStores{writer: db, steps: db, chat: db, approvals: db}
+	stores.redactWith(known)
+
+	return RedactingStores{Writer: stores.writer, Steps: stores.steps, Chat: stores.chat, Approvals: stores.approvals}
 }

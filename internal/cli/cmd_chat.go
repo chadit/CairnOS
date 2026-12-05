@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/chadit/CairnOS/internal/api"
 	cairnosv1 "github.com/chadit/CairnOS/internal/api/gen/cairnos/v1"
 )
 
@@ -187,9 +188,7 @@ func (a *App) runChatSearch(ctx context.Context, client chatSessions, opts *chat
 	resp, err := client.SearchMessages(ctx, &cairnosv1.SearchMessagesRequest{
 		Text:      opts.search,
 		SessionId: opts.session,
-		// #nosec G115 -- an operator-typed result cap; a wrapped value only
-		// changes the cap, and the server treats non-positive as no cap.
-		Limit: int32(opts.limit),
+		Limit:     api.SaturateInt32(opts.limit),
 	})
 	if err != nil {
 		a.printErrf("chat: search: %v\n", err)

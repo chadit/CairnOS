@@ -1382,10 +1382,15 @@ func newTestEngine(t *testing.T, cfg *engine.Config, funcs map[string]builtins.F
 }
 
 // execFactory builds the exec runner with action as its one allowed action and
-// a generous timeout, whatever config the registry hands it.
-func execFactory(action string) runner.Factory {
+// a generous timeout, whatever config the registry hands it. Its gate protects
+// a fresh workflows directory, as every real entry point's does.
+func execFactory(t *testing.T, action string) runner.Factory {
+	t.Helper()
+
+	gated := builtins.ExecFactoryWithHostEnv(nil, nil, builtins.ExecTrust{WorkflowsDirs: []string{t.TempDir()}})
+
 	return func(map[string]any) (runner.Runner, error) {
-		return builtins.NewExec(map[string]any{"allow_actions": []any{action}, "timeout": int64(30)})
+		return gated(map[string]any{"allow_actions": []any{action}, "timeout": int64(30)})
 	}
 }
 

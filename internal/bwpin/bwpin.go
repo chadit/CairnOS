@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/bwinstall"
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // Where the tool reads and writes by default. Both URL bases are flags, which
@@ -279,15 +280,17 @@ func pending(ctx context.Context, cfg *Config) (string, candidate, bool, error) 
 }
 
 // CurrentVersion reads the pin the generated file carries today. A file that is
-// not there yet is not a failure: the Run that follows writes it.
+// not there yet is not a failure: the Run that follows writes it. A link that
+// leads out of the file's directory is refused rather than read, because
+// writeAtomic replaces such a link instead of writing through it.
 func CurrentVersion(path string) (string, error) {
-	body, err := os.ReadFile(path) // #nosec G304 -- the operator names the file to rewrite
+	body, err := rootfile.ReadIn(filepath.Dir(path), filepath.Base(path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", path, err)
+		return "", fmt.Errorf("read the pin file: %w", err)
 	}
 
 	match := regexp.MustCompile(`bwVersion\s*=\s*"([^"]+)"`).FindSubmatch(body)

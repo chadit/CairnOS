@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/cli"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // Command names and flags the vault and rules CLI tests reference, named so
@@ -117,11 +118,105 @@ func TestRulesImportNamesTheFailingStep(t *testing.T) {
 	}
 }
 
+// TestRulesImportRefusesALineWithNoPair covers a rules file whose second line
+// has no = sign. Skipping that line would drop a rule without a word, so the
+// import fails and stores nothing from the file, not even its valid line.
+func TestRulesImportRefusesALineWithNoPair(t *testing.T) {
+	t.Parallel()
+
+	dir := initDir(t)
+
+	// A rule set before the import keeps rules get answering for go, so the
+	// check below can show what the import left out.
+	if code, _, stderr := runCLI(t, rulesCmd, "set", langGo, "max_line", "120", flagDirArg, dir); code != cli.ExitOK {
+		t.Fatalf("rules set exited %d: %s", code, stderr)
+	}
+
+	srcDir := filepath.Join(t.TempDir(), "rules")
+	if err := os.MkdirAll(srcDir, 0o750); err != nil {
+		t.Fatalf("create rules src dir: %v", err)
+	}
+
+	writeRuleFile(t, srcDir, "go.toml", "formatting = \"gofmt\"\nerrors \"wrap\"\n")
+
+	code, _, stderr := runCLI(t, rulesCmd, "import", srcDir, flagDirArg, dir)
+	if code != cli.ExitFailure {
+		t.Fatalf("rules import of a line with no = exited %d, want %d: %s", code, cli.ExitFailure, stderr)
+	}
+
+	// The message tells the operator which file to fix, and names it once.
+	if count := strings.Count(stderr, "go.toml"); count != 1 {
+		t.Fatalf("rules import stderr = %q, want go.toml named once, not %d times", stderr, count)
+	}
+
+	code, stdout, stderr := runCLI(t, rulesCmd, "get", langGo, flagDirArg, dir)
+	if code != cli.ExitOK {
+		t.Fatalf("rules get after the failed import exited %d: %s", code, stderr)
+	}
+
+	if !strings.Contains(stdout, "max_line") || strings.Contains(stdout, "gofmt") {
+		t.Fatalf("rules get after the failed import = %q, want max_line and no rule from the refused file", stdout)
+	}
+}
+
 // writeRuleFile drops a static rules file into srcDir.
 func writeRuleFile(t *testing.T, srcDir, name, content string) {
 	t.Helper()
 
 	if err := os.WriteFile(filepath.Join(srcDir, name), []byte(content), 0o600); err != nil {
 		t.Fatalf("write rules file %s: %v", name, err)
+	}
+}
+
+// TestRulesImportLinks covers a .toml entry in the import dir that is a link.
+// The import reads confined to that dir: a relative link to a sibling there is
+// imported, and a link out of it fails the import and stores nothing the link
+// points at.
+func TestRulesImportLinks(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name   string
+		inside bool
+	}{
+		{name: "relative link to a sibling in the import dir", inside: true},
+		{name: "link out of the import dir"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := initDir(t)
+
+			srcDir := filepath.Join(t.TempDir(), "rules")
+			if err := os.MkdirAll(srcDir, 0o750); err != nil {
+				t.Fatalf("create rules src dir: %v", err)
+			}
+
+			target := "linked.txt"
+			writeRuleFile(t, srcDir, target, "formatting = \"linked\"\n")
+
+			if !testCase.inside {
+				outside := t.TempDir()
+				writeRuleFile(t, outside, target, "formatting = \"linked\"\n")
+				target = filepath.Join(outside, target)
+			}
+
+			symlinktest.Link(t, target, filepath.Join(srcDir, "go.toml"))
+
+			wantCode := cli.ExitFailure
+			if testCase.inside {
+				wantCode = cli.ExitOK
+			}
+
+			code, _, stderr := runCLI(t, rulesCmd, "import", srcDir, flagDirArg, dir)
+			if code != wantCode {
+				t.Fatalf("rules import of a linked file exited %d, want %d: %s", code, wantCode, stderr)
+			}
+
+			_, stdout, _ := runCLI(t, rulesCmd, "get", langGo, flagDirArg, dir)
+			if imported := strings.Contains(stdout, "linked"); imported != testCase.inside {
+				t.Fatalf("rules get after the import = %q, want the linked rule imported: %t", stdout, testCase.inside)
+			}
+		})
 	}
 }

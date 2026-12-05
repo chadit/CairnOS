@@ -130,3 +130,73 @@ func TestOpenReAddsParentRunIDColumn(t *testing.T) {
 		t.Errorf("child parent_run_id = %q, want run-parent", got.ParentRunID)
 	}
 }
+
+// The workflow the inputs_redacted upgrade case stores its runs under.
+const (
+	redactUpgradeWorkflow = "redact_upgrade"
+	redactUpgradeHash     = "hash-redact-upgrade"
+)
+
+// TestOpenReAddsInputsRedactedColumn proves the guarded ALTER upgrades a
+// Postgres database whose runs table predates inputs_redacted: dropping the
+// column, writing a row without it, and reopening re-adds it with the old row
+// read back as not redacted, and a run with InputsRedacted set round-trips.
+func TestOpenReAddsInputsRedactedColumn(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	schema := "cairnos_redacted_test_" + strings.ToLower(ulid.Make().String())
+
+	db, err := postgres.OpenSchema(ctx, integration.DSN(t), schema)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		dropCtx := context.WithoutCancel(ctx)
+
+		if dropErr := postgres.DropSchema(dropCtx, db, schema); dropErr != nil {
+			t.Errorf("drop test schema: %v", dropErr)
+		}
+
+		if closeErr := db.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+
+	if _, execErr := db.Pool().Exec(ctx, "ALTER TABLE runs DROP COLUMN inputs_redacted"); execErr != nil {
+		t.Fatalf("drop inputs_redacted: %v", execErr)
+	}
+
+	if _, execErr := db.Pool().Exec(ctx,
+		`INSERT INTO runs (id, workflow_name, workflow_hash, workspace_id, status, inputs_json, trigger, created_at)
+		 VALUES ('run-old', $1, $2, 'default', 'held', '{}', 'cli', now())`, redactUpgradeWorkflow, redactUpgradeHash); execErr != nil {
+		t.Fatalf("seed pre-upgrade run: %v", execErr)
+	}
+
+	reopened, err := postgres.OpenSchema(ctx, integration.DSN(t), schema)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Errorf("close reopened store: %v", closeErr)
+		}
+	})
+
+	old, err := reopened.GetRun(ctx, "run-old")
+	if err != nil || old.InputsRedacted {
+		t.Fatalf("pre-upgrade run = %+v (%v), want it read back as not redacted", old, err)
+	}
+
+	redacted := &store.Run{ID: "run-redacted", WorkflowName: redactUpgradeWorkflow, WorkflowHash: redactUpgradeHash, Status: store.RunHeld, Trigger: "cli", InputsRedacted: true, CreatedAt: time.Now()}
+	if createRunErr := reopened.CreateRun(ctx, redacted); createRunErr != nil {
+		t.Fatalf("create redacted run after reopen: %v", createRunErr)
+	}
+
+	got, err := reopened.GetRun(ctx, redacted.ID)
+	if err != nil || !got.InputsRedacted {
+		t.Fatalf("redacted run after reopen = %+v (%v), want inputs_redacted set", got, err)
+	}
+}

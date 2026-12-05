@@ -18,7 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chadit/CairnOS/internal/atomicfile"
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // The GitHub REST endpoints the release lookup reads and the headers that pick
@@ -396,7 +398,7 @@ func (c *releaseClient) stageAsset(ctx context.Context, build *releaseBuild, dir
 
 	path := filepath.Join(dir, build.assetName)
 
-	got, err := c.downloadTo(ctx, build.assetURL, path)
+	got, err := c.downloadTo(ctx, build.assetURL, dir, build.assetName)
 	if err != nil {
 		return "", err
 	}
@@ -439,9 +441,12 @@ func checksumLine(line, name string) (string, bool) {
 	return strings.ToLower(fields[0]), true
 }
 
-// downloadTo streams one asset to path and answers with its sha256, hashed on
-// the way through so the body is never read twice or held in memory.
-func (c *releaseClient) downloadTo(ctx context.Context, url, path string) (string, error) {
+// downloadTo streams one asset to name in dir and answers with its sha256,
+// hashed on the way through so the body is never read twice or held in memory.
+// The file is created through dir's root, never through a link planted there.
+func (c *releaseClient) downloadTo(ctx context.Context, url, dir, name string) (string, error) {
+	path := filepath.Join(dir, name)
+
 	response, err := c.do(ctx, url)
 	if err != nil {
 		return "", err
@@ -453,9 +458,14 @@ func (c *releaseClient) downloadTo(ctx context.Context, url, path string) (strin
 		return "", fmt.Errorf("%w: %s answered %d", errReleaseAPI, url, response.StatusCode)
 	}
 
-	// #nosec G304 -- path joins a directory this command made with the asset
-	// name it computed from GOOS and GOARCH, never a name the API returned.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, stagedAssetPerm)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", dir, err)
+	}
+
+	defer func() { _ = root.Close() }()
+
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, stagedAssetPerm)
 	if err != nil {
 		return "", fmt.Errorf("create %s: %w", path, err)
 	}
@@ -504,7 +514,7 @@ func installBinary(target, staged string) error {
 	}
 
 	if err := replaceRunning(target, next); err != nil {
-		return errors.Join(err, removeLeftover(next))
+		return errors.Join(err, atomicfile.RemoveLeftover(next))
 	}
 
 	return nil
@@ -520,23 +530,13 @@ func replaceRunning(target, next string) error {
 	}
 
 	old := target + installOldSuffix
-	sweepErr := removeLeftover(old)
+	sweepErr := atomicfile.RemoveLeftover(old)
 
 	if err := os.Rename(target, old); err != nil {
 		return fmt.Errorf("move %s aside: %w", target, errors.Join(err, sweepErr))
 	}
 
 	return renameOver(next, target)
-}
-
-// removeLeftover deletes a file an earlier or failed install may have left,
-// where a file already gone is the usual case rather than a failure.
-func removeLeftover(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove leftover %s: %w", path, err)
-	}
-
-	return nil
 }
 
 // renameOver puts source at dest, replacing whatever was there.
@@ -550,19 +550,26 @@ func renameOver(source, dest string) error {
 
 // copyFile writes sourcePath to destPath with the given mode, refusing to
 // reuse a file already sitting there so a leftover from a failed install is
-// never shipped.
+// never shipped. The source is read only as the regular file that was staged,
+// and the copy is created through its directory's root.
 func copyFile(sourcePath, destPath string, mode fs.FileMode) error {
-	source, err := os.Open(sourcePath) // #nosec G304 -- the file this command staged and verified
+	source, err := rootfile.OpenIn(filepath.Dir(sourcePath), filepath.Base(sourcePath))
 	if err != nil {
-		return fmt.Errorf("open %s: %w", sourcePath, err)
+		return fmt.Errorf("open the staged binary: %w", err)
 	}
 
 	defer func() { _ = source.Close() }()
 
-	staleErr := removeLeftover(destPath)
+	staleErr := atomicfile.RemoveLeftover(destPath)
 
-	// #nosec G304 -- destPath is the running binary's own path with a fixed suffix
-	dest, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	destDir, err := os.OpenRoot(filepath.Dir(destPath))
+	if err != nil {
+		return fmt.Errorf("open %s: %w", filepath.Dir(destPath), errors.Join(err, staleErr))
+	}
+
+	defer func() { _ = destDir.Close() }()
+
+	dest, err := destDir.OpenFile(filepath.Base(destPath), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", destPath, errors.Join(err, staleErr))
 	}

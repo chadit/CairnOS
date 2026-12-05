@@ -7,9 +7,10 @@ package reliability
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"math/rand/v2"
+	"math/big"
 	"time"
 
 	"github.com/chadit/CairnOS/pkg/runner"
@@ -140,8 +141,14 @@ func jittered(ceiling time.Duration) time.Duration {
 		return 0
 	}
 
-	// #nosec G404 -- jitter randomness is not security-sensitive
-	return time.Duration(rand.Int64N(int64(ceiling) + 1))
+	draw, err := rand.Int(rand.Reader, big.NewInt(int64(ceiling)+1))
+	if err != nil {
+		// crypto/rand.Reader has not failed since Go 1.24, so this branch is for
+		// the type system; the full ceiling is the conservative delay.
+		return ceiling
+	}
+
+	return time.Duration(draw.Int64())
 }
 
 // wait blocks for delay, returning early with a wrapped ctx error when the

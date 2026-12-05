@@ -1,6 +1,7 @@
 package builtins_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -106,6 +107,38 @@ func TestOpenAIEmbedderReadFailureSaysEmbeddings(t *testing.T) {
 	// The wording names which body failed, which errors.Is cannot answer.
 	if message := classified.Message; !strings.HasPrefix(message, "read embeddings response: ") {
 		t.Fatalf("message = %q, want it to start with %q", message, "read embeddings response: ")
+	}
+}
+
+// TestOpenAIEmbedderStoppedReadSaysEmbeddings covers the same body read when
+// the caller's cancel or deadline ends it. It is a caller stop, and its message
+// names the embeddings response the way the failed read does, so one read keeps
+// one name on both paths.
+func TestOpenAIEmbedderStoppedReadSaysEmbeddings(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range stopCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			arrived := make(chan struct{}, oneShotBufferSize)
+			client, url := stallBodyClient(t, arrived)
+			embedder := builtins.NewOpenAIEmbedder("", url, client, keyEnv(builtins.OpenAIKeyEnv, testAPIKey))
+
+			err := stopStalledCall(t, tt.cause, arrived, func(ctx context.Context) error {
+				_, embedErr := embedder.Embed(ctx, echoInput)
+
+				return embedErr
+			})
+
+			requireCallerStop(t, err, tt.cause)
+
+			// The wording names which body was being read, which errors.Is
+			// cannot answer.
+			if text := err.Error(); !strings.HasPrefix(text, "read embeddings response: ") {
+				t.Fatalf("error = %q, want it to start with %q", text, "read embeddings response: ")
+			}
+		})
 	}
 }
 

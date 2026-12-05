@@ -578,7 +578,7 @@ func stagePin(t *testing.T, body string) string {
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 
-	body, err := os.ReadFile(path) // #nosec G304 -- the path is built by the test
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}

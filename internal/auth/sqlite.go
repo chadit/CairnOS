@@ -38,9 +38,10 @@ CREATE TABLE IF NOT EXISTS auth_denylist (
 CREATE INDEX IF NOT EXISTS idx_auth_denylist_expires ON auth_denylist(expires_at);
 
 CREATE TABLE IF NOT EXISTS auth_issued (
-    jti        TEXT PRIMARY KEY,
-    sub        TEXT NOT NULL DEFAULT '',
-    expires_at TIMESTAMP NOT NULL
+    jti          TEXT PRIMARY KEY,
+    sub          TEXT NOT NULL DEFAULT '',
+    workspace_id TEXT NOT NULL DEFAULT 'default',
+    expires_at   TIMESTAMP NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_auth_issued_expires ON auth_issued(expires_at);
@@ -97,7 +98,53 @@ func OpenSQLite(path string) (*SQLite, error) {
 		return nil, fmt.Errorf("create auth schema: %w", errors.Join(execErr, db.Close()))
 	}
 
+	if migrateErr := addIssuedWorkspaceColumn(setupCtx, db); migrateErr != nil {
+		return nil, errors.Join(migrateErr, db.Close())
+	}
+
 	return &SQLite{db: db}, nil
+}
+
+// addIssuedWorkspaceColumn adds auth_issued.workspace_id to a database created
+// before revocation was workspace-scoped. sqlite has no ADD COLUMN IF NOT
+// EXISTS, so it probes first, which keeps reopening an upgraded file a no-op.
+// Old rows read as the default workspace until they expire.
+func addIssuedWorkspaceColumn(ctx context.Context, db *sql.DB) error {
+	present, err := issuedHasWorkspaceColumn(ctx, db)
+	if err != nil {
+		return err
+	}
+
+	if present {
+		return nil
+	}
+
+	_, alterErr := db.ExecContext(ctx, "ALTER TABLE auth_issued ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'")
+	if alterErr == nil {
+		return nil
+	}
+
+	// Another process opening the same old file can add the column between the
+	// probe and the ALTER, which then fails as a duplicate. Its column is the
+	// one this process wanted, so a second probe settles it.
+	if present, err = issuedHasWorkspaceColumn(ctx, db); err == nil && present {
+		return nil
+	}
+
+	return fmt.Errorf("add auth_issued.workspace_id: %w", alterErr)
+}
+
+// issuedHasWorkspaceColumn reports whether auth_issued carries workspace_id.
+func issuedHasWorkspaceColumn(ctx context.Context, db *sql.DB) (bool, error) {
+	var count int
+
+	err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM pragma_table_info('auth_issued') WHERE name = 'workspace_id'").Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("probe auth_issued columns: %w", err)
+	}
+
+	return count > 0, nil
 }
 
 // Close releases the underlying database.
@@ -193,38 +240,44 @@ func (s *SQLite) SetKeyEnabled(ctx context.Context, id string, enabled bool) err
 	return nil
 }
 
-// RecordIssued persists one minted token's jti, sub, and exp so RevokeToken
-// can deny it until its real exp and RevokeKey can bound its window. The jti
-// is unique, so an unexpected re-mint of the same id just refreshes the row.
-func (s *SQLite) RecordIssued(ctx context.Context, jti, sub string, exp time.Time) error {
+// RecordIssued persists one minted token so RevokeToken can deny it until its
+// real exp from inside its workspace, and RevokeKey can bound its window. The
+// jti is unique, so an unexpected re-mint of the same id just refreshes the row.
+func (s *SQLite) RecordIssued(ctx context.Context, token IssuedToken) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO auth_issued (jti, sub, expires_at)
-		 VALUES (?, ?, ?)
-		 ON CONFLICT (jti) DO UPDATE SET sub = excluded.sub, expires_at = excluded.expires_at`,
-		jti, sub, authStoredTime(exp))
+		`INSERT INTO auth_issued (jti, sub, workspace_id, expires_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT (jti) DO UPDATE SET sub = excluded.sub,
+		     workspace_id = excluded.workspace_id, expires_at = excluded.expires_at`,
+		token.JTI, token.Subject, token.Workspace, authStoredTime(token.Expires))
 	if err != nil {
-		return fmt.Errorf("record issued token %s: %w", jti, err)
+		return fmt.Errorf("record issued token %s: %w", token.JTI, err)
 	}
 
 	return nil
 }
 
-// IssuedExp returns the recorded exp for one token id, reporting false when
-// no row exists.
-func (s *SQLite) IssuedExp(ctx context.Context, jti string) (time.Time, bool, error) {
+// Issued returns the recorded row for one token id, reporting false when no
+// row exists.
+func (s *SQLite) Issued(ctx context.Context, jti string) (IssuedToken, bool, error) {
+	token := IssuedToken{JTI: jti}
+
 	var exp sql.NullTime
 
 	err := s.db.QueryRowContext(ctx,
-		"SELECT expires_at FROM auth_issued WHERE jti = ?", jti).Scan(&exp)
+		"SELECT sub, workspace_id, expires_at FROM auth_issued WHERE jti = ?", jti).
+		Scan(&token.Subject, &token.Workspace, &exp)
 	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, false, nil
+		return IssuedToken{}, false, nil
 	}
 
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("issued exp for %s: %w", jti, err)
+		return IssuedToken{}, false, fmt.Errorf("issued token %s: %w", jti, err)
 	}
 
-	return exp.Time.UTC(), exp.Valid, nil
+	token.Expires = exp.Time.UTC()
+
+	return token, exp.Valid, nil
 }
 
 // MaxIssuedExp returns the latest exp across one subject's recorded tokens,

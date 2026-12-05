@@ -27,7 +27,7 @@ func protoChatSession(session *store.ChatSession) *cairnosv1.ChatSession {
 // protoChatMessage maps a persisted message onto the wire shape.
 func protoChatMessage(message *store.ChatMessage) *cairnosv1.ChatMessage {
 	return &cairnosv1.ChatMessage{
-		Seq:       int32(message.Seq), // #nosec G115 -- sequence counts stay far below int32
+		Seq:       SaturateInt32(message.Seq),
 		Role:      message.Role,
 		Content:   message.Content,
 		CreatedAt: protoTime(message.CreatedAt),

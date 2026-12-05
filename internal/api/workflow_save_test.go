@@ -1,10 +1,14 @@
 package api_test
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -17,6 +21,13 @@ import (
 
 // Canonical code the save and inline-run name guard answers with.
 const wireNameMismatch = "api.workflow_name_mismatch"
+
+// wireWorkflowSymlink is the code a save through a symlink is refused with.
+const wireWorkflowSymlink = "api.workflow_symlink"
+
+// wireWorkflowsDirNotWritable is the code a save into a read-only workflows
+// directory is refused with.
+const wireWorkflowsDirNotWritable = "api.workflows_dir_not_writable"
 
 // savedName is the workflow the create-path tests write; it is not seeded by
 // the fixture, so a successful save is the only way a file carries it.
@@ -474,8 +485,10 @@ func TestWorkflowAPIResolvesStdinFileInWorkflowsDir(t *testing.T) {
 	}
 }
 
-// An inline run resolves stdin_file in the workflows directory as well, and the
-// run record's hash covers the prompt text, the identity a replay checks.
+// An inline run resolves stdin_file in the workflows directory as well. Once the
+// prompt exists the definition gets past the include check and meets the exec
+// gate, which refuses it: an inline definition has no file for allow_actions to
+// count, and stdin_file works only on exec, so no inline run uses it.
 func TestInlineRunResolvesStdinFileInWorkflowsDir(t *testing.T) {
 	t.Parallel()
 
@@ -502,22 +515,246 @@ func TestInlineRunResolvesStdinFileInWorkflowsDir(t *testing.T) {
 		t.Fatalf("open inline RunWorkflow stream with the prompt: %v", err)
 	}
 
-	events := collectEvents(t, stream)
-	if len(events) == 0 || events[0].GetType() != cairnosv1.RunEventType_RUN_EVENT_TYPE_RUN_STARTED {
-		t.Fatalf("events = %v, want the run to start once the prompt exists", events)
+	_, err = stream.Recv()
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), execGateRefusal) {
+		t.Fatalf("first recv with the prompt = %v, want InvalidArgument naming the exec gate", err)
 	}
 
-	run, err := fix.db.GetRun(t.Context(), events[0].GetRunId())
+	if slices.Contains(detailErrorCodes(t, err), workflow.CodeBadInclude) {
+		t.Fatalf("first recv with the prompt = %v, want the prompt resolved", err)
+	}
+}
+
+// execGateRefusal is the part of the exec gate's refusal that names why a
+// listed action did not count.
+const execGateRefusal = "is in exec allow_actions, but allow_actions admits only a workflow read from a file outside"
+
+// shellName names the workflow that would touch a marker through the exec
+// runner if the gate let it.
+const shellName = "shell"
+
+// shellTOML runs /bin/sh under ask, the action the fixture's exec runner lists.
+// The %s slot takes the marker path the command would create.
+const shellTOML = `
+[workflow]
+name = "shell"
+
+[action.ask]
+runner = "exec"
+params = { command = "/bin/sh", args = ["-c", 'touch "$1"', "sh", '%s'] }
+`
+
+// TestAPIDefinitionCannotReachExecThroughAllowActions covers both ways an API
+// caller writes a definition: sent inline, and saved then run by name. Each
+// names an allow-listed action, and each is refused before any event, with the
+// command never run.
+func TestAPIDefinitionCannotReachExecThroughAllowActions(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		saved bool
+	}{
+		{name: "inline definition"},
+		{name: "saved then run by name", saved: true},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fix := startServer(t)
+			marker := filepath.Join(t.TempDir(), "ran")
+			definition := fmt.Appendf(nil, shellTOML, marker)
+			request := &cairnosv1.RunWorkflowRequest{WorkflowName: shellName, Toml: definition}
+
+			if tt.saved {
+				if _, err := fix.workflow.SaveWorkflow(t.Context(), &cairnosv1.SaveWorkflowRequest{WorkflowName: shellName, Toml: definition}); err != nil {
+					t.Fatalf("SaveWorkflow: %v", err)
+				}
+
+				request.Toml = nil
+			}
+
+			stream, err := fix.workflow.RunWorkflow(t.Context(), request)
+			if err != nil {
+				t.Fatalf("open RunWorkflow stream: %v", err)
+			}
+
+			_, err = stream.Recv()
+			if status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), execGateRefusal) {
+				t.Fatalf("first recv = %v, want InvalidArgument naming the exec gate", err)
+			}
+
+			if _, statErr := os.Stat(marker); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Fatalf("stat marker = %v, want it absent because the command never ran", statErr)
+			}
+		})
+	}
+}
+
+// otherTOML is a workflow file outside the workflows directory that a link
+// inside it points at, standing in for an operator's file.
+const otherTOML = `
+[workflow]
+name = "linked"
+
+[action.only]
+runner = "mock"
+params = { output = "operator output" }
+`
+
+// linkedName names the workflow a link in the workflows directory reaches.
+const linkedName = "linked"
+
+// linkedUpdateTOML is what a caller tries to save over the linked workflow.
+const linkedUpdateTOML = `
+[workflow]
+name = "linked"
+
+[action.only]
+runner = "mock"
+params = { output = "caller output" }
+`
+
+// TestSaveWorkflowRefusesASymlinkTarget covers a save whose target in the
+// workflows directory is a symlink: one the resolver finds by the workflow name
+// in the file it points at, and one it skips because that file is no workflow,
+// so the save would create it. Both are refused and the linked file keeps its
+// bytes.
+func TestSaveWorkflowRefusesASymlinkTarget(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{name: "link to a workflow with that name", target: linkedName, body: otherTOML},
+		{name: "link to a file that is no workflow", target: "notes", body: "not a workflow\n"},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fix := startServer(t)
+			outside := filepath.Join(t.TempDir(), "outside.toml")
+
+			if err := os.WriteFile(outside, []byte(tt.body), 0o600); err != nil {
+				t.Fatalf("write the linked file: %v", err)
+			}
+
+			if err := os.Symlink(outside, filepath.Join(fix.workflowsDir, tt.target+".toml")); err != nil {
+				t.Fatalf("symlink into the workflows directory: %v", err)
+			}
+
+			update := strings.Replace(linkedUpdateTOML, `name = "linked"`, `name = "`+tt.target+`"`, 1)
+
+			_, err := fix.workflow.SaveWorkflow(t.Context(), &cairnosv1.SaveWorkflowRequest{WorkflowName: tt.target, Toml: []byte(update)})
+			if status.Code(err) != codes.FailedPrecondition || canonicalCode(t, err) != wireWorkflowSymlink {
+				t.Fatalf("SaveWorkflow = %v, want FailedPrecondition carrying %s", err, wireWorkflowSymlink)
+			}
+
+			if got, readErr := os.ReadFile(outside); readErr != nil || string(got) != tt.body {
+				t.Fatalf("linked file = %q, %v; want its own bytes kept", got, readErr)
+			}
+		})
+	}
+}
+
+// TestSaveWorkflowReplacesAHardLink covers a workflows-directory entry that is
+// a hard link to a file outside it. The save replaces the entry, so the outside
+// file keeps its bytes while the saved workflow carries the new ones.
+func TestSaveWorkflowReplacesAHardLink(t *testing.T) {
+	t.Parallel()
+
+	fix := startServer(t)
+	outside := filepath.Join(t.TempDir(), "outside.toml")
+
+	if err := os.WriteFile(outside, []byte(otherTOML), 0o600); err != nil {
+		t.Fatalf("write the linked file: %v", err)
+	}
+
+	saved := filepath.Join(fix.workflowsDir, "linked.toml")
+	if err := os.Link(outside, saved); err != nil {
+		t.Fatalf("hard-link into the workflows directory: %v", err)
+	}
+
+	if _, err := fix.workflow.SaveWorkflow(t.Context(), &cairnosv1.SaveWorkflowRequest{WorkflowName: linkedName, Toml: []byte(linkedUpdateTOML)}); err != nil {
+		t.Fatalf("SaveWorkflow: %v", err)
+	}
+
+	if got, err := os.ReadFile(outside); err != nil || string(got) != otherTOML {
+		t.Fatalf("outside file = %q, %v; want its own bytes kept", got, err)
+	}
+
+	if got, err := os.ReadFile(saved); err != nil || string(got) != linkedUpdateTOML {
+		t.Fatalf("saved workflow = %q, %v; want the caller's bytes", got, err)
+	}
+}
+
+// TestSaveWorkflowKeepsTheModeOfTheFileItReplaces pins the mode an overwrite
+// leaves, which an in-place write kept and a replace has to restore.
+func TestSaveWorkflowKeepsTheModeOfTheFileItReplaces(t *testing.T) {
+	t.Parallel()
+
+	const groupReadable = 0o640
+
+	fix := startServer(t)
+	path := filepath.Join(fix.workflowsDir, "hello.toml")
+
+	if err := os.Chmod(path, groupReadable); err != nil {
+		t.Fatalf("chmod the seeded workflow: %v", err)
+	}
+
+	if _, err := fix.workflow.SaveWorkflow(t.Context(), &cairnosv1.SaveWorkflowRequest{WorkflowName: helloName, Toml: []byte(helloUpdatedTOML)}); err != nil {
+		t.Fatalf("SaveWorkflow: %v", err)
+	}
+
+	info, err := os.Stat(path)
 	if err != nil {
-		t.Fatalf("GetRun for the inline run: %v", err)
+		t.Fatalf("stat the saved workflow: %v", err)
 	}
 
-	flow, err := workflow.ParseInDir([]byte(stdinFileTOML), fix.workflowsDir)
-	if err != nil {
-		t.Fatalf("parse the definition for its expected hash: %v", err)
+	if info.Mode().Perm() != groupReadable {
+		t.Fatalf("mode after save = %o, want %o kept", info.Mode().Perm(), groupReadable)
+	}
+}
+
+// readOnlyDirMode lets the owner list and enter a directory but not add to it.
+const readOnlyDirMode = 0o500
+
+// TestSaveWorkflowIntoAReadOnlyDirectory covers a workflows directory the
+// server cannot create files in. The save needs a new file beside the old one,
+// so it is refused as a precondition, naming the directory rather than a temp
+// file the caller never asked about.
+func TestSaveWorkflowIntoAReadOnlyDirectory(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory anyway")
 	}
 
-	if want := flow.DefinitionHash([]byte(stdinFileTOML)); run.WorkflowHash != want {
-		t.Fatalf("inline run hash = %q, want %q, the hash that covers the prompt file", run.WorkflowHash, want)
+	fix := startServer(t)
+
+	if err := os.Chmod(fix.workflowsDir, readOnlyDirMode); err != nil {
+		t.Fatalf("make the workflows directory read-only: %v", err)
+	}
+
+	// The test's temp directory cleanup needs to remove files in it again.
+	t.Cleanup(func() {
+		if err := os.Chmod(fix.workflowsDir, 0o700); err != nil {
+			t.Errorf("make the workflows directory writable again: %v", err)
+		}
+	})
+
+	_, err := fix.workflow.SaveWorkflow(t.Context(), &cairnosv1.SaveWorkflowRequest{WorkflowName: helloName, Toml: []byte(helloUpdatedTOML)})
+	if status.Code(err) != codes.FailedPrecondition || canonicalCode(t, err) != wireWorkflowsDirNotWritable {
+		t.Fatalf("SaveWorkflow = %v, want FailedPrecondition carrying %s", err, wireWorkflowsDirNotWritable)
+	}
+
+	if message := status.Convert(err).Message(); !strings.Contains(message, fix.workflowsDir) || strings.Contains(message, "hello.toml.") {
+		t.Fatalf("message = %q, want the workflows directory named and no temp file", message)
 	}
 }

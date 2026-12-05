@@ -616,6 +616,32 @@ func TestUpdateLink(t *testing.T) {
 		assertLinkTarget(t, filepath.Join(linkDir, updateLinkName), binary)
 	})
 
+	t.Run("keeps a directory it creates private to its user", func(t *testing.T) {
+		t.Parallel()
+
+		if runtime.GOOS == goosWindows {
+			t.Skip("Windows has no mode bits for other users")
+		}
+
+		home := t.TempDir()
+		linkDir := filepath.Join(home, ".local", "bin")
+
+		if err := cli.UpdateLink(binary, linkDir); err != nil {
+			t.Fatalf("UpdateLink() error = %v", err)
+		}
+
+		for _, dir := range []string{filepath.Join(home, ".local"), linkDir} {
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatalf("stat %s: %v", dir, err)
+			}
+
+			if perm := info.Mode().Perm(); perm&0o007 != 0 {
+				t.Errorf("%s has mode %#o, want no access for other users", dir, perm)
+			}
+		}
+	})
+
 	t.Run("replaces a symlink pointing somewhere else", func(t *testing.T) {
 		t.Parallel()
 
@@ -643,7 +669,7 @@ func TestUpdateLink(t *testing.T) {
 			t.Fatal("UpdateLink() replaced a regular file")
 		}
 
-		content, err := os.ReadFile(link) // #nosec G304 -- a path this test built
+		content, err := os.ReadFile(link)
 		if err != nil {
 			t.Fatalf("read back the file: %v", err)
 		}
@@ -689,6 +715,132 @@ func TestUpdateLink(t *testing.T) {
 			t.Fatal("a link exists under a directory that could not be created")
 		}
 	})
+}
+
+// TestUpdatePullFollowsALinkedSecretsFile covers the generated secrets file
+// being a link, out of the home or to a file beside it. The service's
+// EnvironmentFile= follows a link, so the pull step follows it too and runs
+// the new build.
+func TestUpdatePullFollowsALinkedSecretsFile(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == goosWindows {
+		t.Skip("the stand-in build is a shell script")
+	}
+
+	for _, testCase := range []struct {
+		name   string
+		inside bool
+	}{
+		{name: "link out of the home"},
+		{name: "relative link to a file in the home", inside: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			ran := filepath.Join(t.TempDir(), "ran")
+			binary := filepath.Join(t.TempDir(), updateLinkName)
+			writeExecutable(t, binary, "#!/bin/sh\n: > "+ran+"\n")
+
+			target := filepath.Join(t.TempDir(), "rendered.env")
+			writeFile(t, target, "KEY=value\n")
+
+			if testCase.inside {
+				writeFile(t, filepath.Join(home, "rendered.env"), "KEY=value\n")
+
+				target = "rendered.env"
+			}
+
+			symlinktest.Link(t, target, filepath.Join(home, "secrets.env"))
+
+			app := cli.New(&bytes.Buffer{}, &bytes.Buffer{})
+
+			pull := app.DefaultUpdateSteps(&cli.UpdateRun{Home: home}).Pull
+			if _, err := pull(t.Context(), binary, home); err != nil {
+				t.Fatalf("the pull step refused a linked secrets file: %v", err)
+			}
+
+			if _, err := os.Stat(ran); err != nil {
+				t.Errorf("the stand-in build did not run: %v", err)
+			}
+		})
+	}
+}
+
+// TestUpdatePullHashesTheFileThePullWrites covers which file the pull step
+// compares around the pull. With env_file set, that is the file env_file names,
+// so a change there counts toward the restart and a change to the default
+// secrets.env does not. With env_file unset, it stays the default secrets.env.
+func TestUpdatePullHashesTheFileThePullWrites(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == goosWindows {
+		t.Skip("the stand-in build is a shell script")
+	}
+
+	// The files the stand-in pull can rewrite: the one env_file names, or the
+	// home's default secrets.env.
+	const (
+		writesConfigured = "configured"
+		writesDefault    = "default"
+	)
+
+	for _, testCase := range []struct {
+		name string
+		// pullWrites names the file the stand-in pull rewrites, empty for none.
+		pullWrites string
+		setEnvFile bool
+		wantMoved  bool
+	}{
+		{name: "env_file set and the pull changes it", setEnvFile: true, pullWrites: writesConfigured, wantMoved: true},
+		{name: "env_file set and the pull changes only the default file", setEnvFile: true, pullWrites: writesDefault},
+		{name: "env_file unset and the pull changes the default file", pullWrites: writesDefault, wantMoved: true},
+		{name: "env_file unset and the pull changes nothing"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			configured := filepath.Join(t.TempDir(), "rendered.env")
+			defaultFile := filepath.Join(home, "secrets.env")
+
+			for _, path := range []string{configured, defaultFile} {
+				writeFile(t, path, "KEY=old\n")
+			}
+
+			toml := "[secrets.bitwarden]\nitem = \"" + pullItem + "\"\n"
+			if testCase.setEnvFile {
+				toml += envFileKey + " = \"" + configured + "\"\n"
+			}
+
+			toml += "\n[secrets.bitwarden.fields]\n" + pullVarOne + " = \"" + pullFieldOne + "\"\n"
+			writeFile(t, filepath.Join(home, cli.ConfigFileName), toml)
+
+			script := "#!/bin/sh\n:\n"
+
+			switch testCase.pullWrites {
+			case writesConfigured:
+				script = "#!/bin/sh\nprintf 'KEY=new\\n' > " + configured + "\n"
+			case writesDefault:
+				script = "#!/bin/sh\nprintf 'KEY=new\\n' > " + defaultFile + "\n"
+			}
+
+			binary := filepath.Join(t.TempDir(), updateLinkName)
+			writeExecutable(t, binary, script)
+
+			pull := cli.New(&bytes.Buffer{}, &bytes.Buffer{}).DefaultUpdateSteps(&cli.UpdateRun{Home: home}).Pull
+
+			moved, err := pull(t.Context(), binary, home)
+			if err != nil {
+				t.Fatalf("pull step: %v", err)
+			}
+
+			if moved != testCase.wantMoved {
+				t.Fatalf("moved = %t, want %t", moved, testCase.wantMoved)
+			}
+		})
+	}
 }
 
 // requireNotRoot skips a case whose whole subject is a permission refusal, since
@@ -794,7 +946,7 @@ func commitAndPush(t *testing.T, dir, name string) string {
 func gitOut(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 
-	command := exec.CommandContext(t.Context(), "git", args...) // #nosec G204 -- fixed argv from this test
+	command := exec.CommandContext(t.Context(), "git", args...)
 	command.Dir = dir
 
 	command.Env = append(os.Environ(),
@@ -831,7 +983,7 @@ func writeFile(t *testing.T, path, content string) {
 func writeExecutable(t *testing.T, path, content string) {
 	t.Helper()
 
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil { // #nosec G306 -- an executable fixture
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }

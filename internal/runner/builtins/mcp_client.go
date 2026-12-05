@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/chadit/CairnOS/internal/redact"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -219,8 +222,10 @@ func (m *MCPClient) Execute(ctx context.Context, task *runner.Task) (runner.Resu
 		return runner.Result{}, m.classifyMCPError(ctx, err)
 	}
 
+	// A tool's own text can quote the server address the way a wire error can,
+	// so it is redacted before it is classified or shown.
 	if result.IsError {
-		return runner.Result{}, classifyMCPToolError(joinMCPText(result.Content))
+		return runner.Result{}, classifyMCPToolError(m.withoutServerURL(joinMCPText(result.Content)))
 	}
 
 	return runner.Result{
@@ -292,8 +297,7 @@ func (m *MCPClient) connect(ctx context.Context) (*mcp.ClientSession, error) {
 		return m.openSession(ctx, &mcp.StreamableClientTransport{Endpoint: m.serverURL, HTTPClient: m.httpClient})
 	}
 
-	// #nosec G204 -- the argv array comes from the operator's own runner
-	// config block, not from workflow params or network input.
+	// #nosec G204 -- starting the MCP server the operator's runner block names in command is this runner's job
 	return m.openSession(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, m.command[0], m.command[1:]...)})
 }
 
@@ -441,23 +445,91 @@ func (m *MCPClient) classifyMCPError(ctx context.Context, err error) error {
 		}
 	}
 
+	message := m.withoutServerURL(wireErr.Message)
+
 	switch {
 	case wireErr.Code == jsonrpc.CodeInvalidParams:
 		return &runner.Error{
 			Class: runner.ClassPermanent, Code: MCPClientName + ".invalid_params",
-			Message: wireErr.Message, Cause: err,
+			Message: message, Cause: err,
 		}
-	case looksRateLimited(wireErr.Message):
+	// The heuristic reads the server's own words, and an echoed address is not
+	// one of them, so a 429 inside the address does not count.
+	case looksRateLimited(message):
 		return &runner.Error{
 			Class: runner.ClassRateLimited, Code: MCPClientName + codeSuffixRateLimited,
-			Message: wireErr.Message, Cause: err,
+			Message: message, Cause: err,
 		}
 	default:
 		return &runner.Error{
 			Class: runner.ClassPermanent, Code: MCPClientName + ".remote",
-			Message: wireErr.Message, Cause: err,
+			Message: message, Cause: err,
 		}
 	}
+}
+
+// withoutServerURL replaces the configured server_url and its pieces with
+// redact.Placeholder in a server's own message. A server can quote the address it
+// was asked at, and that text reaches the run record, chat and the tool
+// description, where a credential in the address must not appear.
+func (m *MCPClient) withoutServerURL(message string) string {
+	// validateConfig parsed this address before any request went out.
+	parsed, err := url.Parse(m.serverURL)
+	if m.serverURL == "" || err != nil {
+		return message
+	}
+
+	// The whole address and each key=value pair name the address at any
+	// length. The request URI is only the path when there is no query, so it
+	// then follows the path's rule instead.
+	secrets := []string{m.serverURL}
+	if parsed.RawQuery != "" {
+		secrets = append(secrets, parsed.RequestURI())
+	}
+
+	// A server can print the host in lowercase and a value in its + form, so
+	// those spellings count as pieces too.
+	pieces := []string{
+		parsed.Host, parsed.Hostname(), strings.ToLower(parsed.Host), strings.ToLower(parsed.Hostname()),
+		parsed.Path, parsed.EscapedPath(), parsed.User.Username(),
+	}
+	if password, set := parsed.User.Password(); set {
+		pieces = append(pieces, password)
+	}
+
+	for pair := range strings.SplitSeq(parsed.RawQuery, "&") {
+		key, value, isPair := strings.Cut(pair, "=")
+		if !isPair || value == "" {
+			continue
+		}
+
+		decodedKey, keyErr := url.QueryUnescape(key)
+		decodedValue, valueErr := url.QueryUnescape(value)
+
+		if keyErr != nil || valueErr != nil {
+			decodedKey, decodedValue = key, value
+		}
+
+		plusValue := url.QueryEscape(decodedValue)
+
+		secrets = append(secrets, pair, decodedKey+"="+decodedValue, url.QueryEscape(decodedKey)+"="+plusValue)
+		pieces = append(pieces, value, decodedValue, plusValue)
+	}
+
+	for _, piece := range pieces {
+		if len(piece) >= redact.MinLen {
+			secrets = append(secrets, piece)
+		}
+	}
+
+	// Longer strings go first, so a shorter piece cannot break one up.
+	slices.SortFunc(secrets, func(left, right string) int { return cmp.Compare(len(right), len(left)) })
+
+	for _, secret := range secrets {
+		message = strings.ReplaceAll(message, secret, redact.Placeholder)
+	}
+
+	return message
 }
 
 // classifyMCPToolError maps a tool-level failure (IsError results). The

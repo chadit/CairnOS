@@ -10,10 +10,15 @@ import (
 	"testing"
 
 	"github.com/chadit/CairnOS/internal/skills"
+	"github.com/chadit/CairnOS/internal/symlinktest"
 )
 
 // filePerm is the mode test skill files are written with.
 const filePerm = 0o600
+
+// healthySkill is the name of the loadable skill the broken-sibling and linked
+// file cases expect to survive.
+const healthySkill = "healthy"
 
 // newLibrary builds a Library over dir with a warn-capturing logger, so a test
 // can prove a broken or shadowed file logged rather than failing silently.
@@ -154,16 +159,80 @@ func TestBrokenFileNeverMasksSibling(t *testing.T) {
 	lib, warnings := newLibrary(t, dir)
 
 	listed := lib.List()
-	if len(listed) != 1 || listed[0].Name != "healthy" {
+	if len(listed) != 1 || listed[0].Name != healthySkill {
 		t.Fatalf("List() = %+v, want one healthy skill", listed)
 	}
 
-	if _, err := lib.Load("healthy"); err != nil {
+	if _, err := lib.Load(healthySkill); err != nil {
 		t.Errorf("load healthy: %v", err)
 	}
 
 	if !strings.Contains(warnings.String(), "aaa.md") {
 		t.Errorf("broken file not named in warn; log: %s", warnings.String())
+	}
+}
+
+// TestSkillFileLinks proves skill files are read through the skills
+// directory: a relative link to a file there loads, and a link out of the
+// directory is skipped with a warn naming it while the regular sibling still
+// loads.
+func TestSkillFileLinks(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name   string
+		inside bool
+	}{
+		{name: "relative link to a file in the skills directory loads", inside: true},
+		{name: "link out of the skills directory is skipped"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := t.TempDir()
+			dir := filepath.Join(base, "skills")
+
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("mkdir skills dir: %v", err)
+			}
+
+			writeSkill(t, dir, "healthy.md", "---\nname: healthy\ndescription: works.\n---\nall good\n")
+
+			const linked = "---\nname: linked\ndescription: via a link.\n---\nlinked body\n"
+
+			target := "target.txt"
+			writeSkill(t, dir, target, linked)
+
+			if !testCase.inside {
+				writeSkill(t, base, target, linked)
+				target = filepath.Join(base, target)
+			}
+
+			symlinktest.Link(t, target, filepath.Join(dir, "linked.md"))
+
+			lib, warnings := newLibrary(t, dir)
+			_, loadErr := lib.Load("linked")
+
+			if testCase.inside {
+				if loadErr != nil || len(lib.List()) != 2 {
+					t.Fatalf("Load(linked) error = %v, List() = %+v; want both skills", loadErr, lib.List())
+				}
+
+				return
+			}
+
+			if listed := lib.List(); len(listed) != 1 || listed[0].Name != healthySkill {
+				t.Fatalf("List() = %+v, want only the healthy skill", listed)
+			}
+
+			if !errors.Is(loadErr, skills.ErrNotFound) {
+				t.Errorf("Load(linked) error = %v, want %v", loadErr, skills.ErrNotFound)
+			}
+
+			if !strings.Contains(warnings.String(), "linked.md") {
+				t.Errorf("the linked file was not named in a warn; log: %s", warnings.String())
+			}
+		})
 	}
 }
 

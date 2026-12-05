@@ -22,8 +22,7 @@ func ExecCommand(ctx context.Context, argv []string) (string, error) {
 		return "", ErrEmptyCommand
 	}
 
-	// #nosec G204 -- argv comes from the compiled-in planners (systemctl,
-	// launchctl, useradd invocations), never from workflow or network input.
+	// #nosec G204 -- argv comes from the compiled-in systemctl, launchctl, and useradd planners, never from workflow or network input
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 
 	output, err := command.CombinedOutput()

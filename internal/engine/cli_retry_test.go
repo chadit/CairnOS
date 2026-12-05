@@ -49,7 +49,6 @@ printf '%s\n' ` + shellquote.Word(refusal) + `
 exit 1
 `
 
-	// #nosec G306 -- the stand-in must be executable; it lives in t.TempDir.
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatalf("write claude stand-in: %v", err)
 	}

@@ -139,7 +139,6 @@ func TestBlockedReadChild(t *testing.T) {
 func startChild(t *testing.T, program string, args []string, env ...string) (*exec.Cmd, *bufio.Scanner) {
 	t.Helper()
 
-	// #nosec G204 -- program is this test binary or its cairnos link.
 	child := exec.CommandContext(t.Context(), program, args...)
 
 	child.Env = append(os.Environ(), env...)

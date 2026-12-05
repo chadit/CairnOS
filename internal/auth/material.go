@@ -22,7 +22,7 @@ const (
 // the environment or a secret source, never the config file. The constants name
 // variables, not credential values.
 const (
-	hs256SecretEnv    = "CAIRNOS_AUTH_HS256_SECRET" // #nosec G101 -- environment variable name, not a credential
+	hs256KeyEnv       = "CAIRNOS_AUTH_HS256_SECRET"
 	privateKeyFileEnv = "CAIRNOS_AUTH_PRIVATE_KEY_FILE"
 	publicKeyFileEnv  = "CAIRNOS_AUTH_PUBLIC_KEY_FILE"
 )
@@ -96,13 +96,13 @@ func (m *Material) verifyKey() any {
 
 // loadHS256 reads and floor-checks the shared secret.
 func loadHS256(getenv func(string) string) (*Material, error) {
-	secret := getenv(hs256SecretEnv)
+	secret := getenv(hs256KeyEnv)
 	if secret == "" {
-		return nil, fmt.Errorf("%w: set %s", ErrSecretMissing, hs256SecretEnv)
+		return nil, fmt.Errorf("%w: set %s", ErrSecretMissing, hs256KeyEnv)
 	}
 
 	if len(secret) < minHS256SecretBytes {
-		return nil, fmt.Errorf("%w: %s holds %d bytes", ErrSecretTooShort, hs256SecretEnv, len(secret))
+		return nil, fmt.Errorf("%w: %s holds %d bytes", ErrSecretTooShort, hs256KeyEnv, len(secret))
 	}
 
 	return &Material{method: jwt.SigningMethodHS256, alg: AlgHS256, hmacSecret: []byte(secret)}, nil
@@ -214,7 +214,7 @@ func refuseOpenPerms(path string) error {
 // readPEMBlock reads one PEM block from a key file the operator named in
 // the environment.
 func readPEMBlock(path string) (*pem.Block, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- the key file path is the operator's own environment configuration
+	data, err := os.ReadFile(path) // #nosec G304 -- CAIRNOS_AUTH_PRIVATE_KEY_FILE or CAIRNOS_AUTH_PUBLIC_KEY_FILE names this key, and only the operator sets them
 	if err != nil {
 		return nil, fmt.Errorf("read key file: %w", err)
 	}

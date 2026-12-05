@@ -10,6 +10,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // MaxMemberBytes bounds one extracted archive member. The largest thing in a
@@ -24,7 +26,13 @@ const MaxMemberBytes = 256 << 20
 // ceiling. Limit is MaxMemberBytes in every command path and a small figure in
 // the test that proves an oversized member is refused.
 type Extraction struct {
-	Build   *Build
+	Build *Build
+
+	// root is DestDir opened by ExtractServer. Every member, link, and removal
+	// goes through it, so nothing an archive writes can land outside DestDir,
+	// not even through a link already sitting there.
+	root *os.Root
+
 	DestDir string
 	Limit   int64
 }
@@ -36,6 +44,15 @@ func ExtractServer(archivePath string, extraction Extraction) error {
 	if err := os.MkdirAll(extraction.DestDir, dirPerm); err != nil {
 		return fmt.Errorf("create %s: %w", extraction.DestDir, err)
 	}
+
+	root, err := os.OpenRoot(extraction.DestDir)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", extraction.DestDir, err)
+	}
+
+	defer func() { _ = root.Close() }()
+
+	extraction.root = root
 
 	extract := extraction.extractTarGz
 	if extraction.Build.Format == FormatZip {
@@ -56,12 +73,13 @@ func ExtractServer(archivePath string, extraction Extraction) error {
 
 // extractTarGz walks a gzipped tarball, writing the members the server needs.
 // It returns how many times the server binary itself was seen, so the caller
-// can tell an archive that carried it from one that did not.
+// can tell an archive that carried it from one that did not. A link at
+// archivePath is followed wherever it leads, since Fetch has already checked
+// the bytes against the pinned digest.
 func (ex Extraction) extractTarGz(archivePath string) (int, error) {
-	// #nosec G304 -- archivePath is the managed download location
-	file, err := os.Open(archivePath)
+	file, err := rootfile.OpenFollowingLinks(archivePath)
 	if err != nil {
-		return 0, fmt.Errorf("open %s: %w", archivePath, err)
+		return 0, fmt.Errorf("open the release archive: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 
@@ -107,46 +125,57 @@ func (ex Extraction) walkTar(reader *tar.Reader) (int, error) {
 // symlink so the library soname chain survives, and a regular file is copied
 // with the executable bit the loader and the supervisor both need.
 func (ex Extraction) writeTarMember(reader io.Reader, header *tar.Header, name string) error {
-	target := filepath.Join(ex.DestDir, name)
-
 	if header.Typeflag == tar.TypeSymlink {
-		return writeSymlink(header.Linkname, target)
+		return ex.writeSymlink(header.Linkname, name)
 	}
 
 	if header.Typeflag != tar.TypeReg {
 		return nil
 	}
 
-	return copyMember(reader, target, ex.Limit)
+	return ex.copyMember(reader, name)
 }
 
 // writeSymlink recreates a library symlink. A link target naming anything but
 // a sibling file is refused: the archives only ever point one soname at
 // another in the same directory, and honoring a path would let an archive
 // write outside the runtime directory.
-func writeSymlink(linkname, target string) error {
+func (ex Extraction) writeSymlink(linkname, name string) error {
 	if linkname == "" || strings.ContainsAny(linkname, `/\`) {
 		return fmt.Errorf("%w: link target %q is not a sibling file", ErrArchiveMember, linkname)
 	}
 
-	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+	target := filepath.Join(ex.DestDir, name)
+
+	if err := ex.root.Remove(name); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("replace %s: %w", target, err)
 	}
 
-	if err := os.Symlink(linkname, target); err != nil {
+	if err := ex.root.Symlink(linkname, name); err != nil {
 		return fmt.Errorf("link %s: %w", target, err)
 	}
 
 	return nil
 }
 
-// extractZip walks a zip archive, writing the members the server needs.
+// extractZip walks a zip archive, writing the members the server needs. It
+// follows a link at archivePath as extractTarGz does.
 func (ex Extraction) extractZip(archivePath string) (int, error) {
-	reader, err := zip.OpenReader(archivePath)
+	file, err := rootfile.OpenFollowingLinks(archivePath)
+	if err != nil {
+		return 0, fmt.Errorf("open the release archive: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("stat %s: %w", archivePath, err)
+	}
+
+	reader, err := zip.NewReader(file, info.Size())
 	if err != nil {
 		return 0, fmt.Errorf("open %s as zip: %w", archivePath, err)
 	}
-	defer func() { _ = reader.Close() }()
 
 	var servers int
 
@@ -161,7 +190,7 @@ func (ex Extraction) extractZip(archivePath string) (int, error) {
 			continue
 		}
 
-		if err := copyZipMember(entry, filepath.Join(ex.DestDir, name), ex.Limit); err != nil {
+		if err := ex.copyZipMember(entry, name); err != nil {
 			return 0, err
 		}
 
@@ -173,27 +202,27 @@ func (ex Extraction) extractZip(archivePath string) (int, error) {
 	return servers, nil
 }
 
-// copyZipMember writes one zip entry to target.
-func copyZipMember(entry *zip.File, target string, limit int64) error {
+// copyZipMember writes one zip entry under name.
+func (ex Extraction) copyZipMember(entry *zip.File, name string) error {
 	source, err := entry.Open()
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrArchiveMember, entry.Name, err)
 	}
 	defer func() { _ = source.Close() }()
 
-	return copyMember(source, target, limit)
+	return ex.copyMember(source, name)
 }
 
-// copyMember writes one archive member to target with the executable bit set,
-// which both the server and the libraries the loader opens need.
+// copyMember writes one archive member under name with the executable bit
+// set, which both the server and the libraries the loader opens need.
 //
 // A member over the limit is an error, not a truncation: installing a cut-off
 // library surfaces later as the loader refusing a corrupt object instead of
 // here, where the cause is plain.
-func copyMember(source io.Reader, target string, limit int64) error {
-	// #nosec G304 -- target is destDir joined with a separator-free name that
-	// memberName vetted, so an archive entry cannot steer it outside the runtime dir.
-	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, filePerm)
+func (ex Extraction) copyMember(source io.Reader, name string) error {
+	target := filepath.Join(ex.DestDir, name)
+
+	file, err := ex.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, filePerm)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", target, err)
 	}
@@ -201,13 +230,13 @@ func copyMember(source io.Reader, target string, limit int64) error {
 
 	// The reader is capped one byte past the limit so a member that is exactly
 	// at it still installs while anything larger announces itself in the count.
-	written, err := io.Copy(file, io.LimitReader(source, limit+1))
+	written, err := io.Copy(file, io.LimitReader(source, ex.Limit+1))
 	if err != nil {
 		return fmt.Errorf("write %s: %w", target, err)
 	}
 
-	if written > limit {
-		return fmt.Errorf("%w: %s is larger than the %d byte member ceiling", ErrArchiveMember, target, limit)
+	if written > ex.Limit {
+		return fmt.Errorf("%w: %s is larger than the %d byte member ceiling", ErrArchiveMember, target, ex.Limit)
 	}
 
 	// Written at filePerm, the member turns runnable only once it is whole.

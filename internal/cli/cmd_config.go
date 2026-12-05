@@ -178,7 +178,7 @@ func readConfigIn(dir string) (string, []byte, os.FileMode, error) {
 		return "", nil, 0, fmt.Errorf("stat config: %w", err)
 	}
 
-	src, err := os.ReadFile(path) // #nosec G304 -- the CairnOS home's own config file, named by the operator's --dir
+	src, err := os.ReadFile(path)
 	if err != nil {
 		return "", nil, 0, fmt.Errorf("read config: %w", err)
 	}

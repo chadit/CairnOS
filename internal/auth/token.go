@@ -29,10 +29,9 @@ func (a *Authenticator) issue(ctx context.Context, key *Key) (string, time.Time,
 }
 
 // MintForSubject signs a token with subject as sub and the given workspace and
-// scopes. It trusts that grant as handed, so the caller resolves it first,
-// membership included for an IdP subject. jti/sub/exp are recorded before the
-// token leaves, so RevokeToken denies it until its real exp even after
-// access_token_ttl drops.
+// scopes, trusting that grant as handed, so the caller resolves it first. The
+// ledger row is written before the token leaves, so RevokeToken denies it until
+// its real exp even after access_token_ttl drops, and only from its workspace.
 func (a *Authenticator) MintForSubject(ctx context.Context, subject, workspace string, scopes []string) (string, time.Time, error) {
 	now := a.cfg.Now()
 	expiresAt := now.Add(a.cfg.TTL)
@@ -54,7 +53,8 @@ func (a *Authenticator) MintForSubject(ctx context.Context, subject, workspace s
 		return "", time.Time{}, fmt.Errorf("sign token: %w", err)
 	}
 
-	if err := a.store.RecordIssued(ctx, jti, subject, expiresAt); err != nil {
+	issued := IssuedToken{JTI: jti, Subject: subject, Workspace: workspaceOrDefault(workspace), Expires: expiresAt}
+	if err := a.store.RecordIssued(ctx, issued); err != nil {
 		return "", time.Time{}, fmt.Errorf("record issued token: %w", err)
 	}
 

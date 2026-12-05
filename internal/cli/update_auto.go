@@ -14,6 +14,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/api"
 	"github.com/chadit/CairnOS/internal/config"
+	"github.com/chadit/CairnOS/internal/rootfile"
 	"github.com/chadit/CairnOS/internal/service"
 )
 
@@ -241,7 +242,7 @@ func (a *App) newAutoUpdate(opts *updateOptions, drain *api.Drain, steps UpdateS
 	steps.Restart = loop.restart
 	loop.steps = steps.named()
 
-	attempted, err := readAttempt(filepath.Join(opts.home, autoUpdateAttemptName))
+	attempted, err := readAttempt(opts.home)
 	if err != nil {
 		logger.Warn("auto-update: could not read the last attempt, so its revision may be tried again", "error", err)
 	}
@@ -428,16 +429,18 @@ func (u *AutoUpdate) forgetAttempt() {
 	}
 }
 
-// readAttempt loads the revision the last attempt was for, empty when no
-// attempt was ever recorded.
-func readAttempt(path string) (string, error) {
-	content, err := os.ReadFile(path) // #nosec G304 -- a fixed name under the CairnOS home
+// readAttempt loads the revision the last attempt under home was for, empty
+// when no attempt was ever recorded. The read is confined to home, so a link
+// that leaves it is a read failure that cannot make serve skip a revision, and
+// a FIFO cannot hang its start.
+func readAttempt(home string) (string, error) {
+	content, err := rootfile.ReadIn(home, autoUpdateAttemptName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", path, err)
+		return "", fmt.Errorf("read the attempt record: %w", err)
 	}
 
 	return strings.TrimSpace(string(content)), nil

@@ -8,6 +8,7 @@ import (
 
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/store"
+	"github.com/chadit/CairnOS/internal/tuning"
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
@@ -251,5 +252,90 @@ func TestSuggestionsApproveUnknownID(t *testing.T) {
 
 	if !strings.Contains(stderr, "suggestion not found") {
 		t.Fatalf("stderr missing the not-found reason: %s", stderr)
+	}
+}
+
+// Fixture literals for the replay case over redacted runs.
+const (
+	tunedWorkflow = "tuned_wf"
+	tunedAction   = "draft"
+	tunedOutput   = "drafted"
+	tunedRunner   = "mock"
+)
+
+// tunedWorkflowTOML is the workflow replay reads the draft action's params
+// from.
+const tunedWorkflowTOML = `
+[workflow]
+name = "tuned_wf"
+
+[workflow.inputs.token]
+type = "string"
+
+[action.draft]
+runner = "mock"
+params = { output = "drafted" }
+`
+
+// seedTunedRuns stores runs whose draft action used far fewer output tokens
+// than the mock runner's max_tokens, the param-tuning detector's signal. The
+// redacted count of them, newest first, carry stored inputs the writer
+// redacted.
+func seedTunedRuns(t *testing.T, home string, plain, redacted int) {
+	t.Helper()
+
+	db := openRunStore(t, home)
+	ctx := t.Context()
+	base := time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC)
+
+	for idx := range plain + redacted {
+		runID := fmt.Sprintf("tuned-run-%d", idx)
+		created := base.Add(time.Duration(idx) * time.Hour)
+		flagged := idx >= plain
+
+		err := db.CreateRun(ctx, &store.Run{
+			ID: runID, WorkflowName: tunedWorkflow, WorkflowHash: "hash-tuned", Status: store.RunSucceeded,
+			Inputs: map[string]any{tokenInput: redactedMark}, InputsRedacted: flagged, Trigger: cliTrigger, CreatedAt: created,
+		})
+		if err != nil {
+			t.Fatalf("seed run %s: %v", runID, err)
+		}
+
+		err = db.UpsertActionResult(ctx, &store.ActionResult{
+			RunID: runID, ActionName: tunedAction, Runner: tunedRunner, Status: store.ActionSucceeded, Output: tunedOutput,
+			Usage:     runner.Usage{InputTokens: 50, OutputTokens: 100, CostUSD: 1, Latency: time.Second},
+			StartedAt: created.Add(time.Second), FinishedAt: created.Add(2 * time.Second),
+		})
+		if err != nil {
+			t.Fatalf("seed action %s: %v", runID, err)
+		}
+	}
+}
+
+// TestSuggestionsScanReplayLeavesOutRedactedRuns proves --replay builds no
+// sample from a run whose stored inputs the writer redacted, so a runner is
+// never handed the placeholder in place of the secret. Five redacted runs are
+// the newest, so they would fill the three-sample window if they counted.
+func TestSuggestionsScanReplayLeavesOutRedactedRuns(t *testing.T) {
+	t.Parallel()
+
+	home := initDir(t)
+	appendConfig(t, home, "\n[runner.mock]\nmax_tokens = 4096\n")
+	writeWorkflowFile(t, home, "tuned.toml", tunedWorkflowTOML)
+	seedTunedRuns(t, home, 1, 5)
+
+	code, _, stderr := runCLI(t, suggestionsCmd, "scan", "--replay", flagDirArg, home)
+	if code != cli.ExitOK {
+		t.Fatalf("scan --replay exited %d: %s", code, stderr)
+	}
+
+	listed, err := openRunStore(t, home).ListSuggestions(t.Context(), store.SuggestionFilter{Kind: store.SuggestionParamTuning})
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("param-tuning suggestions = %d (%v), want 1", len(listed), err)
+	}
+
+	evidence := listed[0].Evidence
+	if samples := fmt.Sprint(evidence[tuning.EvidenceReplaySamples]); samples != "1" || evidence[tuning.EvidenceReplayOutcome] != tuning.ReplayMatch {
+		t.Fatalf("replay evidence = %v, want a match over the one run that was not redacted", evidence)
 	}
 }

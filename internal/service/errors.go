@@ -21,6 +21,11 @@ var ErrRootUserMode = errors.New("service: refusing a user-mode install as root;
 // (and the dedicated service account it needs) is not built yet.
 var ErrDarwinSystem = errors.New("service: system mode on macOS is not built yet; use user mode")
 
+// ErrUnitPath reports a path a systemd unit line cannot carry, or one systemd
+// would drop, so setup refuses rather than install a unit that loads another
+// file or starts another command.
+var ErrUnitPath = errors.New("service: a systemd unit cannot carry this path")
+
 // ErrEmptyCommand is the executor's guard against a plan carrying a command
 // with no argv, which would otherwise panic inside os/exec.
 var ErrEmptyCommand = errors.New("service: empty command")

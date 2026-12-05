@@ -12,7 +12,9 @@ import (
 
 	"github.com/chadit/CairnOS/internal/cli"
 	"github.com/chadit/CairnOS/internal/environ"
+	"github.com/chadit/CairnOS/internal/redact"
 	"github.com/chadit/CairnOS/internal/secrets"
+	"github.com/chadit/CairnOS/internal/store"
 )
 
 // Literals the secrets tests reuse, named so goconst stays quiet and a typo
@@ -42,6 +44,64 @@ name = "secretecho"
 runner = "mock"
 params = { output = "value=${{ secrets.db_password }}" }
 `
+
+// servedAction runs only when the chain serves the value the case expects. Its
+// status is what proves which value resolved, because the stored output reads
+// [redacted] whatever the value was.
+const servedAction = "served_expected"
+
+// servedCheckWorkflow is secretEchoWorkflow plus servedAction comparing the
+// resolved secret with want.
+func servedCheckWorkflow(want string) string {
+	return secretEchoWorkflow + `
+[action.served_expected]
+runner    = "mock"
+condition = "${{ secrets.db_password }} == '` + want + `'"
+`
+}
+
+// assertServed fails unless servedAction ran, which it does only when the chain
+// served the value the workflow compares against.
+func assertServed(t *testing.T, stdout, source string) {
+	t.Helper()
+
+	if status := actionRowStatus(stdout, servedAction); status != string(store.ActionSucceeded) {
+		t.Fatalf("%s is %q, want %s because the %s value is served:\n%s", servedAction, status, store.ActionSucceeded, source, stdout)
+	}
+}
+
+// redactedEcho is the line secretEchoWorkflow's output prints once the store
+// redacts the resolved value.
+const redactedEcho = "value=" + redact.Placeholder
+
+// assertRedactedEcho fails unless the run printed the placeholder and neither
+// stream holds the raw value. Only a value the chain resolved is ever replaced,
+// and an unresolved reference fails the run, so the placeholder proves the
+// secret resolved.
+func assertRedactedEcho(t *testing.T, stdout, stderr, value string) {
+	t.Helper()
+
+	if !strings.Contains(stdout, redactedEcho) {
+		t.Fatalf("run output lacks %q, so the secret did not resolve:\n%s", redactedEcho, stdout)
+	}
+
+	if strings.Contains(stdout, value) || strings.Contains(stderr, value) {
+		t.Fatalf("run printed the raw secret value:\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+}
+
+// actionRowStatus returns the status column of action's row in a printed run
+// table, empty when no row names it.
+func actionRowStatus(stdout, action string) string {
+	for line := range strings.Lines(stdout) {
+		fields := strings.Fields(line)
+		if len(fields) > 2 && fields[0] == action {
+			return fields[2]
+		}
+	}
+
+	return ""
+}
 
 // runEnvCLIStdin drives one invocation with a captured stdin and a staged
 // environment, so `secrets set` reads its value from the reader and the backend
@@ -334,7 +394,7 @@ func TestSecretsStoreEnvWinsAndWarnsOnShadow(t *testing.T) {
 	setStoreSecret(t, env, dir)
 	env[secretEnvVar] = envSecretVal
 
-	path := writeWorkflow(t, dir, secretEchoWorkflow)
+	path := writeWorkflow(t, dir, servedCheckWorkflow(envSecretVal))
 
 	code, stdout, stderr := runEnvCLI(t, env, runCmd, path, flagDirArg, dir)
 	if code != cli.ExitOK {
@@ -344,9 +404,9 @@ func TestSecretsStoreEnvWinsAndWarnsOnShadow(t *testing.T) {
 	// Env wins the chain, so the stale env value is served, not the store value.
 	// This is the documented hazard: a rotation looks done while the old secret
 	// is still resolved.
-	if !strings.Contains(stdout, "value="+envSecretVal) {
-		t.Fatalf("run did not serve the env value (env-first):\n%s", stdout)
-	}
+	assertRedactedEcho(t, stdout, stderr, envSecretVal)
+
+	assertServed(t, stdout, "env")
 
 	if strings.Contains(stdout, storeSecretVal) {
 		t.Fatalf("run served the shadowed store value:\n%s", stdout)
@@ -371,16 +431,15 @@ func TestSecretsStoreOnlyValueResolves(t *testing.T) {
 	// No env var for this secret, so the store is the only source.
 	setStoreSecret(t, env, dir)
 
-	path := writeWorkflow(t, dir, secretEchoWorkflow)
+	path := writeWorkflow(t, dir, servedCheckWorkflow(storeSecretVal))
 
 	code, stdout, stderr := runEnvCLI(t, env, runCmd, path, flagDirArg, dir)
 	if code != cli.ExitOK {
 		t.Fatalf("run exited %d: %s", code, stderr)
 	}
 
-	if !strings.Contains(stdout, "value="+storeSecretVal) {
-		t.Fatalf("run did not resolve the store-only secret:\n%s", stdout)
-	}
+	assertRedactedEcho(t, stdout, stderr, storeSecretVal)
+	assertServed(t, stdout, "store")
 }
 
 func TestSecretsEnvBackendUnchanged(t *testing.T) {
@@ -391,16 +450,15 @@ func TestSecretsEnvBackendUnchanged(t *testing.T) {
 	env := map[string]string{secretEnvVar: envSecretVal}
 
 	dir := initDir(t)
-	path := writeWorkflow(t, dir, secretEchoWorkflow)
+	path := writeWorkflow(t, dir, servedCheckWorkflow(envSecretVal))
 
 	code, stdout, stderr := runEnvCLI(t, env, runCmd, path, flagDirArg, dir)
 	if code != cli.ExitOK {
 		t.Fatalf("run exited %d: %s", code, stderr)
 	}
 
-	if !strings.Contains(stdout, "value="+envSecretVal) {
-		t.Fatalf("env backend did not resolve the env secret:\n%s", stdout)
-	}
+	assertRedactedEcho(t, stdout, stderr, envSecretVal)
+	assertServed(t, stdout, "env")
 
 	if strings.Contains(stderr, "shadowed") {
 		t.Fatalf("env backend emitted a shadow warning:\n%s", stderr)

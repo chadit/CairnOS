@@ -106,7 +106,7 @@ func TestSQLiteNoPlaintextAtRest(t *testing.T) {
 	var scanned bool
 
 	for _, file := range matches {
-		data, readErr := os.ReadFile(file) // #nosec G304 -- path is the test's own temp file
+		data, readErr := os.ReadFile(file)
 		if readErr != nil {
 			t.Fatalf("read %s: %v", file, readErr)
 		}

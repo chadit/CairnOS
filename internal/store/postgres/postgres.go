@@ -169,11 +169,13 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_fts
     ON chat_messages USING GIN (to_tsvector('simple', content));
 CREATE INDEX IF NOT EXISTS idx_run_approvals_pending ON run_approvals(workspace_id, run_id, status);
 
--- runs.parent_run_id rides a guarded ALTER because the schema has no migration
--- framework: CREATE TABLE IF NOT EXISTS never adds a column to a database an
--- older binary already created. Postgres has ADD COLUMN IF NOT EXISTS, so this
--- is idempotent across restarts and across nodes opening the same database.
+-- The runs columns added after the first release ride guarded ALTERs because
+-- the schema has no migration framework: CREATE TABLE IF NOT EXISTS never adds a
+-- column to a database an older binary already created. Postgres has ADD COLUMN
+-- IF NOT EXISTS, so this is idempotent across restarts and across nodes opening
+-- the same database.
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS parent_run_id TEXT;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS inputs_redacted BOOLEAN NOT NULL DEFAULT FALSE;
 `
 
 // Store is the Postgres-backed implementation of every store role. It is safe

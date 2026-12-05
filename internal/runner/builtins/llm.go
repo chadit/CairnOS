@@ -188,7 +188,10 @@ func validateOutputFormat(name, value string) error {
 	case outputFormatText, outputFormatJSON:
 		return nil
 	default:
-		return paramError(name, "output_format", "must be empty or \"json\", got "+value)
+		return &runner.Error{
+			Class: runner.ClassPermanent, Code: name + ".bad_output_format",
+			Message: "output_format must be empty or \"json\", got " + value,
+		}
 	}
 }
 
@@ -518,13 +521,14 @@ func classifyAPITransport(ctx context.Context, name string, err error) error {
 	}
 }
 
-// classifyBodyRead maps a failed read of a response body. A read its context
-// ended comes back as that context's error, unclassified, like a round trip the
-// context ended. Any other failure is a transient <name>.read whose message
-// reads "read <body>: <cause>", body naming what was read, such as "response".
+// classifyBodyRead maps a failed read of a response body. Both paths read
+// "read <body>: <cause>", body naming what was read, such as "response", so a
+// read keeps one name whether it failed or was stopped. A read its context
+// ended comes back as that context's error, unclassified. Any other failure is
+// a transient <name>.read.
 func classifyBodyRead(ctx context.Context, name, body string, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("read %s response: %w", name, ctx.Err())
+		return fmt.Errorf("read %s: %w", body, ctx.Err())
 	}
 
 	return &runner.Error{

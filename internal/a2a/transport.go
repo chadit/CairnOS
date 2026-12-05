@@ -86,7 +86,7 @@ func (c TLSConfig) ClientTLSConfig() (*tls.Config, error) {
 // holds no certificates so a typo'd path cannot produce an empty trust store
 // that rejects every client.
 func loadCertPool(path string) (*x509.CertPool, error) {
-	pem, err := os.ReadFile(path) // #nosec G304 -- the CA path is the operator's own [a2a] config
+	pem, err := os.ReadFile(path) // #nosec G304 -- client_ca_file in the operator's own [a2a] config names this CA bundle, wherever they keep it
 	if err != nil {
 		return nil, fmt.Errorf("read a2a client CA file: %w", err)
 	}

@@ -6,6 +6,7 @@
 package storetest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -230,6 +231,7 @@ func RunSuite[S runSuite](openFn OpenFunc[S]) Suite {
 		{name: "CreateRunRejectsDuplicateID", run: testCreateRunRejectsDuplicateID},
 		{name: "UpsertActionResultRejectsUnknownRun", run: testUpsertActionResultRejectsUnknownRun},
 		{name: "ParentRunIDRoundTrip", run: testParentRunIDRoundTrip},
+		{name: "InputsRedactedRoundTrip", run: testInputsRedactedRoundTrip},
 		{name: "UpdateRunStatusStampsTimestamps", run: testUpdateRunStatusStampsTimestamps},
 		{name: "RunNotFound", run: testRunNotFound},
 		{name: "ListRunsFiltersAndOrdersNewestFirst", run: testListRunsFiltersAndOrdersNewestFirst},
@@ -276,12 +278,12 @@ func createRun(t *testing.T, db store.RunWriter, run *store.Run) {
 	}
 }
 
-// seedSuggestion stages suggestion as a caching suggestion on the fixture
-// target and rationale.
+// seedSuggestion stages suggestion on the fixture target and rationale, as a
+// caching suggestion unless the caller names another kind.
 func seedSuggestion(t *testing.T, db store.SuggestionStore, suggestion *store.Suggestion) {
 	t.Helper()
 
-	suggestion.Kind = store.SuggestionCaching
+	suggestion.Kind = cmp.Or(suggestion.Kind, store.SuggestionCaching)
 	suggestion.Target = suggestionTarget
 	suggestion.Rationale = suggestionRationale
 
@@ -511,6 +513,53 @@ func testParentRunIDRoundTrip[S runSuite](t *testing.T, openFn OpenFunc[S]) {
 
 	if parent.ParentRunID != "" {
 		t.Errorf("root run parent_run_id = %q, want empty", parent.ParentRunID)
+	}
+}
+
+// testInputsRedactedRoundTrip proves runs.inputs_redacted survives the store
+// through status updates, GetRun and ListRuns: a run created with
+// InputsRedacted set reads it back, while one created without it reads false.
+// Replay and approval refuse on this record.
+func testInputsRedactedRoundTrip[S runSuite](t *testing.T, openFn OpenFunc[S]) {
+	t.Helper()
+
+	db := openFn(t)
+	ctx := t.Context()
+
+	redactedID := store.NewID()
+	plainID := store.NewID()
+	created := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	createRun(t, db, &store.Run{ID: redactedID, WorkflowName: workflowAlpha, Status: store.RunHeld, InputsRedacted: true, CreatedAt: created})
+	createRun(t, db, &store.Run{ID: plainID, WorkflowName: workflowAlpha, Status: store.RunHeld, CreatedAt: created.Add(time.Hour)})
+
+	// A held run moves through status updates as it resumes and parks again,
+	// and none of them may clear the record.
+	for _, status := range []store.RunStatus{store.RunRunning, store.RunHeld} {
+		if err := db.UpdateRunStatus(ctx, redactedID, status, nil); err != nil {
+			t.Fatalf("update redacted run to %s: %v", status, err)
+		}
+	}
+
+	got, err := db.GetRun(ctx, redactedID)
+	if err != nil || !got.InputsRedacted {
+		t.Fatalf("GetRun of the redacted run = %+v (%v), want inputs_redacted set", got, err)
+	}
+
+	runs, err := db.ListRuns(ctx, store.ListFilter{})
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+
+	want := map[string]bool{redactedID: true, plainID: false}
+	for _, run := range runs {
+		if run.InputsRedacted != want[run.ID] {
+			t.Errorf("ListRuns run %s inputs_redacted = %v, want %v", run.ID, run.InputsRedacted, want[run.ID])
+		}
+	}
+
+	if len(runs) != len(want) {
+		t.Errorf("ListRuns returned %d runs, want %d", len(runs), len(want))
 	}
 }
 
@@ -1295,7 +1344,7 @@ func testListSuggestionsFilters[S suggestionSuite](t *testing.T, openFn OpenFunc
 	ctx := t.Context()
 
 	base := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
-	seedSuggestion(t, db, &store.Suggestion{ID: sugOpenOld, Status: store.SuggestionOpen, CreatedAt: base})
+	seedSuggestion(t, db, &store.Suggestion{ID: sugOpenOld, Kind: store.SuggestionBatching, Status: store.SuggestionOpen, CreatedAt: base})
 	seedSuggestion(t, db, &store.Suggestion{ID: sugOpenNew, Status: store.SuggestionOpen, CreatedAt: base.Add(time.Hour)})
 	seedSuggestion(t, db, &store.Suggestion{ID: sugApproved, Status: store.SuggestionApproved, CreatedAt: base.Add(twoUnits * time.Hour)})
 
@@ -1320,9 +1369,14 @@ func testListSuggestionsFilters[S suggestionSuite](t *testing.T, openFn OpenFunc
 			wantIDs: []string{sugApproved},
 		},
 		{
-			name:    "kind filter matches the batching rows",
+			name:    "kind filter keeps only the batching row",
 			filter:  store.SuggestionFilter{Kind: store.SuggestionBatching},
-			wantIDs: nil,
+			wantIDs: []string{sugOpenOld},
+		},
+		{
+			name:    "kind filter keeps the caching rows",
+			filter:  store.SuggestionFilter{Kind: store.SuggestionCaching},
+			wantIDs: []string{sugApproved, sugOpenNew},
 		},
 	}
 

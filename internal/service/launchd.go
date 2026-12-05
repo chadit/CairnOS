@@ -45,7 +45,7 @@ func planLaunchdSetup(host *Host, opts Options) Plan {
 	envFile := envFilePath(opts.Home, false)
 	logPath := filepath.Join(opts.Home, "logs", "serve.log")
 
-	secretsFile := SecretsEnvFile(opts.Home, false)
+	secretsFile := opts.secretsFile()
 
 	// launchd has no EnvironmentFile, so the preamble sources both files in the
 	// same order systemd would read them: the hand-written one first, then the
@@ -80,6 +80,7 @@ func planLaunchdSetup(host *Host, opts Options) Plan {
 		Notices: []string{
 			"config and data: " + opts.Home,
 			"secrets env file: " + envFile,
+			generatedEnvNotice(secretsFile),
 			"logs: " + logPath,
 		},
 	}

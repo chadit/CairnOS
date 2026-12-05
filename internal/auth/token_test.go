@@ -399,7 +399,7 @@ func TestEdDSARejectsHS256ConfusionToken(t *testing.T) {
 	clock := authtest.NewClock(baseTime())
 	authn, _, pubPath := newEdDSAAuthenticator(t, clock)
 
-	pubPEM, err := os.ReadFile(pubPath) // #nosec G304 -- test-owned temp path
+	pubPEM, err := os.ReadFile(pubPath)
 	if err != nil {
 		t.Fatalf("read public key PEM: %v", err)
 	}
@@ -487,8 +487,37 @@ func TestRevokeTokenBlocksImmediately(t *testing.T) {
 		t.Fatalf("Verify before revocation: %v", err)
 	}
 
-	if err := authn.RevokeToken(t.Context(), claims.ID); err != nil {
+	if err := authn.RevokeToken(t.Context(), claims.Workspace, claims.ID); err != nil {
 		t.Fatalf("RevokeToken: %v", err)
+	}
+
+	if _, err := authn.Verify(t.Context(), token); !errors.Is(err, auth.ErrTokenRevoked) {
+		t.Fatalf("Verify after revocation = %v, want ErrTokenRevoked", err)
+	}
+}
+
+// TestRevokeTokenFindsAnEmptyWorkspaceMintInDefault covers a token minted with
+// no workspace, as a pre-tenancy caller mints. It acts in the default
+// workspace, so a default-workspace revoke, the workspace the API stamps for
+// such a caller, has to find and deny it.
+func TestRevokeTokenFindsAnEmptyWorkspaceMintInDefault(t *testing.T) {
+	t.Parallel()
+
+	clock := authtest.NewClock(baseTime())
+	authn, _ := newHS256Authenticator(t, clock)
+
+	token, _, err := authn.MintForSubject(t.Context(), "subject-without-workspace", "", []string{auth.ScopeReadRun})
+	if err != nil {
+		t.Fatalf("MintForSubject: %v", err)
+	}
+
+	claims, err := authn.Verify(t.Context(), token)
+	if err != nil {
+		t.Fatalf("Verify before revocation: %v", err)
+	}
+
+	if err := authn.RevokeToken(t.Context(), "default", claims.ID); err != nil {
+		t.Fatalf("RevokeToken from the default workspace: %v", err)
 	}
 
 	if _, err := authn.Verify(t.Context(), token); !errors.Is(err, auth.ErrTokenRevoked) {
@@ -513,7 +542,7 @@ func TestRevokeKeyBlocksEveryToken(t *testing.T) {
 		t.Fatalf("second Login: %v", err)
 	}
 
-	if err := authn.RevokeKey(t.Context(), key.ID); err != nil {
+	if err := authn.RevokeKey(t.Context(), key.Workspace, key.ID); err != nil {
 		t.Fatalf("RevokeKey: %v", err)
 	}
 
@@ -569,7 +598,7 @@ func TestRevokeHonorsRealExpAfterTTLDrop(t *testing.T) {
 	// The operator lowers access_token_ttl to 1h and revokes through the
 	// short-TTL authenticator over the same store.
 	shortLived := newAuthenticatorWithTTL(t, store, clock, time.Hour)
-	if err := shortLived.RevokeToken(t.Context(), claims.ID); err != nil {
+	if err := shortLived.RevokeToken(t.Context(), claims.Workspace, claims.ID); err != nil {
 		t.Fatalf("RevokeToken: %v", err)
 	}
 
@@ -596,7 +625,7 @@ func TestRevokeKeyKeepsKeyMinting(t *testing.T) {
 		t.Fatalf("pre-revoke Login: %v", err)
 	}
 
-	if revokeKeyErr := authn.RevokeKey(t.Context(), key.ID); revokeKeyErr != nil {
+	if revokeKeyErr := authn.RevokeKey(t.Context(), key.Workspace, key.ID); revokeKeyErr != nil {
 		t.Fatalf("RevokeKey: %v", revokeKeyErr)
 	}
 
@@ -635,7 +664,7 @@ func TestDenylistPruneDropsExpiredRows(t *testing.T) {
 		t.Fatalf("Verify: %v", err)
 	}
 
-	if revokeTokenErr := authn.RevokeToken(t.Context(), claims.ID); revokeTokenErr != nil {
+	if revokeTokenErr := authn.RevokeToken(t.Context(), claims.Workspace, claims.ID); revokeTokenErr != nil {
 		t.Fatalf("RevokeToken: %v", revokeTokenErr)
 	}
 

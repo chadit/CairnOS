@@ -1,6 +1,7 @@
 package autonomic_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -400,5 +401,82 @@ func TestApplyThenReannotateReplacesBlock(t *testing.T) {
 		// The marker text appears twice per block (begin and end). Two markers
 		// means exactly one block, so re-apply replaced rather than stacked.
 		t.Errorf("annotation marker count = %d, want 2 (one block, begin+end)", got)
+	}
+}
+
+// linkOutside swaps the fixture's workflow file for a hard link to a copy of it
+// outside the workflows directory, returning that copy's path and bytes.
+func linkOutside(t *testing.T, fix *fixture) (string, string) {
+	t.Helper()
+
+	body := fix.readWorkflow(t)
+	outside := filepath.Join(t.TempDir(), "operator.toml")
+
+	if err := os.WriteFile(outside, []byte(body), 0o600); err != nil {
+		t.Fatalf("write the outside file: %v", err)
+	}
+
+	if err := os.Remove(fix.workflowPath); err != nil {
+		t.Fatalf("remove the workflow file to link it: %v", err)
+	}
+
+	if err := os.Link(outside, fix.workflowPath); err != nil {
+		t.Fatalf("hard-link the workflow file: %v", err)
+	}
+
+	return outside, body
+}
+
+// TestApplierReplacesAHardLinkedWorkflow covers both writes the applier makes.
+// When the workflow file is a hard link to a file outside the workflows
+// directory, apply and revert replace the entry, and the outside file keeps its
+// bytes.
+func TestApplierReplacesAHardLinkedWorkflow(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		write      func(ctx context.Context, fix *fixture) error
+		name       string
+		applyFirst bool
+	}{
+		{name: "apply", write: func(ctx context.Context, fix *fixture) error {
+			_, err := fix.applier.Apply(ctx, suggestionIDOne)
+
+			return err
+		}},
+		{name: "revert", applyFirst: true, write: func(ctx context.Context, fix *fixture) error {
+			_, err := fix.applier.Revert(ctx, workflowName)
+
+			return err
+		}},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fix := newFixture(t, true)
+			seedApproved(t, fix.db, suggestionIDOne, store.SuggestionCaching)
+
+			if tt.applyFirst {
+				if _, err := fix.applier.Apply(t.Context(), suggestionIDOne); err != nil {
+					t.Fatalf("apply before the revert: %v", err)
+				}
+			}
+
+			outside, body := linkOutside(t, fix)
+
+			if err := tt.write(t.Context(), fix); err != nil {
+				t.Fatalf("%s: %v", tt.name, err)
+			}
+
+			if got, err := os.ReadFile(outside); err != nil || string(got) != body {
+				t.Fatalf("outside file = %q, %v; want its own bytes kept", got, err)
+			}
+
+			if fix.readWorkflow(t) == body {
+				t.Fatalf("%s left the workflow file unchanged, so the case proves nothing", tt.name)
+			}
+		})
 	}
 }

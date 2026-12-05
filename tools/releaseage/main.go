@@ -23,9 +23,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/chadit/CairnOS/internal/releaseage"
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // The commands this tool answers.
@@ -122,11 +124,13 @@ func report(updates []releaseage.Update, err error) error {
 	return nil
 }
 
-// withFile opens a file the caller named for read and hands it to use.
+// withFile opens a file the caller named for read and hands it to use. The
+// open is confined to the file's own directory, so a link that leads out of it
+// or a name that is not a regular file is refused rather than read.
 func withFile(path string, use func(io.Reader) error) error {
-	file, err := os.Open(path) // #nosec G304 G703 -- update-deps.sh names files in its own scratch directory or the tree
+	file, err := rootfile.OpenIn(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
-		return fmt.Errorf("open %s: %w", path, err)
+		return fmt.Errorf("open an input file: %w", err)
 	}
 
 	defer func() { _ = file.Close() }()

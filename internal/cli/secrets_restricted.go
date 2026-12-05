@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/chadit/CairnOS/internal/config"
+	"github.com/chadit/CairnOS/internal/service"
 )
 
 // restrictedKeyWarning is logged, with the key, each time a restricted run
@@ -67,6 +68,41 @@ type pathSetting struct {
 	key      string
 	value    string
 	fallback string
+}
+
+// envFileSetting is the env_file key as the config gave it. The pull writes
+// the file it resolves to, and the update hashes the same file around the pull.
+func envFileSetting(block *config.Bitwarden) pathSetting {
+	return pathSetting{key: "env_file", value: block.EnvFile, fallback: config.DefaultBitwardenEnvFile}
+}
+
+// pulledEnvFile is the env file `secrets pull --dir home` writes, with
+// --system when system is set, so the update hashes and the unit loads the file
+// the pull changes. A system run is always restricted: setup hands the home to
+// the service account, so later root pulls take the default under /etc/cairnos.
+func (a *App) pulledEnvFile(home string, system bool) (string, error) {
+	configPath := filepath.Join(home, configFileName)
+
+	cfg, err := config.LoadWith(configPath, a.envLookup())
+	if err != nil {
+		return "", fmt.Errorf("load %s: %w", configPath, err)
+	}
+
+	if cfg.Secrets.Bitwarden == nil {
+		return service.SecretsEnvFile(home, system), nil
+	}
+
+	restricted := system
+	if !restricted {
+		restricted, err = a.homeRestricted(home)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	opts := pullOptions{dir: home, cfg: &cfg, lookup: a.envLookup(), system: system, restricted: restricted}
+
+	return a.blockPath(opts, envFileSetting(cfg.Secrets.Bitwarden))
 }
 
 // credentialsSetting is the credentials_file key as the config gave it.

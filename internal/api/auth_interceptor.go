@@ -27,11 +27,13 @@ type Authenticator interface {
 	// returns its claims for scope enforcement.
 	Verify(ctx context.Context, token string) (*auth.Claims, error)
 
-	// RevokeToken denylists one token id.
-	RevokeToken(ctx context.Context, jti string) error
+	// RevokeToken denylists one token id minted in workspace, refusing any
+	// other with auth.ErrRevokeTargetNotFound.
+	RevokeToken(ctx context.Context, workspace, jti string) error
 
-	// RevokeKey denylists every live token minted from one access key.
-	RevokeKey(ctx context.Context, keyID string) error
+	// RevokeKey denylists every live token minted from one access key in
+	// workspace, refusing any other with auth.ErrRevokeTargetNotFound.
+	RevokeKey(ctx context.Context, workspace, keyID string) error
 }
 
 // Metadata keys a bearer token may arrive under: native gRPC clients send

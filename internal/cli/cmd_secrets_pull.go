@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/chadit/CairnOS/internal/atomicfile"
 	"github.com/chadit/CairnOS/internal/bitwarden"
 	"github.com/chadit/CairnOS/internal/config"
 	"github.com/chadit/CairnOS/internal/environ"
@@ -196,9 +197,7 @@ func (a *App) pullBitwarden(
 
 	a.warnMissingImplied(label, opts.cfg, values)
 
-	target, err := a.blockPath(opts, pathSetting{
-		key: "env_file", value: block.EnvFile, fallback: config.DefaultBitwardenEnvFile,
-	})
+	target, err := a.blockPath(opts, envFileSetting(block))
 	if err != nil {
 		a.printErrf("%s: %v\n", label, err)
 
@@ -246,12 +245,18 @@ func (a *App) warnMissingImplied(label string, cfg *config.Config, values map[st
 }
 
 // resolve decides where one of the two files lives. A configured value goes
-// through resolveHomePath. A default goes through the service package, which is
-// what decides where the unit reads from: a system unit loads /etc/cairnos,
-// never the home.
+// through resolveHomePath and is cleaned, since an absolute one arrives as
+// written: the pull, the update and the unit then name one spelling of the
+// file, and systemd would drop an unnormalized one. A default goes through the
+// service package, which decides where the unit reads from.
 func (o pullOptions) resolve(configured, fallback string) (string, error) {
 	if configured != fallback {
-		return resolveHomePath(o.dir, configured, o.lookup)
+		resolved, err := resolveHomePath(o.dir, configured, o.lookup)
+		if err != nil {
+			return "", err
+		}
+
+		return filepath.Clean(resolved), nil
 	}
 
 	if fallback == config.DefaultBitwardenEnvFile {
@@ -377,91 +382,22 @@ func resolveHomePath(dir, path string, lookup environ.Lookup) (string, error) {
 	return filepath.Join(home, underHome), nil
 }
 
-// writeFileAtomic writes through a temp file in the same directory and renames,
-// so a failure part way leaves the previous file intact rather than a truncated
-// one the service would start against. The replaced file keeps its owner, as an
-// in-place write would. The temp file is removed on every failure path, so a
-// failed pull leaves nothing behind.
+// writeFileAtomic replaces path through a temp file and a rename, so a failure
+// part way leaves the previous file intact rather than a truncated one the
+// service would start against. The replaced file keeps its owner, as an
+// in-place write would, which is the decision this wrapper adds.
 func (a *App) writeFileAtomic(path string, content []byte, perm os.FileMode) error {
 	uid, gid, chown, err := ownerToKeep(path)
 	if err != nil {
 		return err
 	}
 
-	dir := filepath.Dir(path)
-
-	tempPath, err := stageTemp(path, content, tempMode{perm: perm, uid: uid, gid: gid, chown: chown})
-	if err != nil {
-		return err
-	}
-
-	if err := os.Rename(tempPath, path); err != nil {
-		return errors.Join(fmt.Errorf("replace %s: %w", path, err), removeLeftover(tempPath))
-	}
-
-	if err := syncDir(dir); err != nil {
-		a.logger.Warn("the rename landed but the directory was not flushed",
-			"dir", dir, "error", err)
+	mode := atomicfile.Mode{Perm: perm, UID: uid, GID: gid, Chown: chown}
+	if err := atomicfile.Replace(path, content, mode, a.logger); err != nil {
+		return fmt.Errorf("write %s by rename: %w", path, err)
 	}
 
 	return nil
-}
-
-// createFileAtomic publishes content at path only when nothing is there yet.
-// The hard link fails on an existing name, so a file that appeared since the
-// caller looked is kept rather than replaced, and the content is whole before
-// the name exists.
-func (a *App) createFileAtomic(path string, content []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-
-	tempPath, err := stageTemp(path, content, tempMode{perm: perm})
-	if err != nil {
-		return err
-	}
-
-	var linkErr error
-
-	if err := os.Link(tempPath, path); err != nil {
-		linkErr = fmt.Errorf("create %s: %w", path, err)
-	}
-
-	if err := errors.Join(linkErr, removeLeftover(tempPath)); err != nil {
-		return err
-	}
-
-	if err := syncDir(dir); err != nil {
-		a.logger.Warn("the file landed but the directory was not flushed", "dir", dir, "error", err)
-	}
-
-	return nil
-}
-
-// tempMode is how stageTemp leaves its file: the mode, and the owner to set
-// when chown is true. The owner is set on the open file, so a link another
-// account plants at the temp name in a folder it owns is never followed.
-type tempMode struct {
-	uid   int
-	gid   int
-	perm  os.FileMode
-	chown bool
-}
-
-// stageTemp writes content to a fresh temp file beside path, named after it,
-// leaves it as mode says, and returns its path, removing it again when the
-// write fails.
-func stageTemp(path string, content []byte, mode tempMode) (string, error) {
-	dir := filepath.Dir(path)
-
-	temp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
-	if err != nil {
-		return "", fmt.Errorf("create a temp file in %s: %w", dir, err)
-	}
-
-	if err := finishTempFile(temp, content, mode); err != nil {
-		return "", errors.Join(err, removeLeftover(temp.Name()))
-	}
-
-	return temp.Name(), nil
 }
 
 // ownerToKeep returns the owner a replace of path must restore, and whether a
@@ -485,56 +421,4 @@ func (a *App) reportNoVault(label, configPath string) int {
 	a.printOutf("%s: no [secrets.bitwarden] block in %s, nothing to do\n", label, configPath)
 
 	return ExitOK
-}
-
-// syncDir flushes the directory entry the rename created, which is what makes
-// the rename survive a crash now that the contents are already synced. A
-// filesystem that refuses the call still has the file in place, so the caller
-// warns rather than failing a deploy that worked.
-func syncDir(dir string) error {
-	handle, err := os.Open(dir) // #nosec G304 -- the directory holds the target file
-	if err != nil {
-		return fmt.Errorf("open %s to flush the rename: %w", dir, err)
-	}
-
-	defer func() { _ = handle.Close() }()
-
-	if err := handle.Sync(); err != nil {
-		return fmt.Errorf("flush %s: %w", dir, err)
-	}
-
-	return nil
-}
-
-// finishTempFile writes the body, sets the mode and any owner to keep, and
-// closes, so writeFileAtomic has one error path to clean up after. The close
-// error is returned, because a close on a file written through can still
-// report a failed flush. The chmod states the mode the unit depends on rather
-// than inheriting os.CreateTemp's.
-func finishTempFile(temp *os.File, content []byte, mode tempMode) (err error) {
-	defer func() {
-		if closeErr := temp.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("close %s: %w", temp.Name(), closeErr)
-		}
-	}()
-
-	if _, err := temp.Write(content); err != nil {
-		return fmt.Errorf("write %s: %w", temp.Name(), err)
-	}
-
-	if err := temp.Chmod(mode.perm); err != nil {
-		return fmt.Errorf("set the mode of %s: %w", temp.Name(), err)
-	}
-
-	if mode.chown {
-		if err := temp.Chown(mode.uid, mode.gid); err != nil {
-			return fmt.Errorf("keep the owner on %s: %w", temp.Name(), err)
-		}
-	}
-
-	if err := temp.Sync(); err != nil {
-		return fmt.Errorf("flush %s: %w", temp.Name(), err)
-	}
-
-	return nil
 }

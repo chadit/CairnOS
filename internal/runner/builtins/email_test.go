@@ -184,6 +184,11 @@ const (
 
 	// smtpRefuseThere answers with the script's reply and keeps serving.
 	smtpRefuseThere
+
+	// smtpAnswerLater reports, waits until the script's answer channel closes
+	// and then for the script's delay, then answers with the script's reply and
+	// keeps serving. A case ends its caller's context in that gap.
+	smtpAnswerLater
 )
 
 // scriptedSMTP serves one SMTP conversation on a loopback listener the test
@@ -235,13 +240,17 @@ func scriptedSMTP(t *testing.T, script smtpScript) (int64, <-chan struct{}) {
 }
 
 // smtpScript is the line the fixture server watches for, what it does there,
-// the reply a refusal sends, the channel a stall reports on, and the one the
-// cleanup closes to let a stall go. scriptedSMTP fills in the two channels.
+// the reply a refusal or late answer sends, the channel a stall reports on, the
+// one the cleanup closes to let the server go, the one a case closes to let a
+// late answer go, and that answer's delay. scriptedSMTP fills in stalled and
+// release.
 type smtpScript struct {
 	stalled chan<- struct{}
 	release <-chan struct{}
+	answer  <-chan struct{}
 	at      string
 	reply   string
+	delay   time.Duration
 	action  smtpAction
 }
 
@@ -296,6 +305,10 @@ func (s smtpScript) act() (string, bool) {
 	switch s.action {
 	case smtpRefuseThere:
 		return s.reply + "\r\n", true
+	case smtpAnswerLater:
+		signalArrival(s.stalled)
+
+		return s.answerLater()
 	case smtpStallThere:
 		signalArrival(s.stalled)
 		<-s.release
@@ -304,6 +317,23 @@ func (s smtpScript) act() (string, bool) {
 	}
 
 	return "", false
+}
+
+// answerLater waits until the case closes answer, then for the script's delay,
+// and returns the reply. It gives up when the cleanup releases the server.
+func (s smtpScript) answerLater() (string, bool) {
+	select {
+	case <-s.answer:
+	case <-s.release:
+		return "", false
+	}
+
+	select {
+	case <-time.After(s.delay):
+		return s.reply + "\r\n", true
+	case <-s.release:
+		return "", false
+	}
 }
 
 // smtpReply is the fixture server's answer to one line, and whether the next
@@ -326,8 +356,8 @@ func smtpReply(command string, inData bool) (string, bool) {
 // TestEmailCallerStopEndsAStalledConversation ends the caller's context while
 // the SMTP server stalls before its greeting, at EHLO during the login, or
 // after the message body. net/smtp takes no context, so the runner closes the
-// connection when the context ends: Execute comes back promptly, unclassified,
-// with the context's error kept, not after the server's stall.
+// connection when the context ends, after the reply grace in the last case:
+// Execute comes back promptly, unclassified, with the context's error kept.
 func TestEmailCallerStopEndsAStalledConversation(t *testing.T) {
 	t.Parallel()
 
@@ -521,5 +551,126 @@ func TestEmailDataFailureTakesItsClassFromTheReply(t *testing.T) {
 				t.Fatalf("server reply code in the chain = %d, want %d (%v)", gotReply, tt.wantReply, err)
 			}
 		})
+	}
+}
+
+// TestEmailCallerStopAfterTheBodyKeepsTheServersReply ends the caller's context
+// once the server has the whole message, then lets the server answer. The
+// server may already have accepted the message, so a reply inside the grace is
+// the result: success for a 250, and the reply's own class for a refusal.
+func TestEmailCallerStopAfterTheBodyKeepsTheServersReply(t *testing.T) {
+	t.Parallel()
+
+	// The reply codes the refusal rows expect back in the chain, and how long
+	// the server waits after the stop before it answers. The wait is well inside
+	// the runner's 2-second grace, and long enough that a close at the stop
+	// always beats the reply.
+	const (
+		refused    = 554
+		tryLater   = 451
+		replyDelay = 200 * time.Millisecond
+	)
+
+	replies := []struct {
+		name      string
+		reply     string
+		wantClass runner.ErrorClass
+		wantReply int
+	}{
+		{name: "250 accepted", reply: "250 queued after the stop"},
+		{name: "554 refused", reply: "554 refused after the stop", wantClass: runner.ClassPermanent, wantReply: refused},
+		{name: "451 later", reply: "451 try again after the stop", wantClass: runner.ClassTransient, wantReply: tryLater},
+	}
+
+	for _, tt := range replies {
+		for _, stop := range stopCases() {
+			t.Run(tt.name+"/"+stop.name, func(t *testing.T) {
+				t.Parallel()
+
+				answer := make(chan struct{})
+				port, arrived := scriptedSMTP(t, smtpScript{at: smtpAtDataEnd, action: smtpAnswerLater, reply: tt.reply, answer: answer, delay: replyDelay})
+
+				mail, err := builtins.NewEmail(map[string]any{hostKey: loopbackHost, portKey: port, fromKey: testSender}, environ.Map(nil))
+				if err != nil {
+					t.Fatalf("new email: %v", err)
+				}
+
+				ended := &handEnded{done: make(chan struct{}), err: stop.cause}
+				done := make(chan error, oneShotBufferSize)
+
+				go func() {
+					_, execErr := mail.Execute(ended, emailTask(map[string]any{toKey: testRecipient, bodyKey: testBody}))
+					done <- execErr
+				}()
+
+				select {
+				case <-arrived:
+				case execErr := <-done:
+					t.Fatalf("execute ended before the server had the whole message: %v", execErr)
+				}
+
+				close(ended.done)
+				close(answer)
+
+				var execErr error
+
+				select {
+				case execErr = <-done:
+				case <-time.After(promptStop):
+					t.Fatalf("execute still waiting %v after the server answered", promptStop)
+				}
+
+				requireReplyVerdict(t, execErr, tt.wantClass, tt.wantReply)
+			})
+		}
+	}
+}
+
+// requireReplyVerdict fails unless err is what the server's answer to the end
+// of a message calls for: nil when wantReply is zero, and otherwise an
+// email.send of wantClass with the reply's code in its chain.
+func requireReplyVerdict(t *testing.T, err error, wantClass runner.ErrorClass, wantReply int) {
+	t.Helper()
+
+	if wantReply == 0 {
+		if err != nil {
+			t.Fatalf("execute = %v, want the accepted message reported as sent", err)
+		}
+
+		return
+	}
+
+	classified := classifiedError(t, err)
+	if classified.Class != wantClass || classified.Code != builtins.EmailName+".send" {
+		t.Fatalf("class/code = %v/%q, want %v/email.send (%v)", classified.Class, classified.Code, wantClass, err)
+	}
+
+	if reply, replied := errors.AsType[*textproto.Error](err); !replied || reply.Code != wantReply {
+		t.Fatalf("error %v does not carry the server's %d reply", err, wantReply)
+	}
+}
+
+// TestEmailLiveContextWaitsPastTheGraceForTheReply covers a slow server that
+// answers 250 more than 2 seconds after the end of the message, with the
+// caller's context live throughout. The grace applies only after a stop, so the
+// runner keeps waiting and the send succeeds.
+func TestEmailLiveContextWaitsPastTheGraceForTheReply(t *testing.T) {
+	t.Parallel()
+
+	// pastTheGrace is longer than the runner's 2-second grace.
+	const pastTheGrace = 2500 * time.Millisecond
+
+	answer := make(chan struct{})
+	close(answer)
+
+	port, _ := scriptedSMTP(t, smtpScript{at: smtpAtDataEnd, action: smtpAnswerLater, reply: "250 queued slowly", answer: answer, delay: pastTheGrace})
+
+	mail, err := builtins.NewEmail(map[string]any{hostKey: loopbackHost, portKey: port, fromKey: testSender}, environ.Map(nil))
+	if err != nil {
+		t.Fatalf("new email: %v", err)
+	}
+
+	if _, err := mail.Execute(t.Context(), emailTask(map[string]any{toKey: testRecipient, bodyKey: testBody})); err != nil {
+		t.Fatalf("execute = %v, want the slow 250 reported as sent", err)
 	}
 }

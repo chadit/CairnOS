@@ -332,3 +332,22 @@ func TestLoadHashCoversIncludedFile(t *testing.T) {
 		t.Fatal("hash did not change after the prompt file changed")
 	}
 }
+
+// TestLoadStdinFileFollowsALinkInsideTheDirectory covers the link the include
+// reader promises to follow: a relative link to a file in the workflow's own
+// directory loads that file's text.
+func TestLoadStdinFileFollowsALinkInsideTheDirectory(t *testing.T) {
+	t.Parallel()
+
+	path := stageWorkflow(t, includeFlowOn("exec", `"link.md"`), map[string]string{promptFile: promptText})
+	symlinktest.Link(t, promptFile, filepath.Join(filepath.Dir(path), "link.md"))
+
+	flow, err := workflow.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	if got := flow.Actions["summarize"].Params["stdin"]; got != promptText {
+		t.Fatalf("stdin = %q, want the linked file's text %q", got, promptText)
+	}
+}

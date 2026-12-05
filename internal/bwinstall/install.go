@@ -27,6 +27,7 @@ import (
 	"github.com/chadit/CairnOS/internal/cairnerr"
 	"github.com/chadit/CairnOS/internal/environ"
 	"github.com/chadit/CairnOS/internal/execretry"
+	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
 // Canonical codes, one per step, so a failure says which part of the install
@@ -275,7 +276,7 @@ func sidecarPath(dest string) string {
 func writtenByThisTool(opts *Options, digest string) bool {
 	path := sidecarPath(opts.Dest)
 
-	recorded, err := os.ReadFile(path) // #nosec G304 -- the path is the install destination plus a fixed suffix
+	recorded, err := rootfile.ReadIn(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		opts.log().Debug("no recorded digest beside the installed binary", "path", path, "error", err)
 
@@ -312,20 +313,22 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// FileDigest hashes a file on disk. The vault commands use it to compare the bw
-// they found on PATH against the pin, which is the same question this package
-// asks about its own destination.
+// FileDigest hashes a file on disk. The vault commands use it to check that
+// the bw CairnOS installed still hashes to the pin, which is the same question
+// this package asks about its own destination. A link is followed, since what
+// runs is its target, and a FIFO or a directory fails the checksum rather than
+// hanging.
 func FileDigest(path string) (string, error) {
-	file, err := os.Open(path) // #nosec G304 -- the caller names the file it wants hashed
+	file, err := rootfile.OpenFollowingLinks(path)
 	if err != nil {
-		return "", &cairnerr.Error{Code: CodeChecksum, Message: fmt.Sprintf("open %s: %v", path, err), Cause: err}
+		return "", &cairnerr.Error{Code: CodeChecksum, Message: fmt.Sprintf("open the binary: %v", err), Cause: err}
 	}
 
 	defer func() { _ = file.Close() }()
 
 	sum, err := EntryDigest(file)
 	if err != nil {
-		return "", &cairnerr.Error{Code: CodeChecksum, Message: fmt.Sprintf("read %s: %v", path, err), Cause: err}
+		return "", &cairnerr.Error{Code: CodeChecksum, Message: fmt.Sprintf("read the binary: %v", err), Cause: err}
 	}
 
 	return sum, nil
@@ -378,7 +381,7 @@ func ProbeVersion(ctx context.Context, lookup environ.Lookup, binary string, tim
 	defer cancel()
 
 	out, err := execretry.Output(probe, func() (*exec.Cmd, error) {
-		command := exec.CommandContext(probe, binary, "--version") // #nosec G204 -- the caller names the binary to probe
+		command := exec.CommandContext(probe, binary, "--version")
 		// The whole environment mirrors the allowlist the Bitwarden client
 		// builds for its own children, minus the vault variables, which a
 		// version probe never needs.

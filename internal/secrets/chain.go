@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/chadit/CairnOS/internal/redact"
 )
 
 // Source is the one-method shape every secret origin satisfies: the env source,
@@ -16,6 +18,7 @@ type Source interface {
 // ChainSource tries each of its sources in order. Build one with Chain, which
 // sets the order that decides which source shadows which.
 type ChainSource struct {
+	known   *redact.Known
 	sources []Source
 }
 
@@ -27,20 +30,30 @@ type ChainSource struct {
 // Only ErrNotFound falls through; any other error returns, so a broken store
 // never masks a value with env.
 func Chain(sources ...Source) *ChainSource {
-	return &ChainSource{sources: sources}
+	return &ChainSource{known: &redact.Known{}, sources: sources}
+}
+
+// Known returns the set of every value Get has returned, which the run store's
+// writers redact against. Every reference a workflow, a credential or the
+// webhook ingress resolves goes through Get, so this is the one place that sees
+// them all.
+func (c *ChainSource) Known() *redact.Known {
+	return c.known
 }
 
 // Get resolves name through the chain. It returns the first source's value or
 // the first non-ErrNotFound error. When every source misses, it returns their
 // misses joined, so each source's own hint survives: a chain of only Env still
 // tells the operator which variable to set. The joined error matches
-// ErrNotFound.
+// ErrNotFound. A value it returns is added to Known first.
 func (c *ChainSource) Get(ctx context.Context, name string) (string, error) {
 	misses := make([]error, 0, len(c.sources))
 
 	for _, source := range c.sources {
 		value, err := source.Get(ctx, name)
 		if err == nil {
+			c.known.Add(value)
+
 			return value, nil
 		}
 
