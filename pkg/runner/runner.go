@@ -37,12 +37,6 @@ type Streamer interface {
 	ExecuteStream(ctx context.Context, task *Task, out chan<- Chunk) (Result, error)
 }
 
-// Closer releases resources (processes, connections, file handles) when the
-// engine shuts down. Called once at engine stop.
-type Closer interface {
-	Close() error
-}
-
 // Describer makes a runner usable as an agent-loop tool: the descriptor is
 // what the driver model sees when deciding to call it. A runner without
 // Describer cannot appear in an agent action's tools list.

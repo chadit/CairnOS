@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 
 	"github.com/chadit/CairnOS/internal/registry"
@@ -101,7 +102,7 @@ func (r *Registry) Close() error {
 	var errs []error
 
 	for name, instance := range r.Snapshot() {
-		closer, ok := instance.(Closer)
+		closer, ok := instance.(io.Closer)
 		if !ok {
 			continue
 		}

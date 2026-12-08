@@ -1221,7 +1221,7 @@ assert_logged() {
 # Returns 0 always; records a failure through fail.
 assert_error_names() {
 	local name="$1" dir="$2" text="$3"
-	grep '^E: ' "${dir}/stderr" | grep -qF -- "$text" || fail "${name}: no error line names: ${text}"
+	grep -qF -- "$text" < <(grep '^E: ' "${dir}/stderr" || true) || fail "${name}: no error line names: ${text}"
 }
 
 # assert_requires fails the case unless go.mod requires the module at the
