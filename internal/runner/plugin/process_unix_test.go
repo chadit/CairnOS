@@ -30,6 +30,24 @@ func requireProcessGone(t *testing.T, pid int) {
 	}
 }
 
+// requireProcessStopped blocks until the child reports its stop, because on
+// Linux kill can return while a thread of the plugin still runs and answers.
+// The runner's own wait asks only for an exit, so this one cannot take it.
+// Darwin's Stopped() is false for a SIGSTOP stop, so the check rules out an
+// exit instead.
+func requireProcessStopped(t *testing.T, pid int) {
+	t.Helper()
+
+	var status syscall.WaitStatus
+	if _, err := syscall.Wait4(pid, &status, syscall.WUNTRACED, nil); err != nil {
+		t.Fatalf("wait for plugin process %d to stop: %v", pid, err)
+	}
+
+	if status.Exited() || status.Signaled() {
+		t.Fatalf("plugin process %d ended instead of stopping (status %#x)", pid, uint32(status))
+	}
+}
+
 // TestPluginValidatePastItsOwnLimitIsATransientTimeout covers a plugin that
 // stops answering during Validate. That round trip runs under the runner's own
 // limit, not a caller's, so the runner names the ending: a transient
@@ -52,6 +70,8 @@ func TestPluginValidatePastItsOwnLimitIsATransientTimeout(t *testing.T) {
 			t.Errorf("resume plugin process %d: %v", pid, err)
 		}
 	})
+
+	requireProcessStopped(t, pid)
 
 	err := plug.Validate(echoTask(map[string]any{messageKey: greeting}))
 

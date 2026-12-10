@@ -12,7 +12,9 @@ name: ci
 # once the repository is public.
 on:
   push:
-    branches: ['**']
+    # The PR automation pushes a commit to review-ledger for every review
+    # ledger update. Those commits change no code, so they start no CI run.
+    branches: ['**', '!review-ledger']
   pull_request:
   workflow_call:
 

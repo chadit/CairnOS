@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/oklog/ulid/v2"
 
 	"github.com/chadit/CairnOS/internal/vault"
@@ -99,7 +100,14 @@ func seedPGIDKeyed(t *testing.T, schema string) {
 
 	ctx := t.Context()
 
-	conn, err := pgx.Connect(ctx, integration.DSN(t))
+	// The shared DSN carries pool_max_conns, which only the pool parser removes.
+	// A plain connect would send it to the server as a setting it rejects.
+	cfg, err := pgxpool.ParseConfig(integration.DSN(t))
+	if err != nil {
+		t.Fatalf("parse the seed connection address: %v", err)
+	}
+
+	conn, err := pgx.ConnectConfig(ctx, cfg.ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to seed the old vault schema: %v", err)
 	}
