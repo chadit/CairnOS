@@ -115,13 +115,13 @@ func (r *scheduleEnqueueRunner) Fire(ctx context.Context, sched *scheduler.Sched
 
 	if inserted {
 		r.logger.Info("scheduled occurrence enqueued",
-			"schedule", sched.ID, "workflow", sched.WorkflowName, "fire", sched.NextFire)
+			logKeySchedule, sched.ID, "workflow", sched.WorkflowName, "fire", sched.NextFire)
 
 		return nil
 	}
 
 	r.logger.Debug("scheduled occurrence already queued",
-		"schedule", sched.ID, "workflow", sched.WorkflowName, "fire", sched.NextFire)
+		logKeySchedule, sched.ID, "workflow", sched.WorkflowName, "fire", sched.NextFire)
 
 	return nil
 }
@@ -540,7 +540,7 @@ func (r *PollAwareRunner) Fire(ctx context.Context, sched *scheduler.Schedule) e
 
 	if reason, blocked := r.reach.Blocked(ctx, sched.WorkflowName); blocked {
 		r.logger.Info("skipping fire while a required host is unreachable",
-			"schedule", sched.ID, "workflow", flow.Name, "reason", reason)
+			logKeySchedule, sched.ID, "workflow", flow.Name, "reason", reason)
 
 		return nil
 	}
@@ -560,7 +560,7 @@ func (r *PollAwareRunner) Fire(ctx context.Context, sched *scheduler.Schedule) e
 
 	paused := r.paused(ctx, flow.Name)
 	if paused {
-		r.logger.Info("skipping poll for paused workflow", "schedule", sched.ID, "workflow", flow.Name)
+		r.logger.Info("skipping poll for paused workflow", logKeySchedule, sched.ID, "workflow", flow.Name)
 	}
 
 	// Dispatch owns the observable firing behavior (pause holds the cursor, a
@@ -623,12 +623,12 @@ func (r *PollAwareRunner) enqueueFor(sched *scheduler.Schedule, flow *workflow.W
 		}
 
 		if !inserted {
-			r.logger.Debug("poll event already queued", "schedule", sched.ID, "workflow", flow.Name, "event", event.ID)
+			r.logger.Debug("poll event already queued", logKeySchedule, sched.ID, "workflow", flow.Name, "event", event.ID)
 
 			return nil
 		}
 
-		r.logger.Info("poll event enqueued", "schedule", sched.ID, "workflow", flow.Name, "event", event.ID)
+		r.logger.Info("poll event enqueued", logKeySchedule, sched.ID, "workflow", flow.Name, "event", event.ID)
 
 		return nil
 	}

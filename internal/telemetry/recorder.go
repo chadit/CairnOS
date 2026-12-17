@@ -117,6 +117,12 @@ const (
 	bridgeOutcomeError = "error"
 )
 
+// Queued-run outcome labels for cairnos_queue_runs_total.
+const (
+	queueOutcomeOK     = "ok"
+	queueOutcomeFailed = "failed"
+)
+
 // Circuit state values and labels. The gauge encoding is fixed (0
 // closed, 1 half-open, 2 open), which differs from reliability's iota
 // order, so the mapping here is explicit.
@@ -734,10 +740,10 @@ func stateLabel(state reliability.State) string {
 // queueOutcome labels a queued run's result for the outcome attribute.
 func queueOutcome(ok bool) string {
 	if ok {
-		return "ok"
+		return queueOutcomeOK
 	}
 
-	return "failed"
+	return queueOutcomeFailed
 }
 
 // bridgeTurnOutcome labels a bridge chat turn's result for the outcome

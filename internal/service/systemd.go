@@ -198,7 +198,7 @@ func planSystemdSystemSetup(host *Host, opts Options) (Plan, error) {
 		Label: labelSystemdSystem,
 		Dirs: []Dir{
 			{Path: opts.Home, Perm: dirPerm},
-			{Path: "/etc/cairnos", Perm: dirPerm},
+			{Path: systemEnvDir, Perm: dirPerm},
 		},
 		Files: []File{
 			{Path: systemUnitPath, Content: unit, Perm: filePerm},

@@ -42,12 +42,14 @@ ssh     = "build-box"
 wrapper = "/usr/local/bin/agent-env"
 ```
 
-The launchers to probe, grouped by the protocol they speak:
+The launchers to probe, grouped by the protocol they speak. `agy` is optional
+and has no default; each launcher there runs as `<launcher> usage --json`:
 
 ```toml
 [runner.usage]
 claude = ["~/.local/bin/claude-agent", "~/.local/bin/claude-alt"]
 codex  = ["~/.local/bin/codex-agent"]
+agy    = ["~/.local/bin/agy"]
 ```
 
 `claude_gap` defaults to 65 seconds. Claude Code caches its usage answer for

@@ -140,6 +140,6 @@ func (a *Agent) recordAssistant(ctx context.Context, sessionID, content string) 
 		Content:   content,
 	})
 	if err != nil {
-		slog.WarnContext(ctx, "chat history write failed", "session", sessionID, "error", err)
+		slog.WarnContext(ctx, "chat history write failed", "session", sessionID, logKeyError, err)
 	}
 }

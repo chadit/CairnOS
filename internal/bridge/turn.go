@@ -67,7 +67,7 @@ func (c *Core) runOrDecide(ctx context.Context, inbound *Inbound) {
 	sessionID, err := c.ensureSession(ctx, inbound)
 	if err != nil {
 		c.metrics.Turn(ctx, inbound.Addr.Transport, inbound.Addr.Identity, false)
-		c.log.ErrorContext(ctx, "bridge session ensure failed", "error", err)
+		c.log.ErrorContext(ctx, "bridge session ensure failed", logKeyError, err)
 
 		return
 	}
@@ -133,7 +133,7 @@ func (c *Core) newSession(ctx context.Context, inbound *Inbound) (string, error)
 func (c *Core) startNewSession(ctx context.Context, inbound *Inbound) {
 	sessionID, err := c.newSession(ctx, inbound)
 	if err != nil {
-		c.log.ErrorContext(ctx, "bridge /new failed", "error", err)
+		c.log.ErrorContext(ctx, "bridge /new failed", logKeyError, err)
 		c.send(ctx, inbound.Out, &inbound.Addr, "Could not start a new session.")
 
 		return
@@ -147,7 +147,7 @@ func (c *Core) startNewSession(ctx context.Context, inbound *Inbound) {
 func (c *Core) replySessionID(ctx context.Context, inbound *Inbound) {
 	sessionID, err := c.ensureSession(ctx, inbound)
 	if err != nil {
-		c.log.ErrorContext(ctx, "bridge /session failed", "error", err)
+		c.log.ErrorContext(ctx, "bridge /session failed", logKeyError, err)
 		c.send(ctx, inbound.Out, &inbound.Addr, "Could not resolve this chat's session.")
 
 		return
@@ -188,7 +188,7 @@ func (c *Core) runTurn(ctx context.Context, inbound *Inbound, sessionID string) 
 	c.metrics.Turn(ctx, inbound.Addr.Transport, inbound.Addr.Identity, turnErr == nil)
 
 	if turnErr != nil {
-		c.log.ErrorContext(ctx, "bridge chat turn failed", "error", turnErr)
+		c.log.ErrorContext(ctx, "bridge chat turn failed", logKeyError, turnErr)
 
 		return
 	}
@@ -242,6 +242,6 @@ func (c *Core) send(ctx context.Context, out Outbound, addr *Address, text strin
 	if _, err := out.Send(ctx, addr, text); err != nil {
 		c.metrics.SendFailure(ctx, addr.Transport, addr.Identity)
 		c.log.ErrorContext(ctx, "bridge send failed",
-			"error", fmt.Errorf("deliver to %s %s: %w", addr.Transport, addr.ChatKey, err))
+			logKeyError, fmt.Errorf("deliver to %s %s: %w", addr.Transport, addr.ChatKey, err))
 	}
 }

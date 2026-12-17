@@ -34,7 +34,7 @@ func (a *App) cmdUsage(ctx context.Context, args []string) int {
 
 	hostFlag := flags.String(paramUsageHost, "", "configured [host.<name>] to probe (default this machine)")
 	launchersFlag := flags.String(paramUsageLaunchers, "", "comma-separated subset of the configured launchers")
-	jsonFlag := flags.Bool("json", false, "print the report as indented JSON")
+	jsonFlag := flags.Bool(flagJSON, false, "print the report as indented JSON")
 	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {

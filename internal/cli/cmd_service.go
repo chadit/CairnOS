@@ -57,7 +57,7 @@ func (a *App) cmdServiceSetup(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	systemFlag := flags.Bool("system", false, "install a machine-wide service (needs root)")
-	dryRunFlag := flags.Bool("dry-run", false, "print the plan without touching anything")
+	dryRunFlag := flags.Bool(flagDryRun, false, "print the plan without touching anything")
 	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {
@@ -166,7 +166,7 @@ func (a *App) cmdServiceUninstall(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	systemFlag := flags.Bool("system", false, "remove the machine-wide install (needs root)")
-	dryRunFlag := flags.Bool("dry-run", false, "print the plan without touching anything")
+	dryRunFlag := flags.Bool(flagDryRun, false, "print the plan without touching anything")
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code

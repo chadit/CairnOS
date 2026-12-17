@@ -37,7 +37,8 @@ The model runs on CPU. The default download is about 5 GB and the server
 holds roughly 7-9 GB of memory at a 32K context.
 `
 
-// Flag names shared by the model subcommands.
+// Flag names shared by the model subcommands. The other commands that register
+// a flag of the same name use these too, so one flag is spelled one way.
 const (
 	flagModel     = "model"
 	flagPort      = "port"
@@ -49,6 +50,7 @@ const (
 	flagDryRun    = "dry-run"
 	flagJSON      = "json"
 	flagPurge     = "purge"
+	flagStatus    = "status"
 )
 
 // Bounds for the numeric flags. A port must be a real TCP port, and the two
@@ -61,6 +63,10 @@ const (
 // stateNotInstalled is what status prints for a component that was never set
 // up, on the same line the supervisor state would otherwise occupy.
 const stateNotInstalled = "not installed"
+
+// stateUnknown is what status prints for the sidecar when this host has no
+// supervisor the service package can detect.
+const stateUnknown = "unknown"
 
 // threadHeadroom is how many CPU threads the default leaves for everything
 // else. A model server that claims every core starves the engine, the store,
@@ -708,7 +714,7 @@ func collectStatus(ctx context.Context, target *ModelTarget, opts *ModelOptions,
 func serviceState(ctx context.Context) (string, string) {
 	host, err := service.DetectHost()
 	if err != nil {
-		return "", "unknown"
+		return "", stateUnknown
 	}
 
 	install, err := service.SidecarInstall(host)

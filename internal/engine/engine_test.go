@@ -647,6 +647,10 @@ func TestOnErrorContinueFinishesIndependentBranch(t *testing.T) {
 	}
 }
 
+// errPrimaryDown is the terminal failure of the primary runner in the fallback
+// cases.
+var errPrimaryDown = errors.New("primary provider down")
+
 // TestFallbackChainServesFailedPrimary proves the mixed-model layer: when the
 // action's runner fails terminally and a fallback is configured, the engine runs
 // the fallback and the action succeeds.
@@ -654,7 +658,7 @@ func TestFallbackChainServesFailedPrimary(t *testing.T) {
 	t.Parallel()
 
 	boom := func(_ context.Context, _ *runner.Task) (any, error) {
-		return nil, errors.New("primary provider down")
+		return nil, errPrimaryDown
 	}
 
 	cfg := baseConfig()
@@ -688,7 +692,7 @@ func TestFallbackChainFailsWhenEveryProviderFails(t *testing.T) {
 	t.Parallel()
 
 	boom := func(_ context.Context, _ *runner.Task) (any, error) {
-		return nil, errors.New("primary provider down")
+		return nil, errPrimaryDown
 	}
 
 	cfg := baseConfig()
@@ -719,7 +723,7 @@ func TestPerActionFallbackServesFailedPrimary(t *testing.T) {
 	t.Parallel()
 
 	boom := func(_ context.Context, _ *runner.Task) (any, error) {
-		return nil, errors.New("primary provider down")
+		return nil, errPrimaryDown
 	}
 
 	eng, db := newTestEngine(t, baseConfig(), map[string]builtins.Func{fnBoom: boom})
@@ -752,7 +756,7 @@ func TestPerActionFallbackReplacesConfigDefault(t *testing.T) {
 	t.Parallel()
 
 	boom := func(_ context.Context, _ *runner.Task) (any, error) {
-		return nil, errors.New("primary provider down")
+		return nil, errPrimaryDown
 	}
 
 	cfg := baseConfig()
@@ -896,6 +900,10 @@ params = { fn = "boom" }
 	wantErrCode(t, work.Error, engine.CodeActionTimeout)
 }
 
+// errRunnerDeadline is the failure of a runner whose own timer fired before the
+// run's deadline marked the context done.
+var errRunnerDeadline = errors.New("the runner's own deadline passed")
+
 // TestRunPastItsDeadlineTimesOutBeforeItsTimerFires covers the moment after a
 // run's deadline and before its timer marks the context done. A runner whose
 // own timer fired first fails in that moment, and the run must still say it
@@ -905,7 +913,7 @@ func TestRunPastItsDeadlineTimesOutBeforeItsTimerFires(t *testing.T) {
 	t.Parallel()
 
 	boom := func(context.Context, *runner.Task) (any, error) {
-		return nil, errors.New("the runner's own deadline passed")
+		return nil, errRunnerDeadline
 	}
 
 	eng, db := newTestEngine(t, baseConfig(), map[string]builtins.Func{fnBoom: boom})

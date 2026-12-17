@@ -138,17 +138,17 @@ func (s *loginService) Revoke(ctx context.Context, req *cairnosv1.RevokeRequest)
 func (s *loginService) loginStatus(err error) error {
 	switch {
 	case isCredentialFailure(err):
-		s.resolveLogger().Debug("login rejected", "error", err)
+		s.resolveLogger().Debug("login rejected", logKeyError, err)
 
 		return errorStatus(codes.Unauthenticated,
 			&cairnerr.Error{Code: codeAuthUnauthenticated, Message: "invalid or disabled access key"})
 	case errors.Is(err, auth.ErrTooManyLogins):
-		s.resolveLogger().Warn("login rate limited", "error", err)
+		s.resolveLogger().Warn("login rate limited", logKeyError, err)
 
 		return errorStatus(codes.ResourceExhausted,
 			&cairnerr.Error{Code: codeAuthTooManyLogins, Message: "too many login attempts; slow down and retry"})
 	default:
-		s.resolveLogger().Error("login failed", "error", err)
+		s.resolveLogger().Error("login failed", logKeyError, err)
 
 		return errorStatus(codes.Internal, &cairnerr.Error{Code: codeInternal, Message: "login failed"})
 	}

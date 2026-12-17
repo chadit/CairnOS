@@ -258,7 +258,7 @@ func (e *Email) send(ctx context.Context, recipient, subject, body string) error
 	// A failed QUIT after the server accepted the message is not a delivery
 	// failure, so it is only logged.
 	if err := client.Quit(); err != nil {
-		slog.WarnContext(ctx, "smtp quit after delivery", "host", e.host, "error", err)
+		slog.WarnContext(ctx, "smtp quit after delivery", logKeyHost, e.host, logKeyError, err)
 	}
 
 	return nil

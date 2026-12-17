@@ -25,6 +25,12 @@ import (
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
+// Log attribute keys. They stay apart from the package's other constants that
+// share their text, because those name a different thing.
+const (
+	logKeyError = "error"
+)
+
 // readHeaderTimeout bounds slow-header clients on the HTTP listener.
 const readHeaderTimeout = 10 * time.Second
 
@@ -420,7 +426,7 @@ func (s *Server) startGRPC() {
 
 	go func() {
 		if err := s.grpcServer.Serve(s.grpcLis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-			s.logger.Error("grpc server stopped", "error", err)
+			s.logger.Error("grpc server stopped", logKeyError, err)
 		}
 	}()
 }
@@ -497,7 +503,7 @@ func (s *Server) startGateway(ctx context.Context) error {
 
 	go func() {
 		if err := s.httpServer.Serve(s.httpLis); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			s.logger.Error("http server stopped", "error", err)
+			s.logger.Error("http server stopped", logKeyError, err)
 		}
 	}()
 
@@ -583,7 +589,7 @@ func (s *Server) closeListeners() {
 		// Listener close failures during teardown only matter as noise; the
 		// process is abandoning the sockets either way.
 		if err := lis.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			s.logger.Warn("close listener", "error", err)
+			s.logger.Warn("close listener", logKeyError, err)
 		}
 	}
 }

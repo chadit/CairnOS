@@ -85,7 +85,7 @@ func (e *Engine) checkPaused(ctx context.Context, workflowName string) error {
 
 	_, paused, err := e.cfg.Pause.GetWorkflowPause(ctx, workflowName)
 	if err != nil {
-		slog.Error("governance pause check", "workflow", workflowName, "error", err)
+		slog.Error("governance pause check", logKeyWorkflow, workflowName, logKeyError, err)
 
 		return nil
 	}
@@ -114,7 +114,7 @@ func (e *Engine) checkBudget(ctx context.Context, flow *workflow.Workflow) error
 
 	spend, err := e.cfg.Budget.SpendSince(ctx, flow.Name, since)
 	if err != nil {
-		slog.Error("governance budget check", "workflow", flow.Name, "error", err)
+		slog.Error("governance budget check", logKeyWorkflow, flow.Name, logKeyError, err)
 
 		return nil
 	}
@@ -158,7 +158,7 @@ func (e *Engine) notifyBudgetWarn(ctx context.Context, workflowName string, spen
 	}
 
 	slog.Warn("workflow over its warn budget; run proceeding",
-		"workflow", workflowName, "spend_usd", spend, "limit_usd", limitUSD)
+		logKeyWorkflow, workflowName, "spend_usd", spend, "limit_usd", limitUSD)
 }
 
 // notifyBudgetDenied routes a pause-mode refusal to the configured notifier so

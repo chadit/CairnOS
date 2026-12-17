@@ -199,7 +199,7 @@ func (r *chatREPL) commandSession(ctx context.Context, arg string) {
 	switch arg {
 	case "":
 		r.app.printOutf("session %s (%s)\n", r.sessionID, r.personality)
-	case "list":
+	case subcmdList:
 		r.listSessions(ctx)
 	default:
 		r.switchToSession(ctx, arg)

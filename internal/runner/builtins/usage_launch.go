@@ -281,7 +281,7 @@ func (c *usageChild) close(cancel context.CancelFunc) {
 	cancel()
 
 	if err := c.cmd.Wait(); err != nil {
-		slog.Debug("reap usage launcher", "path", c.cmd.Path, "error", err)
+		slog.Debug("reap usage launcher", logKeyPath, c.cmd.Path, logKeyError, err)
 	}
 }
 

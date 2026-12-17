@@ -229,11 +229,14 @@ func startScriptedChat(t *testing.T, script *scriptedChatServer) *serveFixture {
 	})
 }
 
+// errReadFailed is what failingReader fails every read with.
+var errReadFailed = errors.New("boom")
+
 // failingReader makes every read fail so the scanner surfaces an error.
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) {
-	return 0, errors.New("boom")
+	return 0, errReadFailed
 }
 
 // chatArgs builds the chat invocation continuing the seeded starting session.
@@ -599,7 +602,11 @@ func TestChatInterruptMidTurnCancelsOnlyThatTurn(t *testing.T) {
 
 	// Fire the interrupt only once the server holds the stream open, so it
 	// lands mid-turn by construction.
-	<-started
+	select {
+	case <-started:
+	case code := <-exit:
+		t.Fatalf("chat exited with %d before the turn started; stderr: %s", code, stderr.String())
+	}
 
 	interrupts <- os.Interrupt
 

@@ -43,7 +43,7 @@ func TestFallbackFallsThroughToNext(t *testing.T) {
 			tried = append(tried, provider)
 
 			if provider == "a" {
-				return runner.Result{}, errors.New("a is down")
+				return runner.Result{}, errProviderA
 			}
 
 			return runner.Result{Output: provider}, nil
@@ -77,7 +77,7 @@ func TestFallbackJoinsErrorsAndPreservesClass(t *testing.T) {
 				return runner.Result{}, reauthErr
 			}
 
-			return runner.Result{}, errors.New("qwen is down")
+			return runner.Result{}, errFallbackDown
 		})
 	if err == nil {
 		t.Fatal("want an error when every provider fails")
@@ -88,11 +88,15 @@ func TestFallbackJoinsErrorsAndPreservesClass(t *testing.T) {
 	}
 }
 
-// errProviderA and errProviderB are what each provider in the failure-text
-// cases fails with. Each names its provider, as the engine's errors do.
+// errProviderA and errProviderB are what providers a and b fail with. Each
+// names its provider, as the engine's errors do. errFallbackDown is the failing
+// fallback behind a re-auth primary, and errUnreached is what a provider would
+// return if Fallback called it on a canceled context.
 var (
-	errProviderA = errors.New(`runner "a": down`)
-	errProviderB = errors.New(`runner "b": down`)
+	errProviderA    = errors.New(`runner "a": down`)
+	errProviderB    = errors.New(`runner "b": down`)
+	errFallbackDown = errors.New("qwen is down")
+	errUnreached    = errors.New("unreached")
 )
 
 // TestFallbackFailureNamesEachProviderOnce covers the error Fallback returns
@@ -160,7 +164,7 @@ func TestFallbackStopsOnCanceledContext(t *testing.T) {
 		func(context.Context, string) (runner.Result, error) {
 			calls++
 
-			return runner.Result{}, errors.New("unreached")
+			return runner.Result{}, errUnreached
 		})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)

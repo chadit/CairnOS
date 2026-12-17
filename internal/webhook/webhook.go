@@ -15,6 +15,12 @@ import (
 	"time"
 )
 
+// Log attribute keys. They stay apart from the package's other constants that
+// share their text, because those name a different thing.
+const (
+	logKeyError = "error"
+)
+
 // tokenBytes is the entropy of a minted path token: 32 crypto/rand bytes,
 // hex-encoded to 64 characters. The handler rejects anything but exactly 64
 // hex chars before a lookup, so the minted shape and the accepted shape match.

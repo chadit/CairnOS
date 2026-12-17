@@ -338,6 +338,16 @@ func (a *App) WithInterrupts(interrupts <-chan os.Signal) *App {
 	return a
 }
 
+// Top-level command words whose text a flag, trigger, or component constant
+// also spells. Each has its own name so renaming that constant never renames
+// the command.
+const (
+	commandModel    = "model"
+	commandSchedule = "schedule"
+	commandUsage    = "usage"
+	commandWebhook  = "webhook"
+)
+
 // Run dispatches one invocation and returns the process exit code. Codes
 // travel up because only main may call os.Exit. Serve-client and governance
 // commands split into dispatchServeClients and dispatchGovernance so no switch
@@ -362,7 +372,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.cmdRuns(ctx, rest)
 	case "memory":
 		return a.cmdMemory(ctx, rest)
-	case "schedule":
+	case commandSchedule:
 		return a.cmdSchedule(ctx, rest)
 	case subcmdServe:
 		return a.cmdServe(ctx, rest)
@@ -386,7 +396,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.cmdPrune(ctx, rest)
 	case subcmdHealth:
 		return a.cmdHealth(ctx, rest)
-	case "usage":
+	case commandUsage:
 		return a.cmdUsage(ctx, rest)
 	default:
 		return a.dispatchServeClients(ctx, name, rest)
@@ -415,13 +425,13 @@ func (a *App) dispatchGovernance(ctx context.Context, name string, rest []string
 	switch name {
 	case "service":
 		return a.cmdService(ctx, rest)
-	case "model":
+	case commandModel:
 		return a.cmdModel(ctx, rest)
 	case "update":
 		return a.cmdUpdate(ctx, rest)
 	case "config":
 		return a.cmdConfig(rest)
-	case "webhook":
+	case commandWebhook:
 		return a.cmdWebhook(ctx, rest)
 	case "vault":
 		return a.cmdVault(ctx, rest)

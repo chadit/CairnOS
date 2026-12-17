@@ -202,7 +202,7 @@ func (a *App) cmdMCPPublish(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	dirFlag := flags.String(flagDir, "", flagDirUsage)
-	dryRun := flags.Bool("dry-run", false, "print the server record as JSON without contacting the registry")
+	dryRun := flags.Bool(flagDryRun, false, "print the server record as JSON without contacting the registry")
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code

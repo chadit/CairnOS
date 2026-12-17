@@ -21,6 +21,7 @@ const (
 	mockFailTimes        = "fail_times"
 	mockDelayMs          = "delay_ms"
 	mockCostUSD          = "cost_usd"
+	mockOutput           = "output"
 	mockClassTransient   = "transient"
 	mockClassPermanent   = "permanent"
 	mockClassRateLimited = "rate_limited"
@@ -122,7 +123,7 @@ func (m *Mock) Execute(ctx context.Context, task *runner.Task) (runner.Result, e
 	}
 
 	output := any("ok")
-	if configured, exists := task.Params["output"]; exists {
+	if configured, exists := task.Params[mockOutput]; exists {
 		output = configured
 	}
 

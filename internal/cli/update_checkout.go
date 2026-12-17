@@ -18,6 +18,13 @@ const defaultRemote = "origin"
 // headRef names the commit the working tree sits on.
 const headRef = "HEAD"
 
+// Git subcommands the update runs. They share text with update step labels and
+// CLI command words, but they name git's own commands.
+const (
+	gitSubcmdStatus   = "status"
+	gitSubcmdCheckout = "checkout"
+)
+
 // checkoutTarget is where an update puts a checkout: the remote it fetches, the
 // remote-tracking ref it builds, and the local branch that carries that ref.
 type checkoutTarget struct {
@@ -128,7 +135,7 @@ func fetchTarget(ctx context.Context, dir string, target *checkoutTarget) error 
 // header is what keeps the first change line's leading space, half of that
 // line's status code, intact.
 func readCheckoutState(ctx context.Context, dir string, target *checkoutTarget) (checkoutState, error) {
-	status, err := source.GitCommandWith(os.Environ())(ctx, dir, "status", "--porcelain", "--branch", "--untracked-files=normal")
+	status, err := source.GitCommandWith(os.Environ())(ctx, dir, gitSubcmdStatus, "--porcelain", "--branch", "--untracked-files=normal")
 	if err != nil {
 		return checkoutState{}, fmt.Errorf("read the working tree state in %s: %w", dir, err)
 	}
@@ -191,7 +198,7 @@ func (a *App) resetCheckout(ctx context.Context, dir string, target *checkoutTar
 		return err
 	}
 
-	if _, err := source.GitCommandWith(os.Environ())(ctx, dir, "checkout", "-f", "--track", "-B", target.branch, target.ref); err != nil {
+	if _, err := source.GitCommandWith(os.Environ())(ctx, dir, gitSubcmdCheckout, "-f", "--track", "-B", target.branch, target.ref); err != nil {
 		return fmt.Errorf("reset %s onto %s: %w", dir, target.ref, err)
 	}
 
@@ -200,7 +207,7 @@ func (a *App) resetCheckout(ctx context.Context, dir string, target *checkoutTar
 	}
 
 	a.logger.Warn("update: checkout reset onto its upstream, local state discarded",
-		"dir", dir,
+		logKeyDir, dir,
 		"upstream", target.ref,
 		"reason", strings.Join(state.reasons(target), "; "),
 		"discarded", strings.Join(state.changes, "; "),

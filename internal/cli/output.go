@@ -66,12 +66,16 @@ func (a *App) writeActionTable(results []*store.ActionResult) {
 	a.flushTab(tab)
 }
 
+// emptyCellMarker stands in for an absent value in table and detail output, so
+// a blank never reads as a misaligned column.
+const emptyCellMarker = "-"
+
 // formatTableTime renders a timestamp for a table, with a dash for the zero
 // time so "not yet" stays readable. UTC keeps rows comparable with the
 // store's own timestamps.
 func formatTableTime(value time.Time) string {
 	if value.IsZero() {
-		return "-"
+		return emptyCellMarker
 	}
 
 	return value.UTC().Format(tableTimeLayout)

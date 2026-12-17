@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/chadit/CairnOS/internal/runner/builtins"
-	"github.com/chadit/CairnOS/pkg/runner"
 )
 
 // gapKey is the config key that sets the spacing between two Claude probes.
@@ -168,55 +167,6 @@ func TestUsageEmptyLaunchersListIsAValidationError(t *testing.T) {
 	assertValidateCode(t, configuredUsage(t).Validate(task), "usage.bad_launchers")
 }
 
-func TestUsageSweepOfRefusalsIsPermanent(t *testing.T) {
-	dir := t.TempDir()
-	writeShim(t, dir, claudeLauncher, claudeRefusalScript)
-
-	t.Parallel()
-
-	usage := newUsage(t, map[string]any{
-		claudeConfigKey: []any{claudeLauncher},
-		codexConfigKey:  []any{},
-	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
-
-	// A login the CLI turned down is settled: another run meets the same answer.
-	_, err := usage.Execute(t.Context(), usageTask(nil))
-	assertSweepFailure(t, err, runner.ClassPermanent)
-}
-
-func TestUsageSweepOfMissingWindowsIsPermanent(t *testing.T) {
-	dir := t.TempDir()
-	writeShim(t, dir, claudeLauncher, `cat > /dev/null
-echo '{"type":"control_response","response":{"subtype":"success","request_id":"cairnos-usage","response":{"subscription_type":"free","rate_limits_available":false,"rate_limits":null}}}'`)
-
-	t.Parallel()
-
-	usage := newUsage(t, map[string]any{
-		claudeConfigKey: []any{claudeLauncher},
-		codexConfigKey:  []any{},
-	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
-
-	_, err := usage.Execute(t.Context(), usageTask(nil))
-	assertSweepFailure(t, err, runner.ClassPermanent)
-}
-
-func TestUsageSweepOfStartFailuresIsTransient(t *testing.T) {
-	dir := t.TempDir()
-	writeShim(t, dir, claudeLauncher, `echo "no route to the box" >&2
-exit 255`)
-
-	t.Parallel()
-
-	usage := newUsage(t, map[string]any{
-		claudeConfigKey: []any{claudeLauncher},
-		codexConfigKey:  []any{},
-	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
-
-	// A hop that died carries no verdict about the login, so it is worth a retry.
-	_, err := usage.Execute(t.Context(), usageTask(nil))
-	assertSweepFailure(t, err, runner.ClassTransient)
-}
-
 func TestUsageRecordsAnUnreadableWindow(t *testing.T) {
 	t.Parallel()
 
@@ -373,9 +323,7 @@ func TestUsageTimeoutKeepsTheStderrTail(t *testing.T) {
 		usageTimeoutKey: int64(1),
 	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
 
-	_, err := usage.Execute(t.Context(), usageTask(nil))
-	assertSweepFailure(t, err, runner.ClassTransient)
-
+	_, err := usage.Report(t.Context(), usageTask(nil))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want the timeout in its chain", err)
 	}

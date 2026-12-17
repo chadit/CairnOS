@@ -400,7 +400,7 @@ func (s *workflowService) startResume(ctx context.Context, run decidedRun) error
 		out := <-handle.Outcome
 		if out.Err != nil {
 			s.logger.Error("resume after approval decision failed",
-				"run_id", held.ID, "error", out.Err)
+				"run_id", held.ID, logKeyError, out.Err)
 		}
 	}()
 
@@ -425,14 +425,14 @@ func (s *workflowService) resumeAfterRelease(ctx context.Context, runID, actionN
 
 	held, err := s.runs.GetRun(ctx, runID)
 	if err != nil {
-		s.logger.Error("reread run after its active loop released it", "run_id", runID, "error", err)
+		s.logger.Error("reread run after its active loop released it", "run_id", runID, logKeyError, err)
 
 		return
 	}
 
 	results, err := s.runs.ListActionResults(ctx, runID)
 	if err != nil {
-		s.logger.Error("reread action results after the active loop released the run", "run_id", runID, "error", err)
+		s.logger.Error("reread action results after the active loop released the run", "run_id", runID, logKeyError, err)
 
 		return
 	}
@@ -442,7 +442,7 @@ func (s *workflowService) resumeAfterRelease(ctx context.Context, runID, actionN
 	}
 
 	if err := s.startResume(ctx, decidedRun{held: held, results: results, flow: flow, actionName: actionName}); err != nil {
-		s.logger.Error("resume a decision the active loop parked past", "run_id", runID, "error", err)
+		s.logger.Error("resume a decision the active loop parked past", "run_id", runID, logKeyError, err)
 	}
 }
 

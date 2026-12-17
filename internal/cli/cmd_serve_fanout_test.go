@@ -34,6 +34,9 @@ import (
 
 const fanoutTestWorkflow = "wf"
 
+// errBreakerStep is what the step that trips the breaker fails with.
+var errBreakerStep = errors.New("breaker step failed")
+
 // fanoutCaptureServer answers every webhook POST 204 and pushes the decoded
 // content string onto the returned channel, so a test sees exactly what a
 // producer fanned out.
@@ -572,7 +575,7 @@ func TestRunFailedFanoutSpeaksOnceForARunTree(t *testing.T) {
 				funcs["fail_once_child_holds"] = func(context.Context, *runner.Task) (any, error) {
 					<-holding
 
-					return nil, errors.New("breaker step failed")
+					return nil, errBreakerStep
 				}
 			}
 

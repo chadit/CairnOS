@@ -83,7 +83,7 @@ func buildA2ABundle(
 		return nil, fmt.Errorf("resolve a2a card signing key: %w", err)
 	}
 
-	logger.Info("a2a card signing key resolved", "origin", string(origin))
+	logger.Info("a2a card signing key resolved", logKeyOrigin, string(origin))
 
 	endpoint := cfg.A2A.EndpointAdvertise
 	if endpoint == "" {

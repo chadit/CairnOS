@@ -201,7 +201,7 @@ func (c *CLI) ExecuteStream(ctx context.Context, task *runner.Task, stream chan<
 
 	if scanErr != nil {
 		return runner.Result{}, &runner.Error{
-			Class: runner.ClassPermanent, Code: c.code("output"),
+			Class: runner.ClassPermanent, Code: c.code(cliCodeOutput),
 			Message: "read stdout: " + scanErr.Error(), Cause: scanErr,
 		}
 	}
@@ -279,6 +279,13 @@ func (c *CLI) promptAfterTerminator() bool {
 	return true
 }
 
+// Code suffixes for a stdout read failure and for a capped account. Workflows
+// and alerts match the full code, so the text must not drift.
+const (
+	cliCodeOutput      = "output"
+	cliCodeRateLimited = "rate_limited"
+)
+
 // code builds a stable machine code under this runner's name. The re-auth code
 // is the one exception and uses reauthProvider.
 func (c *CLI) code(suffix string) string {
@@ -344,7 +351,7 @@ func (c *CLI) classifyExitOutput(output, message string, cause error) error {
 
 	switch {
 	case cliLimitPattern.MatchString(lowered):
-		return &runner.Error{Class: runner.ClassRateLimited, Code: c.code("rate_limited"), Message: message, Cause: cause}
+		return &runner.Error{Class: runner.ClassRateLimited, Code: c.code(cliCodeRateLimited), Message: message, Cause: cause}
 	case cliOverloadPattern.MatchString(lowered):
 		return &runner.Error{Class: runner.ClassTransient, Code: c.code("overloaded"), Message: message, Cause: cause}
 	case looksReauth(lowered):
@@ -358,6 +365,11 @@ func (c *CLI) classifyExitOutput(output, message string, cause error) error {
 		return &runner.Error{Class: runner.ClassPermanent, Code: c.code("exit"), Message: message, Cause: cause}
 	}
 }
+
+// cliAuthErrorMarker is a login refusal in a wrapped CLI's output. The usage
+// table's sign-in cell spells the same words, but that is text for an operator
+// and can change without touching this match.
+const cliAuthErrorMarker = "authentication error"
 
 // looksReauth spots an expired-credential signal in a CLI tool's lowercased
 // output. The strongest cross-tool marker is invalid_grant (a dead OAuth
@@ -383,7 +395,7 @@ func looksReauth(lowered string) bool {
 		"invalid api key",
 		"session has expired",
 		"authentication failed",
-		"authentication error",
+		cliAuthErrorMarker,
 		"failed to authenticate",
 	} {
 		if strings.Contains(lowered, marker) {

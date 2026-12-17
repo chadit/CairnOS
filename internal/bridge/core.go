@@ -11,6 +11,12 @@ import (
 	"github.com/chadit/CairnOS/internal/store"
 )
 
+// Log attribute keys. They stay apart from the package's other constants that
+// share their text, because those name a different thing.
+const (
+	logKeyError = "error"
+)
+
 // Update outcome labels for the updates_total counter. They are exported because
 // an adapter refuses some traffic before the core ever sees it and records that
 // refusal itself, so the vocabulary has to be one list rather than one per

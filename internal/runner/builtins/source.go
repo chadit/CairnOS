@@ -218,7 +218,7 @@ func (s *Source) report(ctx context.Context, spec source.Spec, result source.Res
 	}
 
 	if result.Reset {
-		s.warn("source reset onto ref, local changes discarded", spec, "old", result.Old, "new", result.New)
+		s.warn("source reset onto ref, local changes discarded", spec, logKeyOld, result.Old, logKeyNew, result.New)
 	}
 
 	if s.observer != nil {
@@ -233,7 +233,7 @@ func (s *Source) warn(message string, spec source.Spec, extra ...any) {
 		return
 	}
 
-	args := append([]any{"source", spec.Name, "dest", spec.Dest, "ref", spec.Ref}, extra...)
+	args := append([]any{logKeySource, spec.Name, "dest", spec.Dest, logKeyRef, spec.Ref}, extra...)
 
 	s.logger.Warn(message, args...)
 }

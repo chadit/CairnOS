@@ -35,7 +35,6 @@ const (
 	prodPrefix   = "/v1/hooks/"
 	testPrefix   = "/v1/hooks/test/"
 	statusOK     = "ok"
-	statusError  = "error"
 	sampleJSON   = `{"x":1}`
 	runSucceeded = "succeeded"
 	deliveryID   = "d1"

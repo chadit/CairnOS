@@ -327,7 +327,11 @@ func TestPluginKilledMidExecuteIsTransientPluginDown(t *testing.T) {
 
 	// Take the first chunk, then stop reading: the host is now blocked
 	// forwarding the next chunk, mid-execute and ahead of the result.
-	<-out
+	select {
+	case <-out:
+	case err := <-done:
+		t.Fatalf("stream ended before the first chunk: %v", err)
+	}
 
 	killProcessTree(t, pid)
 

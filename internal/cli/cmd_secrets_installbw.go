@@ -29,7 +29,7 @@ func (a *App) cmdSecretsInstallBW(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	binDir := flags.String("bin-dir", "", "install into this directory instead of ~/.local/bin")
-	force := flags.Bool("force", false, "reinstall even when the pinned version is already there")
+	force := flags.Bool(flagForce, false, "reinstall even when the pinned version is already there")
 
 	if code, proceed := parseFlags(flags, args); !proceed {
 		return code

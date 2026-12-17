@@ -462,7 +462,14 @@ func TestShortDeadlineStillYieldsTokenThenServesCache(t *testing.T) {
 		done <- result{token: token, err: err}
 	}()
 
-	<-entered      // the mint reached the endpoint, so Token passed its live-ctx entry check
+	// Receiving done here means Token returned before the mint reached the
+	// endpoint, so the case fails at once instead of waiting on entered.
+	select {
+	case <-entered: // the mint reached the endpoint, so Token passed its live-ctx entry check
+	case early := <-done:
+		t.Fatalf("Token returned before the mint reached the endpoint: %v", early.err)
+	}
+
 	<-short.Done() // the caller deadline now expires while the mint is still gated
 	close(release) // let the endpoint answer
 

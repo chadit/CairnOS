@@ -10,6 +10,9 @@ import (
 // registeredRunnerName is the one name the registry under test holds.
 const registeredRunnerName = "wrapper"
 
+// errNeverBuilt is what the unbuilt factory would fail with if it ever ran.
+var errNeverBuilt = errors.New("never built")
+
 // TestRegisteredAnswersBeforeBuild covers the startup check wiring runs before
 // BuildAll: a registered name answers true while Get still finds no instance,
 // and a name nothing registered answers false.
@@ -19,7 +22,7 @@ func TestRegisteredAnswersBeforeBuild(t *testing.T) {
 	registry := runner.NewRegistry()
 
 	// The factory never runs, because nothing here builds the registry.
-	unbuilt := func(map[string]any) (runner.Runner, error) { return nil, errors.New("never built") }
+	unbuilt := func(map[string]any) (runner.Runner, error) { return nil, errNeverBuilt }
 
 	if err := registry.Register(registeredRunnerName, unbuilt); err != nil {
 		t.Fatalf("register %q: %v", registeredRunnerName, err)

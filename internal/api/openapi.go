@@ -78,7 +78,7 @@ func openapiHandler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 
 		if _, err := w.Write(openapiJSON); err != nil {
-			slog.Warn("write openapi document", "error", err)
+			slog.Warn("write openapi document", logKeyError, err)
 		}
 	}
 }
@@ -89,7 +89,7 @@ func routesHandler(routes []routeEntry) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 
 		if err := json.NewEncoder(w).Encode(routesDoc{Routes: routes}); err != nil {
-			slog.Warn("write routes listing", "error", err)
+			slog.Warn("write routes listing", logKeyError, err)
 		}
 	}
 }

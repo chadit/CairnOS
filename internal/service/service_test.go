@@ -335,6 +335,13 @@ func TestPlanUninstallReleasesUnitBeforeRemovalAndReloadsAfter(t *testing.T) {
 	}
 }
 
+// errPolkitDenied fails the optional linger command, and errCommandExit fails a
+// required one, each as an exec error beside the command's output.
+var (
+	errPolkitDenied = errors.New("polkit said no")
+	errCommandExit  = errors.New("exit 1")
+)
+
 func TestApplyWritesFilesKeepsExistingEnvAndRunsCommands(t *testing.T) {
 	t.Parallel()
 
@@ -371,7 +378,7 @@ func TestApplyWritesFilesKeepsExistingEnvAndRunsCommands(t *testing.T) {
 		ran = append(ran, joined)
 
 		if joined == cmdLinger {
-			return "denied", errors.New("polkit said no")
+			return "denied", errPolkitDenied
 		}
 
 		return "", nil
@@ -415,7 +422,7 @@ func TestApplyStopsOnRequiredCommandFailureWithOutput(t *testing.T) {
 	}
 
 	execer := func(_ context.Context, _ []string) (string, error) {
-		return "unit is masked", errors.New("exit 1")
+		return "unit is masked", errCommandExit
 	}
 
 	_, err := service.Apply(t.Context(), &plan, execer)

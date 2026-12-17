@@ -75,6 +75,10 @@ const (
 	flagDirUsage = "CairnOS home directory (default ~/.cairnos)"
 )
 
+// flagPrefix starts every flag token, which is how the positional parsers tell
+// a flag from an argument.
+const flagPrefix = "-"
+
 // triggerCLI marks runs started by this binary in run history.
 const triggerCLI = "cli"
 
@@ -1326,7 +1330,7 @@ func parseThreePositionals(flags *flag.FlagSet, args []string) ([]string, int, b
 	var positionals []string
 
 	rest := args
-	for len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+	for len(rest) > 0 && !strings.HasPrefix(rest[0], flagPrefix) {
 		positionals = append(positionals, rest[0])
 		rest = rest[1:]
 	}

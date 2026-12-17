@@ -286,7 +286,7 @@ func TestExecTrustCheckFailureIsTransient(t *testing.T) {
 
 	spec := trustedCheckout(t)
 	broken := func(context.Context, string, ...string) (string, error) {
-		return "", errors.New("fatal: the fixture broke git")
+		return "", errGitBroken
 	}
 
 	task := loadedTask(t, filepath.Join(spec.Dest, filepath.FromSlash(committedRel)))
@@ -337,6 +337,9 @@ func TestExecGateUnderAnEndedContext(t *testing.T) {
 		}
 	}
 }
+
+// errGitBroken is what the broken git fixture fails every command with.
+var errGitBroken = errors.New("fatal: the fixture broke git")
 
 // errTreeRead is what the tree-read fixture fails ls-tree with.
 var errTreeRead = errors.New("fatal: the fixture broke ls-tree")

@@ -248,7 +248,7 @@ func testNameNormalization(t *testing.T, openFn OpenFunc) {
 	// db-password and db_password are one secret in both sources.
 	set(t, secretStore, styledName, secretValue)
 
-	for _, name := range []string{"db_password", "DB.PASSWORD", "DB-PASSWORD"} {
+	for _, name := range []string{secretName, "DB.PASSWORD", "DB-PASSWORD"} {
 		if got := mustGet(t, secretStore, name); got != secretValue {
 			t.Errorf("get %q = %q, want %q", name, got, secretValue)
 		}

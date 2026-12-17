@@ -26,6 +26,12 @@ import (
 	"github.com/chadit/CairnOS/pkg/runner"
 )
 
+// Log attribute keys. They stay apart from the package's other constants that
+// share their text, because those name a different thing.
+const (
+	logKeyError = "error"
+)
+
 // Tool names the chat agent offers. The trio is the tool set: memory
 // (search and load), the vault read tool, and the gated workflow trigger.
 const (

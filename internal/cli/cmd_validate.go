@@ -7,7 +7,7 @@ import (
 )
 
 func (a *App) cmdValidate(args []string) int {
-	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+	if len(args) != 1 || strings.HasPrefix(args[0], flagPrefix) {
 		a.printErrf("usage: cairnos validate <workflow.toml>\n")
 
 		return ExitUsage

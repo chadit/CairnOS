@@ -31,6 +31,12 @@ import (
 	"github.com/chadit/CairnOS/internal/config"
 )
 
+// Log attribute keys. They stay apart from the package's other constants that
+// share their text, because those name a different thing.
+const (
+	logKeyError = "error"
+)
+
 // serviceName labels every exported span and metric.
 const serviceName = "cairnos"
 
@@ -88,7 +94,7 @@ func Setup(ctx context.Context, cfg config.Telemetry, version string, listen Lis
 		// Construction failed midway. The setup error is the one the caller
 		// acts on, so a cleanup failure is logged rather than returned over it.
 		if shutdownErr := tel.Shutdown(ctx); shutdownErr != nil {
-			slog.WarnContext(ctx, "shutdown after failed telemetry setup", "error", shutdownErr)
+			slog.WarnContext(ctx, "shutdown after failed telemetry setup", logKeyError, shutdownErr)
 		}
 
 		return nil, err
@@ -212,7 +218,7 @@ func (t *Telemetry) startPrometheus(ctx context.Context, bind string, listen Lis
 
 	go func() {
 		if serveErr := t.promServer.Serve(listener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			slog.Error("metrics endpoint stopped", "addr", t.promAddr, "error", serveErr)
+			slog.Error("metrics endpoint stopped", "addr", t.promAddr, logKeyError, serveErr)
 		}
 	}()
 

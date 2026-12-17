@@ -755,7 +755,7 @@ func Default() Config {
 			Issuer:              defaultTokenIssuer,
 			Audience:            defaultTokenAudience,
 			AccessTokenTTL:      time.Hour,
-			SigningAlgorithm:    "HS256",
+			SigningAlgorithm:    signingAlgHS256,
 			RequireExp:          true,
 			RequireJTI:          true,
 			MaxConcurrentLogins: defaultMaxConcurrentLogins,

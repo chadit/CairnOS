@@ -16,11 +16,6 @@ const (
 	// every counter this adapter records carries.
 	transportName = "telegram"
 
-	// identityName is the Metrics identity label. Telegram answers as a single
-	// bot per serve, so it has no config identity to name and the label stays
-	// empty rather than inventing one.
-	identityName = ""
-
 	// pollDeadlineMargin is added to the long-poll timeout for the client's
 	// request deadline, so a hung connection unwedges instead of holding the
 	// poll loop forever.
@@ -201,10 +196,12 @@ type origin struct {
 // busy the target conversation is, then hand the update to the core. A miss is
 // dropped here rather than blocking the loop.
 func (b *Bridge) dispatch(ctx context.Context, update *Update) {
+	// The identity label stays empty: Telegram answers as a single bot per
+	// serve, so it has no config identity to name.
 	from, routable := route(update)
 	if !routable {
 		b.log.DebugContext(ctx, "dropping unroutable telegram update", "update_id", update.UpdateID)
-		b.metrics.Update(ctx, transportName, identityName, bridge.OutcomeError)
+		b.metrics.Update(ctx, transportName, "", bridge.OutcomeError)
 
 		return
 	}
@@ -212,7 +209,7 @@ func (b *Bridge) dispatch(ctx context.Context, update *Update) {
 	grant, allowed := b.users[from.sender]
 	if !allowed {
 		b.log.DebugContext(ctx, "dropping update from unauthorized sender", "user_id", from.sender)
-		b.metrics.Update(ctx, transportName, identityName, bridge.OutcomeUnauthorized)
+		b.metrics.Update(ctx, transportName, "", bridge.OutcomeUnauthorized)
 
 		return
 	}
@@ -231,7 +228,7 @@ func (b *Bridge) dispatch(ctx context.Context, update *Update) {
 		// so counting after the log is what makes the count mean the drop is done.
 		b.log.WarnContext(ctx, "bridge bad callback",
 			"error", fmt.Errorf("%w: %q", errBadCallback, update.CallbackQuery.Data))
-		b.metrics.Update(ctx, transportName, identityName, bridge.OutcomeHandled)
+		b.metrics.Update(ctx, transportName, "", bridge.OutcomeHandled)
 
 		return
 	}
@@ -249,7 +246,6 @@ func (b *Bridge) toInbound(update *Update, from origin, grant bridge.Grant) (*br
 	item := &bridge.Inbound{
 		Addr: bridge.Address{
 			Transport: transportName,
-			Identity:  identityName,
 			ChatKey:   chatKey,
 			Channel:   chatKey,
 		},

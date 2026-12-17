@@ -104,7 +104,7 @@ func (r *FireRunner) skipPaused(ctx context.Context, workflowName string) bool {
 
 	_, paused, err := r.pauses.GetWorkflowPause(ctx, workflowName)
 	if err != nil {
-		r.logger.Error("scheduler pause check", "workflow", workflowName, "error", err)
+		r.logger.Error("scheduler pause check", "workflow", workflowName, logKeyError, err)
 
 		return false
 	}

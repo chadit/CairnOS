@@ -37,7 +37,7 @@ func NewDrainGateRunner(inner scheduler.Runner, drain *api.Drain, logger *slog.L
 func (r *DrainGateRunner) Fire(ctx context.Context, sched *scheduler.Schedule) error {
 	if r.drain.Draining() {
 		r.logger.Debug("skipping fire while draining for a restart",
-			"schedule", sched.ID, "workflow", sched.WorkflowName)
+			logKeySchedule, sched.ID, "workflow", sched.WorkflowName)
 
 		return nil
 	}

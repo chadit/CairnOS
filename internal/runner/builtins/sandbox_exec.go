@@ -51,6 +51,9 @@ const (
 	runtimeDocker = "docker"
 )
 
+// runtimeRunSubcommand starts a container under either runtime.
+const runtimeRunSubcommand = "run"
+
 // Sandbox defaults. The resource caps ship in v1: a
 // fork bomb or a memory balloon beats a timeout, so bounding reachability
 // (network) and wall-clock (timeout) is not enough on its own.
@@ -448,7 +451,7 @@ func resolvesToRuntimeSocket(host string) bool {
 	}
 
 	return strings.HasSuffix(base, ".sock") &&
-		(strings.Contains(base, "docker") || strings.Contains(base, "podman"))
+		(strings.Contains(base, runtimeDocker) || strings.Contains(base, runtimePodman))
 }
 
 // Name implements runner.Runner.
@@ -673,7 +676,7 @@ func (*SandboxExec) killContainer(parent context.Context, target *launchArgs) {
 		// #nosec G204 -- the binary is the runtime the operator's config picked, and this package built and sanitized the container name
 		if err := exec.CommandContext(killCtx, target.binary, step...).Run(); err != nil {
 			slog.DebugContext(parent, "clean up sandbox container",
-				"step", step[0], "container", target.container, "error", err)
+				"step", step[0], "container", target.container, logKeyError, err)
 		}
 	}
 }
@@ -834,7 +837,7 @@ type runArgs struct {
 // always ship. When a runtime rejects a flag the container start
 // fails and the error surfaces through classification, never a silent drop.
 func buildRunArgv(args *runArgs) []string {
-	argv := []string{args.runtime, "run", "--rm", "--name", args.containerName}
+	argv := []string{args.runtime, runtimeRunSubcommand, "--rm", "--name", args.containerName}
 
 	if !args.network {
 		argv = append(argv, "--network=none")

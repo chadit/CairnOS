@@ -14,6 +14,10 @@ import (
 // carries no deadline, so a stalled hive never blocks a subscribe loop forever.
 const DefaultRequestTimeout = 30 * time.Second
 
+// queryCategory is the tips endpoint's query parameter for one wanted
+// category, repeated once per category.
+const queryCategory = "category"
+
 // defaultMinObservations is the local floor a node insists on before it will
 // publish a pattern, independent of the server's k-anonymity floor. The client
 // refuses below this even though the server enforces its own k, because a node
@@ -166,7 +170,7 @@ func (c *HTTPHiveClient) Subscribe(ctx context.Context, categories []Category) (
 
 	query := url.Values{}
 	for _, category := range wanted {
-		query.Add("category", string(category))
+		query.Add(queryCategory, string(category))
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), http.NoBody)

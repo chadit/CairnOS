@@ -11,6 +11,9 @@ import (
 // a listed description matches the task.
 const skillListingHeader = "Available skills (load one with the skill tool when its description matches the task):"
 
+// skillDescSep joins a skill's name to its description in the listing.
+const skillDescSep = ": "
+
 // SkillInfo is one skill's listing for the system prompt.
 type SkillInfo struct {
 	Name        string
@@ -139,7 +142,7 @@ func appendSkillListing(system string, source SkillSource) string {
 	// ": " plus description.
 	total := len(system) + len("\n\n") + len(skillListingHeader)
 	for idx := range infos {
-		total += len("\n- ") + len(infos[idx].Name) + len(": ") + len(infos[idx].Description)
+		total += len("\n- ") + len(infos[idx].Name) + len(skillDescSep) + len(infos[idx].Description)
 	}
 
 	section.Grow(total)
@@ -153,7 +156,7 @@ func appendSkillListing(system string, source SkillSource) string {
 		section.WriteString(infos[idx].Name)
 
 		if infos[idx].Description != "" {
-			section.WriteString(": ")
+			section.WriteString(skillDescSep)
 			section.WriteString(infos[idx].Description)
 		}
 	}

@@ -13,6 +13,9 @@ import (
 	"github.com/chadit/CairnOS/internal/store"
 )
 
+// extensionName labels the A2A extension in the api server's logs.
+const extensionName = "a2a"
+
 // defaultSkills is the capability list the card advertises: two skills. The
 // node runs any workflow by name through
 // CreateTask, so run_workflow is the headline skill; query_memory mirrors the
@@ -145,7 +148,7 @@ func NewBundle(cfg *BundleConfig) (*Bundle, error) {
 	})
 
 	extension := &api.Extension{
-		Name: "a2a",
+		Name: extensionName,
 		RegisterGRPC: func(server *grpc.Server) {
 			a2av1.RegisterA2AServiceServer(server, service)
 		},

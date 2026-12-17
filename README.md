@@ -1430,8 +1430,9 @@ write.
 ### Rate-limit windows
 
 The `usage` runner reports how much of each rate-limit window a model CLI login
-has spent: the 5-hour and weekly windows for Claude Code, and whatever windows
-the Codex plan carries. Point it at the launchers you already use, here or on
+has spent: the 5-hour and weekly windows for Claude Code, whatever windows
+the Codex plan carries, and the 5-hour and weekly limits of each Antigravity
+(`agy`) model group. Point it at the launchers you already use, here or on
 another box, and schedule it like anything else.
 
 ```toml
@@ -1440,10 +1441,14 @@ timeout    = 60
 claude_gap = 65
 claude     = ["claude-agent"]
 codex      = ["codex-agent"]
+agy        = ["agy"]
 ```
 
-Both lists default to the bare tool name (`claude`, `codex`), so a host that
-never wrote the block still reports whatever is on its `PATH`. An entry is
+The `claude` and `codex` lists default to the bare tool name, so a host that
+never wrote the block still reports whatever is on its `PATH`. The `agy` list
+has no default: a host reports agy only when it lists a launcher there. Each agy
+launcher runs as `<launcher> usage --json`, which needs agy 1.5.22 or later. An
+entry is
 either a bare name, an absolute path, or a `~/` path. Anything a shell would act
 on, a space included, is refused at config load, because a remote entry is
 placed into a command the far side runs. `timeout` is seconds per launcher and
@@ -1472,7 +1477,10 @@ launcher runs through that command.
 
 Output is a report per login, with the plan, every window's used percentage, and
 its reset time. A launcher that fails records its reason and the rest still
-report; only a run where nothing answered fails the action. Five more fields
+report. Even when every login fails, the action succeeds with its report, so the
+post and the alert below still go out; it fails only when the run is canceled or
+no launcher is configured. That also means the engine never retries a run where
+every login failed, even on an action marked `idempotent = true`. Five more fields
 save a downstream action from walking the list. `summary` is the table below as
 Markdown, wrapped in a code fence so a chat client keeps the columns lined up.
 `has_errors` is `true` when any login failed, which is what a condition reads:
@@ -1485,10 +1493,11 @@ params     = { identity = "ops", to = "#usage", text = "${{ windows.output.summa
 ```
 
 `failures` names the logins that failed, one line each in the form
-`<protocol> login <launcher>: <error>`, where the protocol is `claude` or
-`codex`. It is empty when every login answered. An error that spans lines is
-joined onto one, so each line names its own login. That makes it the text for
-an alert in a channel of its own:
+`<protocol> login <launcher>: <error>`, where the protocol is `claude`,
+`codex`, or `agy`. It is empty when every login answered. An error that spans
+lines is joined onto one with its terminal color codes removed, so each line
+names its own login. That makes it the text for an alert in a channel of its
+own:
 
 ```toml
 [action.alert]
@@ -1498,8 +1507,12 @@ condition  = "${{ windows.output.has_errors }} == true"
 params     = { identity = "ops", to = "#alerts", text = "a login failed on build_box:\n${{ windows.output.failures }}" }
 ```
 
-The runner can't tell an expired login from a launcher that timed out or
-crashed, so each lands in `failures` alike and only its error text differs.
+In `summary`, a failed login gets one row. When its error is a failed sign-in,
+such as Codex's `401 Unauthorized` or agy's `Please sign in`, the row reads
+`authentication error`. Any other failure reads `error:` and the reason on one
+line. A Claude login reads as a failed sign-in only when its error carries Claude
+Code's own wording, such as `Please run /login`. `failures` keeps every reason in
+full either way.
 
 `reset_due` names the logins worth spending a banked reset on: a login with no
 error whose `7d` window has less than `reset_due_percent` of the week left,
@@ -1537,13 +1550,21 @@ prints the whole report instead, and `--dir` picks the CairnOS home:
 
 ```text
 $ cairnos usage --host build_box
-LOGIN         PLAN     WINDOW  USED  RESETS
-claude-agent  max      5h      2%    2026-09-22 18:50 UTC
-                       7d      23%   2026-09-24 12:00 UTC
-codex-agent   prolite  7d      24%   2026-09-26 10:01 UTC
+LOGIN         PLAN     WINDOW                    USED  RESETS
+claude-agent  max      5h                        2%    2026-09-22 18:50 UTC
+                       7d                        23%   2026-09-24 12:00 UTC
+codex-agent   prolite  7d                        24%   2026-09-26 10:01 UTC
+agy                    7d Gemini Models          8%    2026-09-27 20:16 UTC
+                       5h Gemini Models          1.2%  2026-09-22 22:34 UTC
+                       7d Claude and GPT models  0%
+                       5h Claude and GPT models  0%
+codex-alt              authentication error
 ```
 
-A login that failed prints its error across the window columns. When the Claude
+An agy row names the window and the model group, in the order agy lists them.
+Its used share is one minus the remaining fraction agy reports, to one decimal,
+and a limit agy gives no reset time has an empty `RESETS` cell. A login that
+failed prints its one-line error across the window columns. When the Claude
 gap applies, the command says how long it will wait before it starts. It exits
 non-zero only when no login reported at all.
 

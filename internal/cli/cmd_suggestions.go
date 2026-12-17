@@ -320,7 +320,7 @@ func (a *App) cmdSuggestionsList(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("suggestions list", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	statusFlag := flags.String("status", "", "narrow to one status: open, approved, or rejected")
+	statusFlag := flags.String(flagStatus, "", "narrow to one status: open, approved, or rejected")
 	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	if code, proceed := parseFlags(flags, args); !proceed {

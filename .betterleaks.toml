@@ -1,23 +1,48 @@
-# betterleaks configuration for CairnOS.
+# betterleaks configuration for CairnOS, in the betterleaks 2.x format.
 #
-# betterleaks picks this up as the repo's config. extend.useDefault keeps the
-# upstream rule set intact; the only thing this file adds is the allowlist
-# below.
-
-[extend]
-useDefault = true
+# betterleaks 2.x never discovers a config, so pass this file with --config.
+# extend.useDefault keeps the upstream rule set intact; the only thing this
+# file adds is the filter below, which upstream combines with the default
+# config's own global filter as (base) || (child).
 
 # Every Postgres-backed store has a test that dials a deliberately dead address
 # to assert Open* surfaces a connection error. The DSN is a placeholder, not a
 # credential: "user:pass" is literal, port 1 on loopback is closed, and the
-# database "nope" does not exist. condition = "AND" keeps the entry from
-# blanket-allowlisting Go test files; both the path and the literal DSN have to
-# match. regexTarget = "line" is needed because the rule reports only the
-# password word as the secret, so the DSN pattern has nothing to match against
-# the default target.
-[[allowlists]]
-description = "placeholder Postgres DSN in store connection-failure tests"
-condition = "AND"
-regexTarget = "line"
-paths = ['''_test\.go$''']
-regexes = ['''postgres://user:pass@127\.0\.0\.1:1/nope''']
+# database "nope" does not exist. The && keeps the filter from discarding every
+# finding in Go test files; both the path and the literal DSN have to match.
+# The DSN is matched against finding.line because the rule reports only the
+# password word as the secret, so the DSN pattern has nothing to match there.
+#
+# The other two groups each excuse one made-up test value, tied to its file,
+# its line, and the SHA-256 of the value, so the same value anywhere else is
+# still reported and the plaintext stays out of this file.
+#
+# internal/api/auth_test.go, the "unknown id" login case: a key-shaped string
+# whose id no store holds, so login must refuse it. It cannot be a real key:
+# auth.NewKey makes ck_<26-char ULID>_<43-char secret>, and this value is
+# far shorter.
+#
+# internal/runner/builtins/credential_test.go, credToken: the token the fake
+# TokenLookup hands out, which the runner tests expect in the Authorization
+# header. No OAuth2 endpoint ever issued it.
+filter = '''
+(
+    matchesAny(attributes["path"], [`_test\.go$`])
+    && matchesAny(finding["line"], [`postgres://user:pass@127\.0\.0\.1:1/nope`])
+)
+||
+(
+    matchesAny(attributes["path"], [`(^|/)internal/api/auth_test\.go$`])
+    && matchesAny(finding["line"], [`\{name: "unknown id", key: "`])
+    && crypto.sha256(finding["secret"]) == "ae64fd162e4e2898795c52189f3a6d1582504fcbeb07834262f34c6c434b0300"
+)
+||
+(
+    matchesAny(attributes["path"], [`(^|/)internal/runner/builtins/credential_test\.go$`])
+    && matchesAny(finding["line"], [`^\s*credToken\s*=`])
+    && crypto.sha256(finding["secret"]) == "eebf267a318d349f326fdbbdbb3a3755653b56221ccb6cea62ac997173555d12"
+)
+'''
+
+[extend]
+useDefault = true

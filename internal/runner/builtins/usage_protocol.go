@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -89,13 +90,15 @@ type usageDialog struct {
 }
 
 // usageDialogFor builds the exchange for one protocol. version rides in the
-// Codex handshake, which is the only part of either dialog that is not fixed.
+// Codex handshake, which is the only part of any dialog that is not fixed.
 func usageDialogFor(protocol, version string) (usageDialog, error) {
 	switch protocol {
 	case cfgKeyUsageClaude:
 		return claudeDialog(), nil
 	case cfgKeyUsageCodex:
 		return codexDialog(version)
+	case cfgKeyUsageAgy:
+		return agyDialog(), nil
 	default:
 		return usageDialog{}, fmt.Errorf("%w: %s", errUsageProtocol, protocol)
 	}
@@ -107,7 +110,7 @@ func usageDialogFor(protocol, version string) (usageDialog, error) {
 func claudeDialog() usageDialog {
 	return usageDialog{
 		args: []string{
-			"-p",
+			printFlag,
 			"--input-format", claudeStreamFormat,
 			"--output-format", claudeStreamFormat,
 			"--verbose",
@@ -527,4 +530,113 @@ func codexWindowName(minutes int) string {
 	default:
 		return strconv.Itoa(minutes) + "m"
 	}
+}
+
+// agyUsageSubcommand is agy's quota command, unrelated to the usage runner's
+// registry name.
+const agyUsageSubcommand = "usage"
+
+// agyDialog runs `agy usage --json`, available from agy 1.5.22, which prints
+// one JSON line and exits. It reads nothing, so stdin closes at once.
+func agyDialog() usageDialog {
+	return usageDialog{
+		args:       []string{agyUsageSubcommand, "--json"},
+		closeStdin: true,
+		decode:     decodeAgyUsage,
+	}
+}
+
+// agyUsageLine is the part of the usage command's JSON this runner reads. Each
+// group is a set of models sharing one weekly and one five-hour limit.
+type agyUsageLine struct {
+	Command struct {
+		Data struct {
+			Groups []agyGroup `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+// agyGroup is one model group and its limits.
+type agyGroup struct {
+	Name    string      `json:"name"`
+	Buckets []agyBucket `json:"buckets"`
+}
+
+// agyBucket is one limit. The CLI leaves reset_time out for a limit nothing
+// has been spent from.
+type agyBucket struct {
+	ResetTime         *time.Time `json:"reset_time"`
+	RemainingFraction *float64   `json:"remaining_fraction"`
+	Window            string     `json:"window"`
+}
+
+// agyWeeklyWindow is the CLI's name for the week-long limit. It names the
+// five-hour one "5h", the label the report already uses.
+const agyWeeklyWindow = "weekly"
+
+// decodeAgyUsage reads the one JSON line the usage command prints. Every group
+// is kept, each window named by its length and its group, so two groups' rows
+// read apart.
+func decodeAgyUsage(line []byte) (usageDetail, bool, error) {
+	var parsed agyUsageLine
+
+	if !decodeLine(line, &parsed) {
+		return usageDetail{}, false, nil
+	}
+
+	var windows []UsageWindow
+
+	for _, group := range parsed.Command.Data.Groups {
+		windows = append(windows, agyWindows(group)...)
+	}
+
+	if len(windows) == 0 {
+		return usageDetail{}, true, errUsageNoLimits
+	}
+
+	return usageDetail{windows: windows}, true, nil
+}
+
+// agyWindows renders one group's buckets in the order the CLI lists them,
+// skipping a bucket that carries no remaining fraction.
+func agyWindows(group agyGroup) []UsageWindow {
+	windows := make([]UsageWindow, 0, len(group.Buckets))
+
+	for _, bucket := range group.Buckets {
+		if bucket.RemainingFraction == nil {
+			continue
+		}
+
+		window := UsageWindow{
+			Name:        agyWindowName(bucket.Window) + " " + group.Name,
+			UsedPercent: agyUsedPercent(*bucket.RemainingFraction),
+		}
+
+		if bucket.ResetTime != nil {
+			window.ResetsAt = bucket.ResetTime.UTC()
+		}
+
+		windows = append(windows, window)
+	}
+
+	return windows
+}
+
+// agyUsedPercent turns the remaining fraction into the used percent the other
+// protocols report, rounded to one decimal because the fraction arrives with
+// float noise such as 0.9213593602180481.
+func agyUsedPercent(remaining float64) float64 {
+	const tenthsPerWhole = 10
+
+	return math.Round((1-remaining)*usageFullPercent*tenthsPerWhole) / tenthsPerWhole
+}
+
+// agyWindowName maps the CLI's window name onto the report's labels and keeps
+// any other name as it arrived.
+func agyWindowName(window string) string {
+	if window == agyWeeklyWindow {
+		return windowSevenDay
+	}
+
+	return window
 }

@@ -428,7 +428,7 @@ func testIssuedRoundTrip[S auth.Store](t *testing.T, openFn OpenFunc[S]) {
 // issuedTo is a default-workspace ledger row for deniedKey, for the cases that
 // only read the exp back.
 func issuedTo(jti string, exp time.Time) auth.IssuedToken {
-	return auth.IssuedToken{JTI: jti, Subject: deniedKey, Workspace: "default", Expires: exp}
+	return auth.IssuedToken{JTI: jti, Subject: deniedKey, Workspace: defaultWorkspace, Expires: exp}
 }
 
 // testMaxIssuedExp confirms MaxIssuedExp returns the latest exp across a

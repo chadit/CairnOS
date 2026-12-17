@@ -9,7 +9,7 @@ import (
 
 // usageToolDescription tells a chat model what the probe returns and asks it to
 // pass the table through, since a paraphrased table loses the reset times.
-const usageToolDescription = "Report how much of each configured Claude Code and Codex login's rate limits is used: " +
+const usageToolDescription = "Report how much of each configured Claude Code, Codex, and Antigravity login's rate limits is used: " +
 	"the 5-hour and weekly windows with the share used and the reset time, as a Markdown table. " +
 	"Read-only and spends no quota. Put the table in your reply verbatim. " +
 	"Several Claude logins take about a minute each, because the probe waits out the CLI's usage cache between them."

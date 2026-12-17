@@ -21,6 +21,9 @@ import (
 // field exists so error bodies are self-describing in logs.
 const envelopeStatus = "error"
 
+// streamErrorKey is the key grpc-gateway puts a failed stream's status under.
+const streamErrorKey = "error"
+
 // errorEnvelope is the canonical HTTP error shape.
 type errorEnvelope struct {
 	Error  envelopeError `json:"error"`
@@ -88,7 +91,7 @@ func streamErrorStatus(value any) (*statuspb.Status, bool) {
 		return nil, false
 	}
 
-	statusProto, isStatus := chunk["error"].(*statuspb.Status)
+	statusProto, isStatus := chunk[streamErrorKey].(*statuspb.Status)
 
 	return statusProto, isStatus
 }
@@ -135,7 +138,7 @@ func gatewayError(ctx context.Context, _ *runtime.ServeMux, _ runtime.Marshaler,
 	w.WriteHeader(runtime.HTTPStatusFromCode(grpcStatus.Code()))
 
 	if encodeErr := json.NewEncoder(w).Encode(envelopeFor(grpcStatus)); encodeErr != nil {
-		slog.WarnContext(ctx, "write gateway error body", "error", encodeErr)
+		slog.WarnContext(ctx, "write gateway error body", logKeyError, encodeErr)
 	}
 }
 

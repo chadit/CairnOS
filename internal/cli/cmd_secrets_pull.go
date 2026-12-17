@@ -43,7 +43,7 @@ func (a *App) cmdSecretsPull(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	dirFlag := flags.String(flagDir, "", flagDirUsage)
-	dryRun := flags.Bool("dry-run", false, "resolve everything and report, without writing the file")
+	dryRun := flags.Bool(flagDryRun, false, "resolve everything and report, without writing the file")
 	system := flags.Bool("system", false,
 		"write where a system-mode unit reads, under /etc/cairnos rather than the home")
 

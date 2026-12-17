@@ -70,7 +70,7 @@ func (c *Core) sendProposal(ctx context.Context, inbound *Inbound, sessionID str
 	if err != nil {
 		c.metrics.SendFailure(ctx, inbound.Addr.Transport, inbound.Addr.Identity)
 		c.log.ErrorContext(ctx, "bridge proposal send failed",
-			"error", fmt.Errorf("send proposal to %s %s: %w", inbound.Addr.Transport, inbound.Addr.ChatKey, err))
+			logKeyError, fmt.Errorf("send proposal to %s %s: %w", inbound.Addr.Transport, inbound.Addr.ChatKey, err))
 
 		return
 	}
@@ -240,7 +240,7 @@ func (c *Core) resolveConfirm(ctx context.Context, inbound *Inbound, sessionID s
 	}
 
 	if err != nil {
-		c.log.ErrorContext(ctx, "bridge confirm failed", "error", err)
+		c.log.ErrorContext(ctx, "bridge confirm failed", logKeyError, err)
 
 		return
 	}
@@ -307,7 +307,7 @@ func (c *Core) expireProposal(ctx context.Context, sessionID string, entry *rout
 	}
 
 	if err != nil {
-		c.log.ErrorContext(ctx, "bridge proposal expiry failed", "error", err)
+		c.log.ErrorContext(ctx, "bridge proposal expiry failed", logKeyError, err)
 
 		return
 	}
@@ -320,7 +320,7 @@ func (c *Core) expireProposal(ctx context.Context, sessionID string, entry *rout
 	}
 
 	if markErr := expirer.Expired(ctx, &entry.addr, entry.ref); markErr != nil {
-		c.log.WarnContext(ctx, "bridge mark expired proposal failed", "error", markErr)
+		c.log.WarnContext(ctx, "bridge mark expired proposal failed", logKeyError, markErr)
 	}
 }
 

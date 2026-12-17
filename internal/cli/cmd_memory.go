@@ -15,6 +15,10 @@ const memoryUsage = "usage: cairnos memory <add|get|rm|search|export|import> [fl
 // defaultImportance matches the memory schema's importance default.
 const defaultImportance = 50
 
+// subcmdSearch is the memory search subcommand, unrelated to chat's --search
+// flag.
+const subcmdSearch = "search"
+
 func (a *App) cmdMemory(ctx context.Context, args []string) int {
 	if len(args) == 0 {
 		a.printErrf("%s", memoryUsage)
@@ -29,7 +33,7 @@ func (a *App) cmdMemory(ctx context.Context, args []string) int {
 		return a.cmdMemoryGet(ctx, args[1:])
 	case subcmdRm:
 		return a.cmdMemoryRemove(ctx, args[1:])
-	case "search":
+	case subcmdSearch:
 		return a.cmdMemorySearch(ctx, args[1:])
 	case "export":
 		return a.cmdMemoryExport(ctx, args[1:])

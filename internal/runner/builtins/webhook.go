@@ -189,7 +189,7 @@ func classifyStatus(response *http.Response) error {
 			Class:      runner.ClassRateLimited,
 			Code:       WebhookName + ".rate_limited",
 			Message:    message,
-			RetryAfter: retryAfterHint(response.Header.Get("Retry-After")),
+			RetryAfter: retryAfterHint(response.Header.Get(headerRetryAfter)),
 		}
 	case status == http.StatusRequestTimeout || status >= http.StatusInternalServerError:
 		return &runner.Error{Class: runner.ClassTransient, Code: WebhookName + ".status", Message: message}

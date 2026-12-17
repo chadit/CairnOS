@@ -237,7 +237,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, endpoint Endpoin
 			return
 		}
 
-		h.logger.ErrorContext(r.Context(), "webhook token lookup", "hash_prefix", hashPrefix(hash), "error", err)
+		h.logger.ErrorContext(r.Context(), "webhook token lookup", "hash_prefix", hashPrefix(hash), logKeyError, err)
 		h.writeError(r.Context(), w, http.StatusInternalServerError, errorDetail{Code: CodeInternal, Message: msgInternal})
 
 		return
@@ -342,7 +342,7 @@ func (h *Handler) readBody(ctx context.Context, call *hookCall) ([]byte, bool) {
 			return nil, false
 		}
 
-		h.logger.ErrorContext(ctx, "webhook read body", "registration_id", call.reg.ID, "error", err)
+		h.logger.ErrorContext(ctx, "webhook read body", "registration_id", call.reg.ID, logKeyError, err)
 		h.reject(ctx, call, http.StatusInternalServerError, errorDetail{Code: CodeInternal, Message: msgInternal})
 
 		return nil, false
@@ -376,7 +376,7 @@ func (h *Handler) buildInputs(ctx context.Context, call *hookCall, body []byte) 
 func (h *Handler) paused(r *http.Request, reg *Registration) bool {
 	paused, err := h.pauses.IsPaused(r.Context(), reg.WorkflowName)
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "webhook pause check", "registration_id", reg.ID, "error", err)
+		h.logger.ErrorContext(r.Context(), "webhook pause check", "registration_id", reg.ID, logKeyError, err)
 
 		return false
 	}
@@ -436,7 +436,7 @@ func (h *Handler) startError(ctx context.Context, call *hookCall, err error) {
 		return
 	}
 
-	h.logger.ErrorContext(ctx, "webhook start run", "registration_id", call.reg.ID, "error", err)
+	h.logger.ErrorContext(ctx, "webhook start run", "registration_id", call.reg.ID, logKeyError, err)
 	h.reject(ctx, call, http.StatusInternalServerError, errorDetail{Code: CodeInternal, Message: msgInternal})
 }
 
@@ -471,7 +471,7 @@ func (h *Handler) serveTest(ctx context.Context, call *hookCall, started Started
 	case res := <-started.Outcome:
 		if res.Run == nil {
 			h.logger.ErrorContext(ctx, "webhook test run produced no record",
-				"registration_id", reg.ID, "run_id", started.RunID, "error", res.Err)
+				"registration_id", reg.ID, "run_id", started.RunID, logKeyError, res.Err)
 			h.reject(ctx, call, http.StatusInternalServerError, errorDetail{Code: CodeInternal, Message: msgInternal})
 
 			return
@@ -494,7 +494,7 @@ func (h *Handler) serveTest(ctx context.Context, call *hookCall, started Started
 func (h *Handler) drain(reg *Registration, started StartedRun) {
 	res := <-started.Outcome
 	if res.Err != nil {
-		h.logger.Warn("webhook run failed", "registration_id", reg.ID, "run_id", started.RunID, "error", res.Err)
+		h.logger.Warn("webhook run failed", "registration_id", reg.ID, "run_id", started.RunID, logKeyError, res.Err)
 
 		return
 	}
@@ -513,7 +513,7 @@ func (h *Handler) verifyHMAC(ctx context.Context, call *hookCall, body []byte) b
 	secret, err := h.secrets.Get(ctx, reg.HMACSecretRef)
 	if err != nil {
 		h.logger.WarnContext(ctx, "webhook hmac secret unresolved",
-			"registration_id", reg.ID, "secret_ref", reg.HMACSecretRef, "error", err)
+			"registration_id", reg.ID, "secret_ref", reg.HMACSecretRef, logKeyError, err)
 		h.writeError(ctx, call.w, http.StatusServiceUnavailable,
 			errorDetail{Code: CodeSecretUnavailable, Message: "signature secret unavailable"})
 
@@ -692,7 +692,7 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 	w.WriteHeader(status)
 
 	if err := json.NewEncoder(w).Encode(body); err != nil {
-		h.logger.WarnContext(ctx, "write webhook response", "error", err)
+		h.logger.WarnContext(ctx, "write webhook response", logKeyError, err)
 	}
 }
 

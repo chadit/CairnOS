@@ -20,6 +20,21 @@ const (
 	AntigravityName = "antigravity"
 )
 
+// Executables the built-in CLI runners launch. Each matches its runner name
+// today, but a tool can rename its binary without renaming the runner that
+// configs and workflows refer to.
+const (
+	claudeBinary      = "claude"
+	codexBinary       = "codex"
+	qwenBinary        = "qwen"
+	ompBinary         = "omp"
+	antigravityBinary = "antigravity"
+)
+
+// codexExecSubcommand is codex's non-interactive mode, unrelated to the exec
+// runner.
+const codexExecSubcommand = "exec"
+
 // CLITool is one built-in wrapper's launch defaults: the binary it runs and
 // the argv template that makes the tool print one response and exit.
 type CLITool struct {
@@ -34,11 +49,11 @@ type CLITool struct {
 // Wrapper-script blocks start from these defaults too.
 func CLIDefaults() map[string]CLITool {
 	return map[string]CLITool{
-		ClaudeName:      {Binary: "claude", Args: []string{printFlag, promptToken}},
-		CodexName:       {Binary: "codex", Args: []string{"exec", promptToken}},
-		QwenName:        {Binary: "qwen", Args: []string{printFlag, promptToken}},
-		OMPName:         {Binary: "omp", Args: []string{printFlag, promptToken}},
-		AntigravityName: {Binary: "antigravity"},
+		ClaudeName:      {Binary: claudeBinary, Args: []string{printFlag, promptToken}},
+		CodexName:       {Binary: codexBinary, Args: []string{codexExecSubcommand, promptToken}},
+		QwenName:        {Binary: qwenBinary, Args: []string{printFlag, promptToken}},
+		OMPName:         {Binary: ompBinary, Args: []string{printFlag, promptToken}},
+		AntigravityName: {Binary: antigravityBinary},
 	}
 }
 

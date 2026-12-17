@@ -123,6 +123,10 @@ func (m *fakeIDP) signIDTokenClaims(t *testing.T, subject string, extra jwt.MapC
 	return signed
 }
 
+// errExchangeRejected is the failure fakeExchanger returns for a code it does
+// not accept.
+var errExchangeRejected = errors.New("exchange rejected the code")
+
 // fakeExchanger stands in for *oauth2.Config so the callback runs without a
 // live IdP token endpoint. AuthCodeURL delegates to a real oauth2.Config, which
 // encodes state, the client id, and the S256 PKCE challenge the way the IdP
@@ -154,7 +158,7 @@ func (f *fakeExchanger) AuthCodeURL(state string, opts ...oauth2.AuthCodeOption)
 
 func (f *fakeExchanger) Exchange(_ context.Context, code string, opts ...oauth2.AuthCodeOption) (*oauth2.Token, error) {
 	if !f.exchangeOK || code != testCode {
-		return nil, errors.New("exchange rejected the code")
+		return nil, errExchangeRejected
 	}
 
 	// The verifier option sets code_verifier on the params, so round-tripping

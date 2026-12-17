@@ -100,7 +100,7 @@ func decodeUsageScript(cfg map[string]any, hosts map[string]UsageHost) (*usageSc
 	}
 
 	err = refuseUsageKeys(cfg, "beside "+cfgKeyUsageScript+", which replaces the launcher settings",
-		cfgKeyUsageClaude, cfgKeyUsageCodex, cfgKeyUsageClaudeGap)
+		cfgKeyUsageClaude, cfgKeyUsageCodex, cfgKeyUsageAgy, cfgKeyUsageClaudeGap)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +278,7 @@ func (u *Usage) RunRefresh(ctx context.Context, ticks <-chan time.Time, logger *
 
 	for {
 		if err := u.refresh(ctx); err != nil && ctx.Err() == nil {
-			logger.Warn("usage report script failed", "error", err)
+			logger.Warn("usage report script failed", logKeyError, err)
 		}
 
 		select {

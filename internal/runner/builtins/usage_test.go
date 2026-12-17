@@ -363,18 +363,42 @@ func TestUsageRecordsOneMissingLauncherAndKeepsGoing(t *testing.T) {
 	}
 }
 
-func TestUsageFailsPermanentlyWhenEveryLauncherIsMissing(t *testing.T) {
+func TestUsageStillReportsWhenEveryLoginFails(t *testing.T) {
+	dir := pairedShims(t, claudeRefusalScript, codexExpiredScript)
+
 	t.Parallel()
 
-	dir := t.TempDir()
+	// The report has to come back as a success, or the actions that post the
+	// table and send the alert are skipped and nothing names the failure.
+	got := pairedProbe(t, dir)
 
-	usage := newUsage(t, map[string]any{
-		claudeConfigKey: []any{claudeLauncher},
-		codexConfigKey:  []any{codexLauncher},
-	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
+	want := "```\n" +
+		"| LOGIN        | PLAN | WINDOW | USED | RESETS |\n" +
+		"|--------------|------|--------|------|--------|\n" +
+		"| claude-agent |      | error: cli refused the usage request: error login expired |\n" +
+		"| codex-agent  |      | authentication error |\n" +
+		"```"
 
-	_, err := usage.Execute(t.Context(), usageTask(nil))
-	assertSweepFailure(t, err, runner.ClassPermanent)
+	if got.Summary != want {
+		t.Fatalf("summary =\n%s\nwant\n%s", got.Summary, want)
+	}
+
+	if !got.HasErrors {
+		t.Fatalf("has_errors = false, want true when every login failed")
+	}
+
+	lines := strings.Split(got.Failures, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("failures = %q, want one line per login", got.Failures)
+	}
+
+	if want := "claude login " + claudeLauncher + ": cli refused the usage request: error login expired"; lines[0] != want {
+		t.Fatalf("failures[0] = %q, want %q", lines[0], want)
+	}
+
+	if want := "codex login " + codexLauncher + ": cli refused the usage request: "; !strings.HasPrefix(lines[1], want) {
+		t.Fatalf("failures[1] = %q, want it to start %q", lines[1], want)
+	}
 }
 
 func TestUsageRecordsARefusedLogin(t *testing.T) {
@@ -686,5 +710,217 @@ func TestUsageSummaryCarriesAFailedLoginAcrossTheWindowColumns(t *testing.T) {
 
 	if want := "claude login " + claudeLauncher + ": cli refused the usage request: error login expired"; got.Failures != want {
 		t.Fatalf("failures = %q, want %q", got.Failures, want)
+	}
+}
+
+// codexExpiredScript answers the handshake the way the app-server did on a real
+// host whose Codex login had expired: colored log lines on stderr, then a
+// JSON-RPC error relaying the backend's 401 with a multi-line body.
+const codexExpiredScript = `n=0
+while IFS= read -r line; do
+  n=$((n+1))
+  if [ "$n" -eq 1 ]; then echo '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex"}}'; fi
+  if [ "$n" -eq 3 ]; then break; fi
+done
+for i in 1 2; do
+  printf '\033[2m2026-12-15T02:02:17.591359Z\033[0m \033[31mERROR\033[0m \033[2mcodex_login::auth::manager\033[0m\033[2m:\033[0m Failed to refresh token: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.\n' >&2
+done
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized; content-type=text/plain; body={\n  \"error\": {\n    \"message\": \"Provided authentication token is expired. Please try signing in again.\",\n    \"type\": \"invalid_request_error\",\n    \"code\": \"token_expired\",\n    \"param\": null\n  }\n}"}}'`
+
+func TestUsageExpiredCodexLoginIsOneAuthenticationErrorRow(t *testing.T) {
+	dir := pairedShims(t, claudeScript, codexExpiredScript)
+
+	t.Parallel()
+
+	got := pairedProbe(t, dir)
+
+	want := "```\n" +
+		"| LOGIN        | PLAN | WINDOW | USED | RESETS               |\n" +
+		"|--------------|------|--------|------|----------------------|\n" +
+		"| claude-agent | max  | 5h     | 4%   | 2026-09-22 18:09 UTC |\n" +
+		"|              |      | 7d     | 41%  | 2026-09-26 06:59 UTC |\n" +
+		"| codex-agent  |      | authentication error |\n" +
+		"```"
+
+	if got.Summary != want {
+		t.Fatalf("summary =\n%s\nwant\n%s", got.Summary, want)
+	}
+
+	if !got.HasErrors {
+		t.Fatalf("has_errors = false, want true for the expired login")
+	}
+
+	// The alert keeps the whole reason, on one line and without color codes.
+	wantStart := "codex login " + codexLauncher + ": cli refused the usage request: failed to fetch codex rate limits: "
+	if !strings.HasPrefix(got.Failures, wantStart) {
+		t.Fatalf("failures = %q, want it to start %q", got.Failures, wantStart)
+	}
+
+	for _, part := range []string{"401 Unauthorized", "token_expired", "Failed to refresh token"} {
+		if !strings.Contains(got.Failures, part) {
+			t.Fatalf("failures = %q, want it to keep %q", got.Failures, part)
+		}
+	}
+
+	if strings.ContainsAny(got.Failures, "\n\x1b") {
+		t.Fatalf("failures = %q, want one line with no terminal codes", got.Failures)
+	}
+}
+
+// agyLauncher and agyConfigKey name the agy login the agy cases probe.
+const (
+	agyLauncher  = "agy-agent"
+	agyConfigKey = "agy"
+)
+
+// agyArgvGuard fails the stand-in unless it was asked for the JSON usage
+// report, so a dialog that changes its argv fails loudly.
+const agyArgvGuard = `case "$*" in
+  "usage --json") ;;
+  *) echo "unexpected argv: $*" >&2; exit 64 ;;
+esac
+`
+
+// agyUsageScript prints what `agy usage --json` prints, with made-up figures:
+// two model groups, and a second group nothing has been spent from, which the
+// CLI sends without a reset_time.
+const agyUsageScript = agyArgvGuard + `printf '%s\n' '{"conversation_id":"00000000-0000-0000-0000-000000000000","status":"SUCCESS",` +
+	`"response":"","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0},` +
+	`"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[` +
+	`{"name":"Gemini Models","description":"Models within this group: Gemini Test","buckets":[` +
+	`{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-10-05T20:16:33Z"},` +
+	`{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9,"reset_time":"2026-10-01T22:34:07Z"}]},` +
+	`{"name":"Claude and GPT models","description":"Models within this group: Test Model","buckets":[` +
+	`{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},` +
+	`{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}]}]}}}'`
+
+// agySignedOutScript is what agy does with no signed-in account: an error line
+// on stderr, nothing on stdout, and exit status 1.
+const agySignedOutScript = agyArgvGuard + `echo "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in." >&2
+exit 1`
+
+func TestUsageAgyReportsEveryGroupAsRows(t *testing.T) {
+	dir := t.TempDir()
+	writeShim(t, dir, agyLauncher, agyUsageScript)
+
+	t.Parallel()
+
+	usage := newUsage(t, map[string]any{
+		claudeConfigKey: []any{},
+		codexConfigKey:  []any{},
+		agyConfigKey:    []any{agyLauncher},
+	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
+
+	result, err := usage.Execute(t.Context(), usageTask(nil))
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	got := report(t, result)
+
+	want := "```\n" +
+		"| LOGIN     | PLAN | WINDOW                   | USED | RESETS               |\n" +
+		"|-----------|------|--------------------------|------|----------------------|\n" +
+		"| agy-agent |      | 7d Gemini Models         | 25%  | 2026-10-05 20:16 UTC |\n" +
+		"|           |      | 5h Gemini Models         | 10%  | 2026-10-01 22:34 UTC |\n" +
+		"|           |      | 7d Claude and GPT models | 0%   |                      |\n" +
+		"|           |      | 5h Claude and GPT models | 0%   |                      |\n" +
+		"```"
+
+	if got.Summary != want {
+		t.Fatalf("summary =\n%s\nwant\n%s", got.Summary, want)
+	}
+
+	if got.HasErrors || got.Failures != "" {
+		t.Fatalf("has_errors/failures = %v/%q, want none when agy answered", got.HasErrors, got.Failures)
+	}
+}
+
+func TestUsageAgyBucketWithNoResetHasNoResetTime(t *testing.T) {
+	dir := t.TempDir()
+	writeShim(t, dir, agyLauncher, agyUsageScript)
+
+	t.Parallel()
+
+	usage := newUsage(t, map[string]any{
+		claudeConfigKey: []any{},
+		codexConfigKey:  []any{},
+		agyConfigKey:    []any{agyLauncher},
+	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
+
+	result, err := usage.Execute(t.Context(), usageTask(nil))
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	// Decoding into the report would read a missing reset and a zero date alike,
+	// so the JSON the workflow reads is walked as it is.
+	encoded, err := json.Marshal(result.Output)
+	if err != nil {
+		t.Fatalf("encode output: %v", err)
+	}
+
+	var output struct {
+		Logins []struct {
+			Windows []map[string]any `json:"windows"`
+		} `json:"logins"`
+	}
+
+	if err := json.Unmarshal(encoded, &output); err != nil {
+		t.Fatalf("decode output %s: %v", encoded, err)
+	}
+
+	if len(output.Logins) != 1 || len(output.Logins[0].Windows) != 4 {
+		t.Fatalf("output = %s, want one agy login with four windows", encoded)
+	}
+
+	for index, window := range output.Logins[0].Windows {
+		_, present := window["resets_at"]
+		if wantReset := index < 2; present != wantReset {
+			t.Fatalf("window %d = %v, want resets_at present %v", index, window, wantReset)
+		}
+	}
+}
+
+func TestUsageSignedOutAgyLoginIsOneAuthenticationErrorRow(t *testing.T) {
+	dir := t.TempDir()
+	writeShim(t, dir, claudeLauncher, claudeScript)
+	writeShim(t, dir, agyLauncher, agySignedOutScript)
+
+	t.Parallel()
+
+	usage := newUsage(t, map[string]any{
+		claudeConfigKey: []any{claudeLauncher},
+		codexConfigKey:  []any{},
+		agyConfigKey:    []any{agyLauncher},
+	}, builtins.UsageOptions{Lookup: pathEnv(dir)})
+
+	result, err := usage.Execute(t.Context(), usageTask(nil))
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	got := report(t, result)
+
+	want := "```\n" +
+		"| LOGIN        | PLAN | WINDOW | USED | RESETS               |\n" +
+		"|--------------|------|--------|------|----------------------|\n" +
+		"| claude-agent | max  | 5h     | 4%   | 2026-09-22 18:09 UTC |\n" +
+		"|              |      | 7d     | 41%  | 2026-09-26 06:59 UTC |\n" +
+		"| agy-agent    |      | authentication error |\n" +
+		"```"
+
+	if got.Summary != want {
+		t.Fatalf("summary =\n%s\nwant\n%s", got.Summary, want)
+	}
+
+	if !got.HasErrors {
+		t.Fatalf("has_errors = false, want true for the signed-out agy login")
+	}
+
+	wantFailures := "agy login " + agyLauncher + ": cli ended without a usage response: " +
+		"Error: Please sign in to view account usage. Launch the CLI without arguments to sign in."
+	if got.Failures != wantFailures {
+		t.Fatalf("failures = %q, want %q", got.Failures, wantFailures)
 	}
 }

@@ -259,7 +259,7 @@ func (a *App) runUpdate(ctx context.Context, opts *updateOptions, steps UpdateSt
 // its tag points at, which is what the stamp in the running process is compared
 // against.
 func (a *App) runRelease(ctx context.Context, build *releaseBuild, opts *updateOptions, steps UpdateSteps) (int, error) {
-	a.logger.Info("update: latest release", "tag", build.tag, "asset", build.assetName)
+	a.logger.Info("update: latest release", logKeyTag, build.tag, "asset", build.assetName)
 
 	if opts.check {
 		return a.reportRevisionPair(opts.running, build.revision), nil
@@ -280,7 +280,7 @@ func (a *App) runSource(ctx context.Context, opts *updateOptions, steps UpdateSt
 		return ExitFailure, err
 	}
 
-	a.logger.Info("update: source checkout", "dir", dir)
+	a.logger.Info("update: source checkout", logKeyDir, dir)
 
 	if opts.check {
 		return a.reportSource(ctx, dir, opts)
@@ -342,7 +342,7 @@ func (a *App) installRelease(ctx context.Context, build *releaseBuild, opts *upd
 
 	defer func() {
 		if removeErr := os.RemoveAll(dir); removeErr != nil {
-			a.logger.Warn("update staging directory left behind", "dir", dir, "error", removeErr)
+			a.logger.Warn("update staging directory left behind", logKeyDir, dir, "error", removeErr)
 		}
 	}()
 
@@ -355,7 +355,7 @@ func (a *App) installRelease(ctx context.Context, build *releaseBuild, opts *upd
 		return stampErr
 	}
 
-	a.logger.Info("update: installing the release", "tag", build.tag, "binary", opts.executable)
+	a.logger.Info("update: installing the release", logKeyTag, build.tag, "binary", opts.executable)
 
 	return steps.Install(opts.executable, staged)
 }
@@ -499,7 +499,7 @@ func checkoutDir(dir string) (string, error) {
 func (a *App) syncCheckout(ctx context.Context, dir string) error {
 	target, found := resolveTarget(ctx, dir)
 	if !found {
-		a.logger.Info("update: the checkout tracks no upstream, leaving it as is", "dir", dir)
+		a.logger.Info("update: the checkout tracks no upstream, leaving it as is", logKeyDir, dir)
 
 		return nil
 	}
@@ -618,7 +618,7 @@ func commitOf(ctx context.Context, dir, ref string) (string, error) {
 // files included. That matches cmd/go, which stamps "+dirty" on anything a
 // plain `git status --porcelain` lists.
 func treeDirty(ctx context.Context, dir string) (bool, error) {
-	status, err := source.GitCommandWith(os.Environ())(ctx, dir, "status", "--porcelain")
+	status, err := source.GitCommandWith(os.Environ())(ctx, dir, gitSubcmdStatus, "--porcelain")
 	if err != nil {
 		return false, fmt.Errorf("read the working tree state in %s: %w", dir, err)
 	}
@@ -751,12 +751,19 @@ func unitMainPID(ctx context.Context, install service.Install) int {
 	return pid
 }
 
+// The Makefile target and the go subcommand that build the binary. Both differ
+// from the "build" update step label, which names a stage in the update log.
+const (
+	makeTargetBuild = "build"
+	goSubcmdBuild   = "build"
+)
+
 // UpdateBuild runs the update's build step on the checkout. make is preferred
 // because the Makefile's build target is the one a developer runs, so the two
 // cannot drift; the go commands below mirror that target for a host with no
 // make. It is exported so a test can stage stub make and go executables.
 func (a *App) UpdateBuild(ctx context.Context, dir string) error {
-	a.logger.Info("update: building", "dir", dir, "binary", updateBinaryRel)
+	a.logger.Info("update: building", logKeyDir, dir, "binary", updateBinaryRel)
 
 	goBin, err := lookGoToolchain(a.envLookup())
 	if err != nil {
@@ -764,14 +771,14 @@ func (a *App) UpdateBuild(ctx context.Context, dir string) error {
 	}
 
 	if makeBin, err := environ.LookPath(a.envLookup(), "make"); err == nil {
-		return runInDir(ctx, commandSite{dir: dir, env: pathWithGo(a.envLookup(), goBin)}, makeBin, "--no-print-directory", "build")
+		return runInDir(ctx, commandSite{dir: dir, env: pathWithGo(a.envLookup(), goBin)}, makeBin, "--no-print-directory", makeTargetBuild)
 	}
 
 	if err := runInDir(ctx, commandSite{dir: dir}, goBin, "tool", "buf", "generate"); err != nil {
 		return err
 	}
 
-	return runInDir(ctx, commandSite{dir: dir}, goBin, "build", "-o", updateBinaryRel, "./cmd/cairnos")
+	return runInDir(ctx, commandSite{dir: dir}, goBin, goSubcmdBuild, "-o", updateBinaryRel, "./cmd/cairnos")
 }
 
 // pathWithGo is the environment make builds in. The Makefile calls go by name,
@@ -1002,10 +1009,10 @@ func (a *App) linkBinary(binary string) error {
 		return err
 	}
 
-	a.logger.Info("update: linked", "link", filepath.Join(dir, linkName), "target", binary)
+	a.logger.Info("update: linked", logKeyLink, filepath.Join(dir, linkName), "target", binary)
 
 	if !onPath(dir, a.envLookup().Get("PATH")) {
-		a.logger.Warn("update: the link directory is not on PATH", "dir", dir)
+		a.logger.Warn("update: the link directory is not on PATH", logKeyDir, dir)
 	}
 
 	return nil

@@ -237,7 +237,7 @@ func validateWorkflowGlob(glob string) error {
 		return errGlobAbsolute
 	}
 
-	elements := strings.Split(glob, "/")
+	elements := strings.Split(glob, slashSep)
 
 	switch {
 	case slices.Contains(elements, ".."):

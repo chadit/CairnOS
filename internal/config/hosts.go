@@ -47,6 +47,10 @@ const (
 	posixRoot  = "/"
 )
 
+// slashSep separates the elements of host paths and of git's workflow paths.
+// Both are slash separated whichever machine parses the config.
+const slashSep = "/"
+
 // hostNamePattern and harnessKeyPattern are the two block-name grammars. A host
 // name allows dots and dashes because it usually mirrors an ssh alias; a cli key
 // is the lower-case tool name a workflow and the engine both spell.
@@ -415,7 +419,7 @@ func validateHostPath(path string) error {
 		return ErrHostPathRelative
 	}
 
-	if strings.HasSuffix(path, "/") {
+	if strings.HasSuffix(path, slashSep) {
 		return ErrHostPathTrailingSlash
 	}
 
@@ -443,7 +447,7 @@ func validateHarnessName(host, cli, name string) error {
 		return fmt.Errorf("%w: host.%s.harness.%s.name must be set", ErrInvalidConfig, host, cli)
 	}
 
-	if strings.Contains(name, "/") {
+	if strings.Contains(name, slashSep) {
 		return fmt.Errorf("%w: host.%s.harness.%s.name %q must be one path element; put the directory in path",
 			ErrInvalidConfig, host, cli, name)
 	}

@@ -43,7 +43,7 @@ const serveShutdownTimeout = 10 * time.Second
 // or SIGHUP. The auth store opens only with auth on, and the tenancy store only
 // with OAuth login on, so a nil store keeps that whole path out of the process.
 func (a *App) cmdServe(ctx context.Context, args []string) int {
-	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcmdServe, flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
 	dirFlag := flags.String(flagDir, "", flagDirUsage)

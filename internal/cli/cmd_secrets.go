@@ -270,7 +270,7 @@ func (a *App) cmdSecretsLs(ctx context.Context, args []string) int {
 
 	for idx := range metas {
 		meta := &metas[idx]
-		marker := "-"
+		marker := emptyCellMarker
 
 		if shadowed[meta.Name] {
 			marker = envShadowMarker

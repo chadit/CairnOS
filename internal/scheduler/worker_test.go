@@ -12,6 +12,9 @@ import (
 	"github.com/chadit/CairnOS/internal/scheduler"
 )
 
+// errQueueRunFailed is the generic failure a failAll runner returns.
+var errQueueRunFailed = errors.New("boom")
+
 // recordingQueueRunner records the items it is asked to run and optionally fails
 // every one, so a test can assert delivery counts and the success or failure
 // path.
@@ -34,7 +37,7 @@ func (r *recordingQueueRunner) Run(_ context.Context, item *scheduler.WorkItem) 
 	}
 
 	if r.failAll {
-		return errors.New("boom")
+		return errQueueRunFailed
 	}
 
 	return nil

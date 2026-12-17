@@ -381,7 +381,7 @@ func testQueryByProject[S vault.Store](t *testing.T, openFn OpenFunc[S]) {
 func linkChain(t *testing.T, store vault.Store) (string, string, string, string) {
 	t.Helper()
 
-	dID := put(t, store, &vault.Document{Title: "d", Body: "leaf"})
+	dID := put(t, store, &vault.Document{Title: "d", Body: bodyLeaf})
 	cID := put(t, store, &vault.Document{Title: "c", Body: "third", Links: []string{dID}})
 	bID := put(t, store, &vault.Document{Title: "b", Body: bodySecond, Links: []string{cID}})
 	aID := put(t, store, &vault.Document{Title: "a", Body: bodyRoot, Links: []string{bID}})

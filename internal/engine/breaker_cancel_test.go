@@ -44,6 +44,9 @@ const startTimeout = 30 * time.Second
 // not reading yet, or failed before it could.
 const handoffSlots = 1
 
+// errServiceDown is the real failure fnBoom returns, the kind the breaker counts.
+var errServiceDown = errors.New("the service is down")
+
 // breakerFuncs holds a step until its run ends, fails one outright, and lets
 // one succeed. started gets one value each time a held step begins.
 func breakerFuncs(started chan<- struct{}) map[string]builtins.Func {
@@ -56,7 +59,7 @@ func breakerFuncs(started chan<- struct{}) map[string]builtins.Func {
 			return nil, ctx.Err()
 		},
 		fnBoom: func(context.Context, *runner.Task) (any, error) {
-			return nil, errors.New("the service is down")
+			return nil, errServiceDown
 		},
 		fnSucceed: func(context.Context, *runner.Task) (any, error) {
 			return outputOK, nil

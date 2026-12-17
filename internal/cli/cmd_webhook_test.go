@@ -20,7 +20,6 @@ const (
 	webhookName      = "hooked"
 
 	flagProd = "--prod"
-	flagTest = "--test"
 	flagBoth = "--both"
 
 	labelProduction = "production:"

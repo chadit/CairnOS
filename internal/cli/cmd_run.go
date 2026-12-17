@@ -269,7 +269,7 @@ func (a *App) executeReplay(ctx context.Context, env localEngine, sources *repla
 func (a *App) printRunSummary(ctx context.Context, db store.RunReader, run *store.Run) {
 	results, err := db.ListActionResults(ctx, run.ID)
 	if err != nil {
-		a.logger.Warn("list action results", "run", run.ID, "error", err)
+		a.logger.Warn("list action results", logKeyRun, run.ID, "error", err)
 	}
 
 	a.writeActionTable(results)

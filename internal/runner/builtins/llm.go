@@ -37,9 +37,11 @@ const (
 // the model's text lands in Result.Output verbatim, byte for byte the same as
 // before this option existed. "json" parses that text as a JSON object or array
 // so downstream output references resolve fields natively.
+type outputFormat string
+
 const (
-	outputFormatText = ""
-	outputFormatJSON = "json"
+	outputFormatText outputFormat = ""
+	outputFormatJSON outputFormat = "json"
 )
 
 // codeSuffixBadJSON tags a parse failure when output_format is json: the model
@@ -100,7 +102,7 @@ type llmConfig struct {
 
 	model        string
 	baseURL      string
-	outputFormat string
+	outputFormat outputFormat
 	maxTokens    int64
 	temperature  float64
 	priceIn      float64
@@ -159,12 +161,13 @@ func decodeLLMConfig(cfg map[string]any, provider llmProvider, lookup environ.Lo
 		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
-	outputFormat, err := configValue(cfg, keyOutputFormat, outputFormatText)
+	rawFormat, err := configValue(cfg, keyOutputFormat, string(outputFormatText))
 	if err != nil {
 		return decoded, fmt.Errorf(configFailureFormat, name, err)
 	}
 
-	if err := validateOutputFormat(name, outputFormat); err != nil {
+	format := outputFormat(rawFormat)
+	if err := validateOutputFormat(name, format); err != nil {
 		return decoded, err
 	}
 
@@ -177,20 +180,20 @@ func decodeLLMConfig(cfg map[string]any, provider llmProvider, lookup environ.Lo
 		hasTemp:      hasTemp,
 		priceIn:      priceIn,
 		priceOut:     priceOut,
-		outputFormat: outputFormat,
+		outputFormat: format,
 	}, nil
 }
 
 // validateOutputFormat rejects an unknown output_format at config and launch
 // time alike, so a typo fails loudly instead of silently behaving like text.
-func validateOutputFormat(name, value string) error {
+func validateOutputFormat(name string, value outputFormat) error {
 	switch value {
 	case outputFormatText, outputFormatJSON:
 		return nil
 	default:
 		return &runner.Error{
 			Class: runner.ClassPermanent, Code: name + ".bad_output_format",
-			Message: "output_format must be empty or \"json\", got " + value,
+			Message: "output_format must be empty or \"json\", got " + string(value),
 		}
 	}
 }
@@ -215,9 +218,9 @@ func (c *llmConfig) resolveModel(task *runner.Task) string {
 // param when a non-empty string, the configured default otherwise. An empty
 // or absent param falls through to config, so a param never silently forces
 // text over a json default.
-func (c *llmConfig) resolveOutputFormat(task *runner.Task) string {
+func (c *llmConfig) resolveOutputFormat(task *runner.Task) outputFormat {
 	if override, isString := task.Params[keyOutputFormat].(string); isString && override != "" {
-		return override
+		return outputFormat(override)
 	}
 
 	return c.outputFormat
@@ -246,7 +249,7 @@ func (c *llmConfig) validateTask(task *runner.Task, name string, keyEnvs []strin
 	}
 
 	format := c.resolveOutputFormat(task)
-	if task.Resolved || !strings.Contains(format, refOpen) {
+	if task.Resolved || !strings.Contains(string(format), refOpen) {
 		if err := validateOutputFormat(name, format); err != nil {
 			return err
 		}
@@ -343,7 +346,7 @@ func LocalEndpoint(baseURL string) bool {
 // it into a map or array so downstream output references resolve fields
 // natively. A json parse failure is permanent, not a silent text fallback: a
 // workflow that asked for json and got prose must fail loudly.
-func formatModelOutput(name, format, text string) (any, error) {
+func formatModelOutput(name string, format outputFormat, text string) (any, error) {
 	if format != outputFormatJSON {
 		return text, nil
 	}
@@ -467,7 +470,7 @@ func sendJSON(ctx context.Context, client *http.Client, name string, post jsonPo
 		}
 	}
 
-	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Type", contentTypeJSON)
 
 	for key, value := range post.headers {
 		request.Header.Set(key, value)

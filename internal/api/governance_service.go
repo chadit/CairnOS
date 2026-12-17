@@ -172,6 +172,6 @@ func (s *governanceService) ListAudit(ctx context.Context, req *cairnosv1.ListAu
 // the audit row must not undo it or surface as the caller's error.
 func (s *governanceService) audit(ctx context.Context, entry *store.AuditEntry) {
 	if err := s.auditLog.AppendAudit(ctx, entry); err != nil {
-		s.logger.Error("append governance audit", "action", entry.Action, "target", entry.Target, "error", err)
+		s.logger.Error("append governance audit", "action", entry.Action, "target", entry.Target, logKeyError, err)
 	}
 }

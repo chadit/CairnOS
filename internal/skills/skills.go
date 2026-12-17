@@ -25,6 +25,12 @@ import (
 	"github.com/chadit/CairnOS/internal/rootfile"
 )
 
+// Log attribute keys. They stay apart from the package's other constants that
+// share their text, because those name a different thing.
+const (
+	logKeyName = "name"
+)
+
 // Byte caps applied at load, so a runaway file cannot dominate a prompt. The
 // shift on the body cap is byte-size arithmetic (16 * 1024).
 const (
@@ -97,7 +103,7 @@ func (lib *Library) List() []Skill {
 		}
 
 		if _, shadowed := seen[skill.Name]; shadowed {
-			lib.logger.Warn("skill name shadowed by earlier file", "name", skill.Name, "file", entry.Name())
+			lib.logger.Warn("skill name shadowed by earlier file", logKeyName, skill.Name, "file", entry.Name())
 
 			continue
 		}

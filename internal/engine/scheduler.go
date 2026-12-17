@@ -573,7 +573,7 @@ func (e *Engine) fireErrorWorkflow(ctx context.Context, flow *workflow.Workflow,
 
 	if e.cfg.Workflows == nil {
 		slog.Error("error workflow not fired: no workflow source configured on the engine",
-			"run_id", run.ID, "workflow", flow.Name, "error_workflow", flow.ErrorWorkflow)
+			logKeyRunID, run.ID, logKeyWorkflow, flow.Name, "error_workflow", flow.ErrorWorkflow)
 
 		return
 	}
@@ -581,7 +581,7 @@ func (e *Engine) fireErrorWorkflow(ctx context.Context, flow *workflow.Workflow,
 	child, err := e.cfg.Workflows.Resolve(flow.ErrorWorkflow)
 	if err != nil {
 		slog.Error("error workflow not fired: resolve failed",
-			"run_id", run.ID, "workflow", flow.Name, "error_workflow", flow.ErrorWorkflow, "error", err)
+			logKeyRunID, run.ID, logKeyWorkflow, flow.Name, "error_workflow", flow.ErrorWorkflow, logKeyError, err)
 
 		return
 	}
@@ -594,14 +594,14 @@ func (e *Engine) fireErrorWorkflow(ctx context.Context, flow *workflow.Workflow,
 	childRun, err := e.RunWorkflow(fireCtx, child, failureInputs(child, run, failedAction), triggerError)
 	if err != nil {
 		slog.Error("error workflow rejected before any run record",
-			"run_id", run.ID, "error_workflow", child.Name, "error", err)
+			logKeyRunID, run.ID, "error_workflow", child.Name, logKeyError, err)
 
 		return
 	}
 
 	if childRun.Status != store.RunSucceeded {
 		slog.Error("error workflow did not succeed",
-			"run_id", run.ID, "error_run_id", childRun.ID, "status", string(childRun.Status), "error", childRun.Error)
+			logKeyRunID, run.ID, "error_run_id", childRun.ID, "status", string(childRun.Status), logKeyError, childRun.Error)
 	}
 }
 
@@ -651,10 +651,10 @@ func failureContext(run *store.Run, failedAction string) map[string]any {
 func (e *Engine) persistAction(ctx context.Context, result *store.ActionResult) {
 	if err := e.store.UpsertActionResult(context.WithoutCancel(ctx), result); err != nil {
 		slog.Error("persist action result",
-			"run_id", result.RunID,
+			logKeyRunID, result.RunID,
 			"action_name", result.ActionName,
 			"status", string(result.Status),
-			"error", err)
+			logKeyError, err)
 	}
 
 	e.emit(&Event{
@@ -671,7 +671,7 @@ func (e *Engine) persistAction(ctx context.Context, result *store.ActionResult) 
 // the same reason as persistAction.
 func (e *Engine) persistRunStatus(ctx context.Context, id string, status store.RunStatus, runErr *cairnerr.Error) {
 	if err := e.store.UpdateRunStatus(context.WithoutCancel(ctx), id, status, runErr); err != nil {
-		slog.Error("persist run status", "run_id", id, "status", string(status), "error", err)
+		slog.Error("persist run status", logKeyRunID, id, "status", string(status), logKeyError, err)
 	}
 }
 

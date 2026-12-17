@@ -31,6 +31,10 @@ const (
 	toolchainSuffix = ".linux-amd64"
 )
 
+// goVersionPrefix starts a Go release name such as go1.22.0, which go.mod's
+// go line spells without it.
+const goVersionPrefix = "go"
+
 // goRelease matches a finished Go release with its "go" prefix, leaving out
 // release candidates and betas.
 var goRelease = regexp.MustCompile(`^go\d+\.\d+\.\d+$`)
@@ -329,7 +333,7 @@ func toolchainVersionOf(release string) string {
 
 // goLineOf turns a toolchain module version back into go.mod's spelling.
 func goLineOf(moduleVersion string) string {
-	return strings.TrimPrefix(strings.TrimSuffix(strings.TrimPrefix(moduleVersion, toolchainPrefix), toolchainSuffix), "go")
+	return strings.TrimPrefix(strings.TrimSuffix(strings.TrimPrefix(moduleVersion, toolchainPrefix), toolchainSuffix), goVersionPrefix)
 }
 
 // resolve moves each walk to the newest candidate the rule allows, or past its

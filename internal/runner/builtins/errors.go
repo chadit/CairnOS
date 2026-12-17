@@ -85,6 +85,11 @@ var (
 	// wait between two Claude logins was cut short.
 	errUsageUnprobed = errors.New("not probed: the run ended while spacing claude logins apart")
 
+	// errUsageNoLoginAnswered marks a probe where every login failed. Execute
+	// still returns that report, so a workflow posts the failures rather than
+	// skipping the post, while `cairnos usage` exits non-zero on it.
+	errUsageNoLoginAnswered = errors.New("no login reported usage")
+
 	// errUsageNoHome reports a "~/" launcher with no HOME to expand it against.
 	errUsageNoHome = errors.New("no home directory in the environment")
 

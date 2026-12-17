@@ -64,7 +64,7 @@ func (a *App) cmdRunsList(ctx context.Context, args []string) int {
 	flags.SetOutput(a.stderr)
 
 	workflowFlag := flags.String("workflow", "", "only runs of this workflow")
-	statusFlag := flags.String("status", "", "only runs in this status (pending|running|succeeded|failed|canceled|held)")
+	statusFlag := flags.String(flagStatus, "", "only runs in this status (pending|running|succeeded|failed|canceled|held)")
 	limitFlag := flags.Int("limit", defaultListLimit, "maximum rows")
 	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
@@ -224,7 +224,7 @@ func (a *App) writeAgentSteps(steps []*store.AgentStep) {
 
 		a.printOutf("Step:   %d\n", step.Step)
 		a.printOutf("Kind:   %s\n", step.Kind)
-		a.printOutf("Tool:   %s\n", cmp.Or(step.Tool, "-"))
+		a.printOutf("Tool:   %s\n", cmp.Or(step.Tool, emptyCellMarker))
 		a.printOutf("Time:   %s\n", formatTableTime(step.CreatedAt))
 		a.printOutf("Input:  %s\n", previewValue(step.Input))
 		a.printOutf("Output: %s\n", previewValue(step.Output))
@@ -243,7 +243,7 @@ func (a *App) cmdRunsReplay(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("runs replay", flag.ContinueOnError)
 	flags.SetOutput(a.stderr)
 
-	forceFlag := flags.Bool("force", false, "replay even when the workflow file changed since the run")
+	forceFlag := flags.Bool(flagForce, false, "replay even when the workflow file changed since the run")
 	dirFlag := flags.String(flagDir, "", flagDirUsage)
 
 	runID, code, proceed := parsePositional(flags, args)

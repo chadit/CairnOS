@@ -192,6 +192,9 @@ func TestIngestPropagatesSaveError(t *testing.T) {
 	}
 }
 
+// errStoreDown is the failure failingStore returns once it starts failing.
+var errStoreDown = errors.New("store is down")
+
 // failingStore fails SaveSuggestion on the failOn-th call (1-based), so the
 // ingest error path is exercised.
 type failingStore struct {
@@ -204,7 +207,7 @@ type failingStore struct {
 func (f *failingStore) SaveSuggestion(ctx context.Context, suggestion *store.Suggestion) error {
 	f.calls++
 	if f.calls > f.failOn {
-		return errors.New("store is down")
+		return errStoreDown
 	}
 
 	return f.captureStore.SaveSuggestion(ctx, suggestion)

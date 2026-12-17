@@ -51,6 +51,9 @@ const (
 const (
 	checksumsAssetName = "checksums.txt"
 	tagObjectType      = "tag"
+
+	// checksumBinaryMarker prefixes a sha256sum name read in binary mode.
+	checksumBinaryMarker = "*"
 )
 
 // The suffixes the in-place install uses beside the binary it replaces.
@@ -230,7 +233,7 @@ func (c *releaseClient) latestRelease(ctx context.Context, owner, repo string) (
 	if !found {
 		c.logger.Info("update: the latest release carries no asset for this platform and no "+
 			"checkout surrounds the binary, so the update stops",
-			"tag", payload.TagName, "asset", wanted)
+			logKeyTag, payload.TagName, "asset", wanted)
 
 		return releaseBuild{}, false, nil
 	}
@@ -434,7 +437,7 @@ func checksumLine(line, name string) (string, bool) {
 		return "", false
 	}
 
-	if strings.TrimPrefix(fields[1], "*") != name {
+	if strings.TrimPrefix(fields[1], checksumBinaryMarker) != name {
 		return "", false
 	}
 

@@ -274,7 +274,7 @@ func (g *GitHub) listIssues(ctx context.Context, task *runner.Task) (runner.Resu
 	since, _ := task.Params[paramSince].(string)
 
 	query := neturl.Values{}
-	query.Set("state", state)
+	query.Set(paramState, state)
 	query.Set("per_page", strconv.Itoa(issuesPerPage))
 
 	if since != "" {

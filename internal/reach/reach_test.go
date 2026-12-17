@@ -25,6 +25,9 @@ const oneShotChanSize = 1
 
 var errRefused = errors.New("dial tcp 203.0.113.10:443: connect: connection refused")
 
+// errNoInterface is the lookup failure for a VPN interface the host lacks.
+var errNoInterface = errors.New("route ip+net: no such network interface")
+
 // fakeNet stands in for the network: which dial addresses fail, whether the
 // VPN interface is up, and every address the monitor asked about. A dial can
 // be made to block until released, which is how a slow probe is staged.
@@ -79,7 +82,7 @@ func (f *fakeNet) interfaceUp(_ string) (bool, error) {
 	defer f.mu.Unlock()
 
 	if !f.ifaceOK {
-		return false, errors.New("route ip+net: no such network interface")
+		return false, errNoInterface
 	}
 
 	return f.vpnUp, nil

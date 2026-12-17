@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os/exec"
 	"path"
 	"regexp"
 	"slices"
@@ -21,11 +19,12 @@ import (
 // UsageName is the registry name of the rate-limit reporting runner.
 const UsageName = "usage"
 
-// Config keys of the [runner.usage] block. The two launcher lists are separate
+// Config keys of the [runner.usage] block. The launcher lists are separate
 // because the protocol, not the binary name, decides how a login is read.
 const (
 	cfgKeyUsageClaude    = "claude"
 	cfgKeyUsageCodex     = "codex"
+	cfgKeyUsageAgy       = "agy"
 	cfgKeyUsageClaudeGap = "claude_gap"
 
 	cfgKeyUsageResetDuePercent = "reset_due_percent"
@@ -133,8 +132,8 @@ type usageLauncher struct {
 // operator's launcher, so the launcher owns identity, or with script set reads
 // that script's report instead.
 //
-// Config: timeout plus claude, codex, claude_gap or script, output, interval,
-// host. Params: host, launchers.
+// Config: timeout plus claude, codex, agy, claude_gap or script, output,
+// interval, host. Params: host, launchers.
 type Usage struct {
 	hosts     map[string]UsageHost
 	lookup    environ.Lookup
@@ -195,9 +194,10 @@ type UsageLogin struct {
 }
 
 // UsageWindow is one rate-limit window. UsedPercent is the share of the window
-// already spent, on the CLI's own 0-100 scale.
+// already spent, on a 0-100 scale. ResetsAt is zero when the CLI reports no
+// reset time.
 type UsageWindow struct {
-	ResetsAt    time.Time `json:"resets_at"`
+	ResetsAt    time.Time `json:"resets_at,omitzero"`
 	Name        string    `json:"name"`
 	UsedPercent float64   `json:"used_percent"`
 }
@@ -288,13 +288,15 @@ func (u *Usage) Validate(task *runner.Task) error {
 }
 
 // Execute implements runner.Runner. The report leaves as a JSON-shaped map,
-// which is what lets a downstream action read ${{ action.x.output.summary }};
-// an interpolation reference has no way to walk a Go struct.
+// which is what lets a downstream action read ${{ action.x.output.summary }}.
+// A probe where every login failed still succeeds with its report, because a
+// failed action skips the actions that post and alert on it. That gives up the
+// engine's retry on such a probe.
 func (u *Usage) Execute(ctx context.Context, task *runner.Task) (runner.Result, error) {
 	start := time.Now()
 
 	report, err := u.Report(ctx, task)
-	if err != nil {
+	if err != nil && !errors.Is(err, errUsageNoLoginAnswered) {
 		return runner.Result{}, err
 	}
 
@@ -320,8 +322,8 @@ func (u *Usage) Execute(ctx context.Context, task *runner.Task) (runner.Result, 
 // Report probes every selected launcher in turn. A launcher that fails is
 // recorded in its own Error rather than failing the whole probe, so a box where
 // only codex is logged in still reports codex, unless the caller ended the
-// sweep. `cairnos usage` calls this directly, so it renders the struct rather
-// than the map Execute returns.
+// sweep. When every login failed it returns the report with an error wrapping
+// errUsageNoLoginAnswered.
 func (u *Usage) Report(ctx context.Context, task *runner.Task) (UsageReport, error) {
 	if err := u.Validate(task); err != nil {
 		return UsageReport{}, err
@@ -491,19 +493,44 @@ func bankedResets(count int) string {
 	return strconv.Itoa(count) + " banked resets"
 }
 
-// failureLines is one line per failed login. A CLI's error can span lines, so
-// its whitespace collapses to keep each failure on the line that names it.
+// failureLines is one line per failed login, keeping the whole reason.
 func (r *UsageReport) failureLines() string {
 	lines := make([]string, 0, len(r.Logins))
 
 	for index := range r.Logins {
 		if login := &r.Logins[index]; login.Error != "" {
-			reason := strings.Join(strings.Fields(login.Error), " ")
-			lines = append(lines, login.Protocol+" login "+login.Launcher+": "+reason)
+			lines = append(lines, login.Protocol+" login "+login.Launcher+": "+usageOneLine(login.Error))
 		}
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// usageTerminalCode matches a terminal control sequence, such as the color
+// codes a CLI's log lines carry into the stderr tail.
+var usageTerminalCode = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+// usageOneLine strips terminal codes and collapses whitespace. A CLI's error
+// can span lines, and a line break inside a table cell or a failures line
+// splits it from the login it names.
+func usageOneLine(text string) string {
+	return strings.Join(strings.Fields(usageTerminalCode.ReplaceAllString(text, "")), " ")
+}
+
+// agySignInPrompt is what agy prints, and exits on, when no account is signed
+// in. looksReauth knows the Codex and Claude Code sign-in failures but not it.
+const agySignInPrompt = "please sign in"
+
+// usageSignInCell is the whole table cell for a login that could not sign in,
+// where the operator's next step is to sign it in again.
+const usageSignInCell = "authentication error"
+
+// usageSignInFailed reports whether a failure is a login that could not sign
+// in, from the same markers a CLI run reads as needing re-authentication.
+func usageSignInFailed(reason string) bool {
+	lowered := strings.ToLower(reason)
+
+	return looksReauth(lowered) || strings.Contains(lowered, agySignInPrompt)
 }
 
 // prefix names the host on every line rather than on a header of its own, so a
@@ -516,11 +543,17 @@ func (r *UsageReport) prefix() string {
 	return r.Host + "/"
 }
 
-// summary is the one-line form that lands in Meta and in String. A failed probe
-// reports its reason there instead of an empty window list.
+// summary is the one-line form that lands in Meta, in String, and in a failed
+// login's table row. A failed probe reports why there instead of an empty
+// window list, and a login that could not sign in says only that.
 func (l *UsageLogin) summary() string {
 	if l.Error != "" {
-		return "error: " + l.Error
+		reason := usageOneLine(l.Error)
+		if usageSignInFailed(reason) {
+			return usageSignInCell
+		}
+
+		return "error: " + reason
 	}
 
 	if len(l.Windows) == 0 {
@@ -553,7 +586,7 @@ func (l *UsageLogin) rows(ranked bool) [][]string {
 	for _, window := range l.Windows {
 		row := []string{
 			name, plan, window.Name, strconv.FormatFloat(window.UsedPercent, 'f', percentPrecision, 64) + "%",
-			window.ResetsAt.UTC().Format(usageResetLayout),
+			usageResetCell(window.ResetsAt),
 		}
 
 		if ranked {
@@ -565,6 +598,16 @@ func (l *UsageLogin) rows(ranked bool) [][]string {
 	}
 
 	return rows
+}
+
+// usageResetCell leaves the cell blank for a window with no reset time, which
+// agy reports for a bucket nothing has been spent from.
+func usageResetCell(resetsAt time.Time) string {
+	if resetsAt.IsZero() {
+		return ""
+	}
+
+	return resetsAt.UTC().Format(usageResetLayout)
 }
 
 // rankCells shows the credits as a count because their expiry times ride in
@@ -804,17 +847,12 @@ func (u *Usage) selected(task *runner.Task) []usageLauncher {
 	return chosen
 }
 
-// usageProbe is one launcher's outcome. The two flags ride alongside the login
-// because the report carries a message while the error class needs to know
-// whether another run could ever do better: a missing binary and a login the
-// CLI itself turned down are both settled, a timeout or a broken hop is not.
+// usageProbe is one launcher's outcome.
 type usageProbe struct {
 	// err is the failure behind login.Error, kept so the sweep failure can carry
 	// it as a cause a reader matches with errors.Is.
-	err      error
-	login    UsageLogin
-	notFound bool
-	refused  bool
+	err   error
+	login UsageLogin
 }
 
 // probeAll runs the selected launchers in order, spacing consecutive Claude
@@ -889,7 +927,7 @@ func (u *Usage) probe(ctx context.Context, task *runner.Task, host string, launc
 	if err != nil {
 		login.Error = err.Error()
 
-		return usageProbe{err: err, login: login, refused: true}
+		return usageProbe{err: err, login: login}
 	}
 
 	runCtx, cancel := u.runContext(ctx, task)
@@ -899,7 +937,7 @@ func (u *Usage) probe(ctx context.Context, task *runner.Task, host string, launc
 	if err != nil {
 		login.Error = err.Error()
 
-		return usageProbe{err: err, login: login, notFound: isMissingCommand(err), refused: isRefusal(err)}
+		return usageProbe{err: err, login: login}
 	}
 
 	login.Plan = detail.plan
@@ -926,8 +964,7 @@ func (u *Usage) runContext(ctx context.Context, task *runner.Task) (context.Cont
 // usageOutcome decides the action's own result. If the caller's context ended
 // while a probe failed or was skipped, the error is unclassified and wraps the
 // context's error. Otherwise one live login is a success, and only a clean
-// sweep of failures is an error, permanent when no retry could find the
-// binaries, with each probe's error as its cause.
+// sweep of failures is an error, with each probe's error as its cause.
 func usageOutcome(ctx context.Context, probes []usageProbe) error {
 	if len(probes) == 0 {
 		return &runner.Error{
@@ -938,7 +975,6 @@ func usageOutcome(ctx context.Context, probes []usageProbe) error {
 
 	reasons := make([]string, 0, len(probes))
 	causes := make([]error, 0, len(probes))
-	settled := true
 
 	var answered bool
 
@@ -952,11 +988,6 @@ func usageOutcome(ctx context.Context, probes []usageProbe) error {
 
 		reasons = append(reasons, probe.login.Launcher+": "+probe.login.Error)
 		causes = append(causes, probe.err)
-
-		// A binary that is not there and a login the CLI turned down are both
-		// facts another run would meet again. A timeout, a broken ssh hop, or
-		// any other start failure is about the environment, so it is worth one.
-		settled = settled && (probe.notFound || probe.refused)
 	}
 
 	switch {
@@ -968,15 +999,12 @@ func usageOutcome(ctx context.Context, probes []usageProbe) error {
 		return nil
 	}
 
-	class := runner.ClassTransient
-	if settled {
-		class = runner.ClassPermanent
-	}
-
+	// Execute never returns this error, so no engine reads its class. Permanent
+	// is what the engine assumes for an error that carries none.
 	return &runner.Error{
-		Class: class, Code: codeUsageUnavailable,
-		Message: "no login reported usage: " + strings.Join(reasons, "; "),
-		Cause:   errors.Join(causes...),
+		Class: runner.ClassPermanent, Code: codeUsageUnavailable,
+		Message: errUsageNoLoginAnswered.Error() + ": " + strings.Join(reasons, "; "),
+		Cause:   errors.Join(append(causes, errUsageNoLoginAnswered)...),
 	}
 }
 
@@ -984,21 +1012,6 @@ func usageOutcome(ctx context.Context, probes []usageProbe) error {
 // report file's credits get, so both modes count a banked reset alike.
 func unexpiredCredits(expiries []time.Time, now time.Time) []time.Time {
 	return slices.DeleteFunc(expiries, func(expiry time.Time) bool { return !expiry.After(now) })
-}
-
-// isRefusal reports whether a probe failed on something the login or the config
-// decides, rather than on the environment it ran in.
-func isRefusal(err error) bool {
-	return errors.Is(err, errUsageRefused) ||
-		errors.Is(err, errUsageNoLimits) ||
-		errors.Is(err, errUsageProtocol) ||
-		errors.Is(err, errUsageBadWindow)
-}
-
-// isMissingCommand reports whether a probe failed because the launcher, or ssh
-// itself, is not installed where it was looked for.
-func isMissingCommand(err error) bool {
-	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
 }
 
 // decodeUsageTimeout reads the wall-clock bound on one launcher probe or one
@@ -1086,47 +1099,53 @@ func decodeUsageResetDueLead(cfg map[string]any) (time.Duration, error) {
 	return lead, nil
 }
 
-// decodeUsageLaunchers reads both launcher lists into one ordered set. A name
-// listed under both protocols is refused: the report keys Meta by launcher, so
-// the second entry would overwrite the first.
+// decodeUsageLaunchers reads every launcher list into one ordered set. A name
+// listed under two protocols is refused: the report keys Meta by launcher, so
+// the second entry would overwrite the first. agy has no default launcher, so
+// a host that never lists one gets no agy row rather than a failed one.
 func decodeUsageLaunchers(cfg map[string]any) ([]usageLauncher, error) {
-	claude, err := usageLauncherList(cfg, cfgKeyUsageClaude, defaultClaudeCommand)
-	if err != nil {
-		return nil, err
+	lists := []struct{ key, fallback string }{
+		{cfgKeyUsageClaude, defaultClaudeCommand},
+		{cfgKeyUsageCodex, defaultCodexCommand},
+		{cfgKeyUsageAgy, ""},
 	}
 
-	codex, err := usageLauncherList(cfg, cfgKeyUsageCodex, defaultCodexCommand)
-	if err != nil {
-		return nil, err
-	}
+	var launchers []usageLauncher
 
-	launchers := make([]usageLauncher, 0, len(claude)+len(codex))
-	seen := make(map[string]struct{}, len(claude)+len(codex))
-
-	for _, entry := range append(claude, codex...) {
-		if _, taken := seen[entry.name]; taken {
-			return nil, fmt.Errorf("%w: launcher %q is listed under both %s and %s",
-				ErrConfigValue, entry.name, cfgKeyUsageClaude, cfgKeyUsageCodex)
+	for _, list := range lists {
+		entries, err := usageLauncherList(cfg, list.key, list.fallback)
+		if err != nil {
+			return nil, err
 		}
 
-		seen[entry.name] = struct{}{}
+		launchers = append(launchers, entries...)
+	}
 
-		launchers = append(launchers, entry)
+	protocols := make(map[string]string, len(launchers))
+
+	for _, entry := range launchers {
+		if other, taken := protocols[entry.name]; taken {
+			return nil, fmt.Errorf("%w: launcher %q is listed under both %s and %s",
+				ErrConfigValue, entry.name, other, entry.protocol)
+		}
+
+		protocols[entry.name] = entry.protocol
 	}
 
 	return launchers, nil
 }
 
 // usageLauncherList decodes one protocol's list. An absent key takes the
-// default launcher; a key written as an empty array means the operator has no
-// login of that kind, which is a different thing and stays empty.
+// default launcher when the protocol has one; a key written as an empty array
+// means the operator has no login of that kind, which is a different thing and
+// stays empty.
 func usageLauncherList(cfg map[string]any, key, fallback string) ([]usageLauncher, error) {
 	names, err := configStrings(cfg, key)
 	if err != nil {
 		return nil, err
 	}
 
-	if names == nil {
+	if names == nil && fallback != "" {
 		names = []string{fallback}
 	}
 

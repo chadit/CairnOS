@@ -44,10 +44,11 @@ type builder struct {
 }
 
 const (
-	keyWorkflow = "workflow"
-	keyAction   = "action"
+	keyAction = "action"
 
-	// Keys that more than one table accepts.
+	// Keys that more than one table accepts. keyWorkflow names the root's
+	// workflow table and an action's child workflow.
+	keyWorkflow    = "workflow"
 	keyDescription = "description"
 	keyTimeout     = "timeout"
 	keyParams      = "params"
@@ -346,7 +347,7 @@ func (b *builder) buildAction(name string, actionTable map[string]any) *Action {
 			action.Params = b.table(name+".params", value)
 		case "fallback":
 			action.Fallback = b.strSlice(name+".fallback", value)
-		case "workflow":
+		case keyWorkflow:
 			action.Workflow = b.str(name+".workflow", value)
 		case nsInputs:
 			action.Inputs = b.table(name+".inputs", value)

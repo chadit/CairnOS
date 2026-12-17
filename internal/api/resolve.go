@@ -62,7 +62,7 @@ func (r *WorkflowResolver) ResolvePath(name string) (string, *workflow.Workflow,
 
 		flow, loadErr := workflow.Load(path)
 		if loadErr != nil {
-			r.logger.Warn("skipping unloadable workflow file", "path", path, "error", loadErr)
+			r.logger.Warn("skipping unloadable workflow file", "path", path, logKeyError, loadErr)
 
 			continue
 		}

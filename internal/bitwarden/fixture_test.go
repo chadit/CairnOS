@@ -29,11 +29,8 @@ const fakeName = "bw"
 // for the same reason: a file survives the environment scrub.
 const fakeSettingsFile = "fake.json"
 
-// These are the file modes the fixtures write.
-const (
-	fixtureExecPerm = 0o700
-	fixtureFilePerm = 0o600
-)
+// fixtureFilePerm is the file mode the fixtures write.
+const fixtureFilePerm = 0o600
 
 // These are the exit statuses the fake returns. exitStatusUsage and
 // exitStatusNoSettings mean the fixture itself is broken, not that the case's
